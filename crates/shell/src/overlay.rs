@@ -597,10 +597,21 @@ impl Overlay {
         let k = self.scale;
         let mut v: Vec<_> = vec![];
         if self.side != Side::Here && !self.kept_off {
-            // A thread at the edge brings the bar back.
+            // A 2px trigger strip at the edge brings the bar back cleanly when hidden behind apps.
             let strip = (2.0 * k).round().max(2.0) as i32;
-            let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
-            v.push((0, y, self.m.w, y + strip, 0));
+            match st.cfg.bar.layout {
+                smooth_core::config::BarLayout::Hybrid => {
+                    // Bottom edge (dock/tray) + top-center (Dynamic Island), never blocking window close buttons.
+                    v.push((0, self.m.h - strip, self.m.w, self.m.h, 0));
+                    let left = (self.m.w as f32 * 0.28) as i32;
+                    let right = (self.m.w as f32 * 0.72) as i32;
+                    v.push((left, 0, right, strip, 0));
+                }
+                smooth_core::config::BarLayout::Classic => {
+                    let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
+                    v.push((0, y, self.m.w, y + strip, 0));
+                }
+            }
         }
         let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| self.to_the_edge(st, b.0, b.1.rect)).collect();
         for r in resting {

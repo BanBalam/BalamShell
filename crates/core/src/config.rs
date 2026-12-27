@@ -179,7 +179,7 @@ pub struct Look {
     pub finish: GlassFinish,
     /// Legacy alias kept for backward compatibility with older configs.
     pub liquid_glass: bool,
-    /// 0.15 (crystalline Liquid Glass) – 0.95 (nearly solid).
+    /// 0.05 (ultra-clear optical crystal) – 0.95 (nearly solid).
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
@@ -361,7 +361,7 @@ impl Default for Bar {
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
-            hide: Hide::Never,
+            hide: Hide::Covered,
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
@@ -472,7 +472,7 @@ impl Config {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.15, 0.95) } else { 0.24 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.05, 0.95) } else { 0.24 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -573,7 +573,8 @@ mod tests {
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
-        assert_eq!(Config::parse("[look]\ntint = 0.05\n").look.tint, 0.15);
+        assert_eq!(Config::parse("[look]\ntint = 0.01\n").look.tint, 0.05);
+        assert_eq!(Config::parse("[look]\ntint = 0.08\n").look.tint, 0.08);
         assert_eq!(Config::parse("[look]\nfinish = \"brutalist\"\n").look.finish, GlassFinish::Brutalist);
         assert_eq!(Config::parse("[look]\nfinish = \"prism\"\n").look.finish, GlassFinish::Prism);
         assert_eq!(Config::parse("[look]\ntint = 0.18\nliquid_glass = false\n[bar]\nlayout = \"classic\"\n").look.tint, 0.18);

@@ -123,14 +123,30 @@ impl App {
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
-    /// Large pictures come in one by one while somebody goes through the list.
+    /// Reclaim cached bitmaps that are no longer on screen (Start menu apps, wallpaper thumbnails, previews, big clips).
     pub fn thin_out(&mut self) {
         let shot = self.st.shot.and_then(|s| Some(format!("{BIG}{}", self.st.stash.get(s.id)?.face()?)));
-        let open = matches!(self.panel(), Some(What::Clips | What::Shot));
+        let open = self.shown.panel.is_some();
+        let clips_open = matches!(self.panel(), Some(What::Clips | What::Shot));
         let mut icons = self.st.icons.borrow_mut();
         let n = icons.keys().filter(|k| k.starts_with(BIG)).count();
-        if !open && n > 0 || n > LARGE {
+        if !clips_open && n > 0 || n > LARGE {
             icons.retain(|k, _| !k.starts_with(BIG) || shot.as_ref() == Some(k));
+        }
+        if !open {
+            // Keep only icons currently needed by the bar (dock tasks, custom pins, tray, active media/toast).
+            let mut keep: std::collections::HashSet<String> = self.st.tasks.iter().map(|t| t.id.clone()).collect();
+            for id in self.st.tasks.iter().filter_map(|t| self.st.cfg.bar.icons.get(&t.id)) {
+                keep.insert(id.clone());
+            }
+            if let Some(t) = &self.st.track {
+                keep.insert(t.app.clone());
+            }
+            if let Some(t) = &self.st.toast {
+                keep.insert(t.note.aumid.clone());
+            }
+            icons.retain(|k, _| k.starts_with("tray:") || shot.as_ref() == Some(k) || (!k.starts_with("wall:") && !k.starts_with("preview:") && !k.starts_with(BIG) && keep.contains(k)));
+            icons.shrink_to_fit();
         }
     }
 

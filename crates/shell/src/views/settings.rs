@@ -234,9 +234,11 @@ fn rows(l: &mut List, p: Page) {
                     "Classic" => smooth_core::color::GlassFinish::Classic
                 ),
             );
-            if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
+            let pct = (cfg.look.tint * 100.0).round() as u32;
+            let sub = format!("5% crystal clear – 95% solid ({pct}%)");
+            if let Some(q) = l.row("Glass opacity", &sub, 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-                l.ui.slider(r, (cfg.look.tint - 0.15) / 0.80, None, tr("Tint"), Slide::Tint);
+                l.ui.slider(r, (cfg.look.tint - 0.05) / 0.90, None, "Glass opacity", Slide::Tint);
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");

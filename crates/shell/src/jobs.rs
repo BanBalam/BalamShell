@@ -102,13 +102,13 @@ impl Link {
     }
 }
 
-/// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
+/// Loads pictures on a compact 2-thread worker pool to keep idle thread/COM memory low.
 pub struct Loader(Sender<(String, Option<isize>)>);
 impl Loader {
     pub fn new(link: &Link) -> Loader {
         let (tx, rx) = channel::<(String, Option<isize>)>();
         let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..4 {
+        for _ in 0..2 {
             let (rx, link) = (rx.clone(), link.clone());
             thread("pictures", move || loop {
                 let Ok((key, window)) = rx.lock().unwrap().recv() else { return };

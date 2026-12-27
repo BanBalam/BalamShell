@@ -344,7 +344,7 @@ pub fn foreground(w: HWND) {
 }
 
 pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
-    let r = std::thread::Builder::new().name(name.into()).stack_size(512 * 1024).spawn(move || unsafe {
+    let r = std::thread::Builder::new().name(name.into()).stack_size(256 * 1024).spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         f();
     });
@@ -443,13 +443,14 @@ pub mod session {
     }
 }
 
-/// Hand memory that was freed, but kept at hand by the heaps, back to the system.
+/// Hand memory that was freed, plus idle resident pages, back to Windows when the shell is resting.
 pub fn give_back() {
     use windows::Win32::System::Memory::*;
     use windows::Win32::System::SystemServices::*;
     let how = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
     unsafe {
         let _ = HeapSetInformation(None, HeapOptimizeResources, Some(&how as *const _ as _), size_of_val(&how));
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 

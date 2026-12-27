@@ -245,12 +245,12 @@ impl Palette {
     }
     pub fn with_finish(dark: bool, accent: Color, strength: f32, finish: GlassFinish) -> Self {
         let (h, _, _) = accent.hsl();
-        let strength = strength.clamp(0.15, 0.95);
+        let strength = strength.clamp(0.05, 0.95);
         if finish == GlassFinish::Brutalist {
             let cobalt = rgb(0x2563eb);
             let lime = rgb(0xb8f244);
             let ink = if dark { rgb(0xf4f4f0) } else { rgb(0x0b0d12) };
-            let body = if dark { (0.86 + (strength - 0.15) * 0.12).clamp(0.84, 0.97) } else { (0.82 + (strength - 0.15) * 0.16).clamp(0.80, 0.96) };
+            let body = (0.28 + strength * 0.70).clamp(0.32, 0.97);
             let surface = if dark { rgb(0x16181f) } else { rgb(0xfbfcfd) };
             let deep = if dark { rgb(0x12141a) } else { rgb(0xf3f5f8) };
             return Self {
@@ -330,10 +330,10 @@ impl Palette {
                 bad: rgb(0xf87171),
             }
         } else {
-            // Pearl crystalline light glass matching `04 — Iridescent Dichroic Prism Glass` and iOS Liquid Glass.
+            // Pearl crystalline light glass: respects user's transparency slider from ultra-clear (0.10) to solid (0.95).
             let body = match finish {
-                GlassFinish::Prism => (0.38 + strength * 0.48).clamp(0.42, 0.92),
-                GlassFinish::Liquid => (0.28 + strength * 0.62).clamp(0.36, 0.94),
+                GlassFinish::Prism => (0.06 + strength * 0.90).clamp(0.10, 0.95),
+                GlassFinish::Liquid => (0.06 + strength * 0.90).clamp(0.10, 0.95),
                 GlassFinish::Classic => 1.0 - (1.0 - strength) * 0.62,
                 GlassFinish::Brutalist => 0.88,
             };

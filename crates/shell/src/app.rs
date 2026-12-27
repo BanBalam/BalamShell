@@ -354,6 +354,8 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        // Trim startup Direct2D/WARP staging buffers once the initial bar has settled.
+        a.later(Tick::Trim, 4000);
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -1223,11 +1225,16 @@ impl App {
     pub fn restyle(&mut self) {
         let solid = self.solid();
         let use_wall = self.wallpaper_glass();
+        if !use_wall {
+            self.walls.clear();
+            self.walls.shrink_to_fit();
+        }
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
             let _ = s.restyle(&self.st, self.motion, solid, wall);
         }
         self.dirty = topic::ALL;
+        self.later(Tick::Trim, 3000);
     }
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
@@ -1544,6 +1551,9 @@ impl App {
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
+                if side == Side::Gone {
+                    self.later(Tick::Trim, 3000);
+                }
             }
             if pointed {
                 self.after(Tick::Look, 400);
@@ -1570,7 +1580,19 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        if util::monitor_at(x, y) != s.m.id {
+            return None;
+        }
+        match self.st.cfg.bar.layout {
+            smooth_core::config::BarLayout::Hybrid => {
+                let bottom = s.m.y + s.m.h - y;
+                // Only wake from the top edge near the centre (Dynamic Island), leaving window buttons untouched.
+                let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
+                let top = if (0.25..=0.75).contains(&rel_x) { y - s.m.y } else { i32::MAX };
+                Some(bottom.min(top))
+            }
+            smooth_core::config::BarLayout::Classic => Some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y }),
+        }
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
@@ -2138,7 +2160,7 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.layout != now.bar.layout || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
