@@ -129,7 +129,7 @@ impl List<'_, '_, '_> {
     }
     fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
         let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
-        let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
+        let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.68);
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let from = self.ui.out.spots.len();
@@ -230,6 +230,7 @@ fn rows(l: &mut List, p: Page) {
                     look.finish;
                     "Prism" => smooth_core::color::GlassFinish::Prism,
                     "Liquid" => smooth_core::color::GlassFinish::Liquid,
+                    "Obsidian" => smooth_core::color::GlassFinish::Obsidian,
                     "Brutalist" => smooth_core::color::GlassFinish::Brutalist,
                     tr("Classic") => smooth_core::color::GlassFinish::Classic
                 ),

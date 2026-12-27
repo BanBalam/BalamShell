@@ -305,7 +305,7 @@ impl Glass {
                 stroke.SetStrokeThickness(tokens::RIM_LIQUID)?;
                 stroke.SetStrokeBrush(&rim)?;
             }
-            GlassFinish::Classic => {
+            GlassFinish::Obsidian | GlassFinish::Classic => {
                 let rim = c.CreateLinearGradientBrush()?;
                 rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
                 rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;

@@ -419,6 +419,8 @@ pub struct State {
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
     pub wanted: RefCell<HashSet<String>>,
+    /// App icon keys currently being decoded on the loader thread.
+    pub icons_loading: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
@@ -516,6 +518,7 @@ impl State {
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
+            icons_loading: Default::default(),
             track: None,
             players: vec![],
             cover: None,
@@ -608,6 +611,10 @@ impl State {
                 None
             }
         }
+    }
+    /// True while this icon key is queued or decoding on the background thread.
+    pub fn icon_pending(&self, key: &str) -> bool {
+        self.icons_loading.borrow().contains(key) || self.wanted.borrow().contains(key)
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {

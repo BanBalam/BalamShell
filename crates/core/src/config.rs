@@ -175,7 +175,7 @@ pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
     /// Visual glass finish preset: `prism` (04 Dichroic Prism), `liquid` (iOS Liquid Glass),
-    /// `brutalist` (15 Neo-Brutalist Glass & Ink), or `classic`.
+    /// `obsidian` (matte black pill with glass rim), `brutalist` (15 Neo-Brutalist Glass & Ink), or `classic`.
     pub finish: GlassFinish,
     /// 0.05 (ultra-clear optical crystal) – 0.95 (nearly solid).
     pub tint: f32,
@@ -632,6 +632,7 @@ mod tests {
         assert_eq!(Config::parse("[look]\ntint = 0.01\n").look.tint, 0.05);
         assert_eq!(Config::parse("[look]\ntint = 0.08\n").look.tint, 0.08);
         assert_eq!(Config::parse("[look]\nfinish = \"brutalist\"\n").look.finish, GlassFinish::Brutalist);
+        assert_eq!(Config::parse("[look]\nfinish = \"obsidian\"\n").look.finish, GlassFinish::Obsidian);
         assert_eq!(Config::parse("[look]\nfinish = \"prism\"\n").look.finish, GlassFinish::Prism);
         assert_eq!(Config::parse("[look]\ntint = 0.18\nliquid_glass = false\n[bar]\nlayout = \"classic\"\n").look.tint, 0.18);
         assert_eq!(Config::parse("[bar]\nlayout = \"classic\"\n").bar.layout, BarLayout::Classic);

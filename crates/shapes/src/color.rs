@@ -182,13 +182,15 @@ pub enum GlassFinish {
     Prism,
     /// iOS Liquid Glass (monochrome specular top catch-light & soft translucent depth).
     Liquid,
+    /// Matte Obsidian Black (deep opaque charcoal-black pills with crisp glass rim).
+    Obsidian,
     /// 15 — Neo-Brutalist Glass & Ink (2px solid ink outline, hard offset shadow, Acid Lime + Cobalt).
     Brutalist,
     /// Classic Smooth glass finish.
     Classic,
 }
 impl GlassFinish {
-    pub const ALL: &'static [GlassFinish] = &[GlassFinish::Prism, GlassFinish::Liquid, GlassFinish::Brutalist, GlassFinish::Classic];
+    pub const ALL: &'static [GlassFinish] = &[GlassFinish::Prism, GlassFinish::Liquid, GlassFinish::Obsidian, GlassFinish::Brutalist, GlassFinish::Classic];
 }
 
 /// The five spectral stops for iridescent Dichroic Prism edges & audio waveforms.
@@ -246,6 +248,36 @@ impl Palette {
     pub fn with_finish(dark: bool, accent: Color, strength: f32, finish: GlassFinish) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.05, 0.95);
+        if finish == GlassFinish::Obsidian {
+            let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
+            let body = (0.86 + strength * 0.13).clamp(0.86, 0.98);
+            let rim = Color::WHITE.alpha(0.24);
+            return Self {
+                dark: true,
+                finish,
+                text: rgb(0xf8f9fc),
+                dim: Color::WHITE.alpha(0.76),
+                faint: Color::WHITE.alpha(0.56),
+                card: Color::WHITE.alpha(0.08),
+                track: Color::WHITE.alpha(0.15),
+                well: Color::WHITE.alpha(0.08),
+                raised: Color::WHITE.alpha(0.20),
+                glow: Color::WHITE.alpha(0.09),
+                line: Color::WHITE.alpha(0.12),
+                accent,
+                on_accent,
+                tint: (rgb(0x111216).alpha(body), rgb(0x090a0d).alpha((body + 0.04).min(0.99))),
+                solid: rgb(0x0b0c10),
+                rim,
+                rim_stops: [rim; 5],
+                specular: Color::WHITE.alpha(0.08),
+                highlight: rgb(0xfbbf24),
+                ink: rgb(0xf8f9fc),
+                good: rgb(0x4ade80),
+                warn: rgb(0xfbbf24),
+                bad: rgb(0xf87171),
+            };
+        }
         if finish == GlassFinish::Brutalist {
             let cobalt = rgb(0x2563eb);
             let lime = rgb(0xb8f244);
@@ -298,12 +330,14 @@ impl Palette {
             let rim_a = match finish {
                 GlassFinish::Prism => 0.72,
                 GlassFinish::Liquid => 0.50,
+                GlassFinish::Obsidian => 0.24,
                 GlassFinish::Classic => 0.16,
                 GlassFinish::Brutalist => 1.0,
             };
             let spec_a = match finish {
                 GlassFinish::Prism => 0.18,
                 GlassFinish::Liquid => 0.16,
+                GlassFinish::Obsidian => 0.08,
                 GlassFinish::Classic | GlassFinish::Brutalist => 0.0,
             };
             Self {
@@ -336,6 +370,7 @@ impl Palette {
             let body = match finish {
                 GlassFinish::Prism => (0.06 + strength * 0.90).clamp(0.10, 0.95),
                 GlassFinish::Liquid => (0.06 + strength * 0.90).clamp(0.10, 0.95),
+                GlassFinish::Obsidian => 0.94,
                 GlassFinish::Classic => 1.0 - (1.0 - strength) * 0.62,
                 GlassFinish::Brutalist => 0.88,
             };
@@ -347,12 +382,14 @@ impl Palette {
             let rim_a = match finish {
                 GlassFinish::Prism => 0.94,
                 GlassFinish::Liquid => 0.92,
+                GlassFinish::Obsidian => 0.24,
                 GlassFinish::Classic => 0.70,
                 GlassFinish::Brutalist => 1.0,
             };
             let spec_a = match finish {
                 GlassFinish::Prism => 0.36,
                 GlassFinish::Liquid => 0.32,
+                GlassFinish::Obsidian => 0.08,
                 GlassFinish::Classic | GlassFinish::Brutalist => 0.0,
             };
             let clarity = ((0.24 - strength) / 0.19).clamp(0.0, 1.0);

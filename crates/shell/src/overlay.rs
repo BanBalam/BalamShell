@@ -273,7 +273,10 @@ impl Overlay {
                 self.wall = Some(l);
                 Backdrop::Wallpaper(brush)
             }
-            None => Backdrop::Live,
+            None => {
+                win::enable_backdrop(self.show);
+                Backdrop::Live
+            }
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), st.pal.finish)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };

@@ -372,6 +372,13 @@ pub fn raise(h: isize) {
         let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
+/// Re-apply `DWMWA_USE_HOSTBACKDROPBRUSH` so live glass recovers cleanly after cold boot or Explorer restart.
+pub fn enable_backdrop(h: isize) {
+    unsafe {
+        let on = BOOL(1);
+        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd(h), windows::Win32::Graphics::Dwm::DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
+    }
+}
 pub fn destroy(h: isize) {
     unsafe {
         let _ = DestroyWindow(hwnd(h));

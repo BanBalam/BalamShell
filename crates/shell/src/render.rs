@@ -41,6 +41,8 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let finish = if has("brutalist") {
             GlassFinish::Brutalist
+        } else if has("obsidian") {
+            GlassFinish::Obsidian
         } else if has("liquid") {
             GlassFinish::Liquid
         } else if has("classic-glass") {
@@ -441,6 +443,18 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
             }
             let stops: Vec<(f32, Color)> = st.pal.rim_stops.iter().enumerate().map(|(i, c)| (i as f32 / 4.0, *c)).collect();
             p.stroke_gradient(r, radius, tokens::RIM_PRISM, &stops, true);
+        }
+        GlassFinish::Obsidian => {
+            for i in (1..=14).rev() {
+                let g = i as f32 * 1.6;
+                p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(0.020));
+            }
+            p.fill(r, radius, st.pal.solid);
+            p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+            if st.pal.specular.a > 0.0 {
+                p.fill_gradient(r, radius, &[(0.0, st.pal.specular), (0.14, st.pal.specular.alpha(0.0))], false);
+            }
+            p.stroke(r, radius, tokens::RIM_CLASSIC, st.pal.rim);
         }
         GlassFinish::Liquid | GlassFinish::Classic => {
             for i in (1..=14).rev() {

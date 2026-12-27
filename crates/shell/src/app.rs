@@ -242,6 +242,27 @@ pub fn file(name: &str) -> PathBuf {
     util::data_dir().join(name)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResolvedBackdrop {
+    Live,
+    Wallpaper,
+    Solid,
+}
+
+/// Choose the actual glass backdrop. When Windows disables transparency or turns on Battery Saver,
+/// DWM renders `HostBackdropBrush` as opaque black, so `Live` falls back to blurred wallpaper glass
+/// instead of locking the shell solid black.
+fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool) -> ResolvedBackdrop {
+    if glass == Glass::Solid || finish == smooth_core::color::GlassFinish::Obsidian {
+        return ResolvedBackdrop::Solid;
+    }
+    if glass == Glass::Wallpaper || !win11 || !transparency || battery_saver {
+        ResolvedBackdrop::Wallpaper
+    } else {
+        ResolvedBackdrop::Live
+    }
+}
+
 fn power_source_changed(before: Option<power::Battery>, after: Option<power::Battery>) -> bool {
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
 }
@@ -362,6 +383,8 @@ impl App {
         if a.st.cfg.bar.order.contains(&Island::Ai) {
             a.at(Tick::Limits, now);
         }
+        // Re-apply DWM host backdrop once after cold boot in case Explorer/DWM settled after logon autostart.
+        a.later(Tick::Restyle, 2500);
         // Trim startup Direct2D/WARP staging buffers once the initial bar has settled.
         a.later(Tick::Trim, 3000);
         a.arrived();
@@ -486,6 +509,7 @@ impl App {
         for k in wanted {
             // Remember that it is on its way, or it would be asked for with every repaint.
             if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
+                self.st.icons_loading.borrow_mut().insert(k.clone());
                 let window = self.st.tasks.iter().find(|t| t.id == k).and_then(|t| t.windows.first().copied());
                 self.to.loader.load(k, window);
             }
@@ -778,6 +802,12 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::Refresh);
                 self.power();
                 self.refresh_power();
+                let look = util::system_look();
+                if look != self.st.look {
+                    self.st.look = look;
+                    self.look();
+                }
+                self.after(Tick::Restyle, 800);
             }
             Ev::Visible(on) => {
                 self.screen_time();
@@ -785,8 +815,18 @@ impl App {
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => {
-                if self.power() {
+                let changed = self.power();
+                let look = util::system_look();
+                let look_changed = look != self.st.look;
+                if look_changed {
+                    self.st.look = look;
+                    self.look();
+                }
+                if changed {
                     self.refresh_power();
+                }
+                if changed || look_changed {
+                    self.restyle();
                 }
             }
             Ev::Explorer => {
@@ -799,6 +839,14 @@ impl App {
                 }
                 self.reserve();
                 self.after(Tick::Cover, 1500);
+                let look = util::system_look();
+                if look != self.st.look {
+                    self.st.look = look;
+                    self.look();
+                }
+                self.power();
+                self.after(Tick::Restyle, 300);
+                self.wallpaper();
             }
             Ev::Strip => {
                 for s in &mut self.screens {
@@ -1024,6 +1072,7 @@ impl App {
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
+                st.icons_loading.borrow_mut().remove(&k);
                 // Whatever is still in use will be asked for again.
                 if st.icons.borrow().len() > 120 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -1060,6 +1109,8 @@ impl App {
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
+                st.icons_loading.borrow_mut().remove(&id);
+                crate::icons::forget(&id);
                 let start = st.cfg.bar.start_pins.clone().filter(|v| v.contains(&id));
                 let bar = Some(st.pins().to_vec()).filter(|v| v.contains(&id));
                 if start.is_some() || bar.is_some() {
@@ -1096,7 +1147,14 @@ impl App {
                 for id in self.st.pins().to_vec() {
                     if id.contains(":\\") && !self.st.apps.iter().any(|a| a.id == id) && !self.st.names.contains_key(&id) {
                         self.st.names.insert(id.clone(), util::file_stem(&id));
-                        jobs::describe(&self.link, id);
+                        jobs::describe(&self.link, id.clone());
+                    }
+                    // Pre-queue pinned icons immediately so cached PNGs decode before the first dock repaint settles.
+                    let key = self.st.cfg.bar.icons.get(&id).cloned().unwrap_or(id);
+                    if self.st.icons.borrow_mut().insert(key.clone(), None).is_none() {
+                        self.st.icons_loading.borrow_mut().insert(key.clone());
+                        let window = self.st.tasks.iter().find(|t| t.id == key).and_then(|t| t.windows.first().copied());
+                        self.to.loader.load(key, window);
                     }
                 }
                 self.windows();
@@ -1212,14 +1270,18 @@ impl App {
         smooth_core::i18n::set_typed(&util::typed_languages());
         self.gfx.shared.set_locale(smooth_core::i18n::tag());
         let finish = cfg.look.finish;
-        let dark = match cfg.look.theme {
-            Theme::Dark => true,
-            Theme::Light => false,
-            Theme::Auto if finish != smooth_core::color::GlassFinish::Classic && cfg.look.glass != Glass::Solid && self.st.wall_sampled => {
-                // Automatic WCAG-safe adaptation to wallpaper brightness (computed only on wallpaper change).
-                self.st.wall_sample.luminance < 0.56
+        let dark = if finish == smooth_core::color::GlassFinish::Obsidian {
+            true
+        } else {
+            match cfg.look.theme {
+                Theme::Dark => true,
+                Theme::Light => false,
+                Theme::Auto if finish != smooth_core::color::GlassFinish::Classic && !self.solid() && self.st.wall_sampled => {
+                    // Automatic WCAG-safe adaptation to wallpaper brightness (computed only on wallpaper change).
+                    self.st.wall_sample.luminance < 0.56
+                }
+                Theme::Auto => sys.dark,
             }
-            Theme::Auto => sys.dark,
         };
         let accent = match cfg.look.accent.as_str() {
             "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
@@ -1237,12 +1299,14 @@ impl App {
         };
         self.st.pal = Palette::with_finish(dark, accent, cfg.look.tint, finish);
     }
-    /// Without transparency in Windows there is nothing to blur.
+    fn resolved_backdrop(&self) -> ResolvedBackdrop {
+        resolve_backdrop(self.st.cfg.look.glass, self.st.cfg.look.finish, util::win11(), self.st.look.transparency, self.st.battery.is_some_and(|b| b.saver))
+    }
     fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.cfg.look.glass == Glass::Solid
+        self.resolved_backdrop() == ResolvedBackdrop::Solid
     }
     fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !util::win11())
+        self.resolved_backdrop() == ResolvedBackdrop::Wallpaper
     }
     pub fn restyle(&mut self) {
         let solid = self.solid();
@@ -1250,6 +1314,8 @@ impl App {
         if !use_wall {
             self.walls.clear();
             self.walls.shrink_to_fit();
+        } else if self.walls.is_empty() && !self.screens.is_empty() {
+            self.wallpaper();
         }
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
@@ -2242,7 +2308,7 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if was.look.glass != now.look.glass {
+            if was.look.glass != now.look.glass || was.look.finish != now.look.finish {
                 self.wallpaper();
             }
             self.after(Tick::Restyle, 25);
@@ -2437,6 +2503,21 @@ mod tests {
 
         assert!(power_source_changed(None, dc));
         assert!(power_source_changed(dc, None));
+    }
+
+    #[test]
+    fn resolve_backdrop_falls_back_to_wallpaper_and_respects_obsidian() {
+        use smooth_core::color::GlassFinish;
+        // Normal Windows 11 with transparency on -> live DWM blur.
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, false), ResolvedBackdrop::Live);
+        // Battery Saver on a laptop -> blurred wallpaper glass instead of opaque black HostBackdropBrush.
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, true), ResolvedBackdrop::Wallpaper);
+        // Windows transparency disabled -> blurred wallpaper glass instead of locked solid black.
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, false, false), ResolvedBackdrop::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Wallpaper, GlassFinish::Liquid, true, false, false), ResolvedBackdrop::Wallpaper);
+        // Explicit Obsidian finish or Solid background -> intentional matte solid.
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Obsidian, true, true, false), ResolvedBackdrop::Solid);
+        assert_eq!(resolve_backdrop(Glass::Solid, GlassFinish::Prism, true, true, false), ResolvedBackdrop::Solid);
     }
 
     #[test]

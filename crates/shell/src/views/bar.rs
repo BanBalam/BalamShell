@@ -565,6 +565,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let key = st.cfg.bar.icons.get(&t.id).unwrap_or(&t.id);
             let draw = match ui.st.icon(key) {
                 Some(b) => Drawn::Icon(b, 1.0),
+                None if ui.st.icon_pending(key) => Drawn::Pending,
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
