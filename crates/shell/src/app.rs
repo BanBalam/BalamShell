@@ -984,9 +984,13 @@ impl App {
                     self.st.keyboard_layout = kl;
                     self.dirty |= topic::CLOCK;
                 }
-                if self.game {
-                    self.after(Tick::Windows, 40);
+                for s in &self.screens {
+                    if s.side != Side::Gone && self.tray_menu.as_ref().is_none_or(|menu| menu.input != s.input) {
+                        s.raise();
+                    }
                 }
+                // Refresh window Z-order and bar visibility immediately on desktop focus, Win+D, or monitor switch.
+                self.after(Tick::Windows, 40);
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Bubble(h)) => {

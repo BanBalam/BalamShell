@@ -812,7 +812,7 @@ impl Overlay {
             if !self.kept_off {
                 win::raise(self.input);
             }
-        } else if was == Side::Gone {
+        } else {
             self.wake();
         }
         self.mask(st);
@@ -962,7 +962,9 @@ impl Overlay {
         soon(self.fading_drags.iter().map(|f| f.1).min());
         if self.hide_at.is_some_and(|t| now >= t) {
             self.hide_at = None;
-            win::visible(self.show, false);
+            if self.side == Side::Gone {
+                win::visible(self.show, false);
+            }
         }
         soon(self.hide_at);
         next

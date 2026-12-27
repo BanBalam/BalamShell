@@ -127,6 +127,17 @@ fn owner_of(h: HWND) -> Owner {
     }
 }
 
+/// The desktop host (`Progman` or `WorkerW`) that owns `SHELLDLL_DefView`.
+/// During Show Desktop (`Win+D`), Windows raises it above normal windows without minimising them.
+fn is_desktop_host(h: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() {
+            return false;
+        }
+        matches!(class(h).as_str(), "Progman" | "WorkerW") && FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), None).is_ok_and(|c| !c.is_invalid())
+    }
+}
+
 impl Lister {
     /// Front to back.
     pub fn list(&self) -> Vec<Win> {
@@ -139,19 +150,25 @@ impl Lister {
             let _ = EnumWindows(Some(add), LPARAM(&mut all as *mut _ as isize));
         }
         let mut owners = self.owners.borrow_mut();
-        let out: Vec<Win> = all
-            .into_iter()
-            .filter(|h| on_taskbar(*h))
-            .filter_map(|h| {
-                let t = title(id(h));
-                if t.is_empty() {
-                    return None;
-                }
-                let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
-                let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
-                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
-            })
-            .collect();
+        let mut behind_desktop = false;
+        let mut out: Vec<Win> = Vec::new();
+        for h in all {
+            if !behind_desktop && is_desktop_host(h) {
+                behind_desktop = true;
+                continue;
+            }
+            if !on_taskbar(h) {
+                continue;
+            }
+            let t = title(id(h));
+            if t.is_empty() {
+                continue;
+            }
+            let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
+            let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
+            let minimized = behind_desktop || unsafe { IsIconic(h).as_bool() };
+            out.push(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized, monitor });
+        }
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();
         owners.retain(|h, _| live.contains(h));
         out
@@ -400,7 +417,7 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
         let w = hwnd(h);
-        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) {
+        if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
             return None;
         }
         let mut pid = 0;
@@ -423,12 +440,24 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
     }
 }
+/// Ignore thin border/shadow overhang from a window that belongs to an adjacent monitor.
+fn reaches_rect(owner_monitor: isize, zoomed: bool, q: RECT, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
+    if zoomed && owner_monitor != monitor {
+        return false;
+    }
+    let ox = q.right.min(r) - q.left.max(l);
+    let oy = q.bottom.min(b) - q.top.max(t);
+    if ox <= 0 || oy <= 0 {
+        return false;
+    }
+    owner_monitor == monitor || (ox >= 24 && oy >= 8)
+}
+
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
-pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> bool {
+pub fn reaches(h: isize, monitor: isize, area: (i32, i32, i32, i32)) -> bool {
     unsafe {
         let w = hwnd(h);
-        // A maximised window hangs a little over the edges, into the next monitor.
-        if IsZoomed(w).as_bool() && MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize != monitor {
+        if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
             return false;
         }
         let mut q = RECT::default();
@@ -436,7 +465,8 @@ pub fn reaches(h: isize, monitor: isize, (l, t, r, b): (i32, i32, i32, i32)) -> 
         if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(w, &mut q).is_err() {
             return false;
         }
-        q.left < r && q.right > l && q.top < b && q.bottom > t
+        let owner = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize;
+        reaches_rect(owner, IsZoomed(w).as_bool(), q, monitor, area)
     }
 }
 fn is_shell_overlay(class: &str, exe: &str) -> bool {
@@ -584,6 +614,17 @@ pub fn watch(post: Post<Change>) {
                 SHOWN.set(Some(now));
                 Change::Taskbar
             }
+            EVENT_OBJECT_HIDE => {
+                // Ignore child/tooltip/popup hides so tray-minimised apps wake the bar without event noise.
+                if unsafe { GetAncestor(h, GA_ROOT) } != h {
+                    return;
+                }
+                let ex = WINDOW_EX_STYLE(unsafe { GetWindowLongW(h, GWL_EXSTYLE) } as u32);
+                if !ex.contains(WS_EX_APPWINDOW) && (ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE)) {
+                    return;
+                }
+                Change::List
+            }
             _ => Change::List,
         };
         tell(what);
@@ -617,7 +658,7 @@ pub fn watch(post: Post<Change>) {
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
         ] {
             SetWinEventHook(a, b, None, Some(hook), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
@@ -731,5 +772,21 @@ mod tests {
         assert!(!is_shell_overlay("CabinetWClass", r"C:\Windows\explorer.exe"));
         assert!(!is_shell_overlay("Chrome_WidgetWin_1", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
         assert!(!is_shell_overlay("GLFW30", r"C:\Program Files\Java\bin\javaw.exe"));
+    }
+    #[test]
+    fn reaches_rect_ignores_adjacent_monitor_overhang() {
+        let left_bar = (-1920, 1020, 0, 1080);
+        let right_bar = (0, 1020, 1920, 1080);
+        // Snapped / borderless app on right monitor overhanging 8px across x = 0 must not hide left desktop bar.
+        let right_app = RECT { left: -8, top: 0, right: 1920, bottom: 1080 };
+        assert!(reaches_rect(1, false, right_app, 1, right_bar));
+        assert!(!reaches_rect(1, false, right_app, 2, left_bar));
+        // Maximised app on left monitor overhanging into right monitor must not hide right desktop bar.
+        let left_max = RECT { left: -1928, top: -8, right: 8, bottom: 1088 };
+        assert!(reaches_rect(2, true, left_max, 2, left_bar));
+        assert!(!reaches_rect(2, true, left_max, 1, right_bar));
+        // Window intentionally spanning 200px onto the adjacent monitor does reach its bar.
+        let spanning = RECT { left: -200, top: 0, right: 1000, bottom: 1080 };
+        assert!(reaches_rect(1, false, spanning, 2, left_bar));
     }
 }
