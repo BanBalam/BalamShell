@@ -1,64 +1,138 @@
 # Balam Shell (`balam-shell`)
 
-Native Windows 11 desktop shell written in pure Rust (`Win32`, `Direct2D WARP`, and `Windows.UI.Composition`). No Electron, no WebView, zero per-frame CPU loops, and `<1%` idle CPU.
+Native Windows 11 desktop shell written in pure Rust (`Win32`, `Direct2D WARP`, and `Windows.UI.Composition`).
+Zero Electron, zero WebView, zero per-frame CPU loops, `~8–25 MB` working set, and `<0.1%` idle CPU.
 
-Built on the 6-crate compositor architecture of [fursonek/smooth](https://github.com/fursonek/smooth) (GPL-3.0, with `motion`, `shapes`, and `compose` dual-licensed MIT/Apache-2.0). Balam Shell adds four native glass finishes, a hybrid top/bottom layout, an expanded Dynamic Island with a stopwatch and live volume HUD, a classic Windows Liquid Glass tray, and stricter security defaults.
+Built on the 6-crate compositor architecture of [fursonek/smooth](https://github.com/fursonek/smooth) (GPL-3.0, with `motion`, `shapes`, and `compose` dual-licensed MIT/Apache-2.0).
+
+---
+
+## Quick Download & Install (Windows 11 x64)
+
+No Rust toolchain needed. Download the latest prebuilt binary from [**GitHub Releases**](https://github.com/BanBalam/balam-shell/releases/latest):
+
+1. Download `balam-shell.exe` (and optionally `SHA256SUMS.txt` to verify integrity):
+   ```powershell
+   Get-FileHash .\balam-shell.exe -Algorithm SHA256
+   ```
+2. **Try it safely first** alongside your normal Windows taskbar:
+   ```powershell
+   .\balam-shell.exe --try
+   ```
+3. **Install permanently** (`%LOCALAPPDATA%\Programs\BalamShell\balam-shell.exe`, Start Menu shortcut, and Windows Installed Apps entry):
+   ```powershell
+   .\balam-shell.exe --install
+   ```
+   Then open **Settings > General** (click the top notch and hit the gear icon) to toggle **Start with Windows** and **Replace the taskbar**.
+
+### Useful CLI Flags & Recovery
+
+| Command | Action |
+|---|---|
+| `balam-shell.exe --try` | Run safely without hiding the Windows taskbar |
+| `balam-shell.exe --install` | Copy to `%LOCALAPPDATA%\Programs\BalamShell\`, add shortcut and launcher |
+| `balam-shell.exe --restore` | Immediately restore the native Windows taskbar if ever needed |
+| `balam-shell.exe --uninstall` | Stop cleanly, restore taskbar, remove shortcut and registry entries |
+| `balam-shell.exe --version` | Print installed version |
+
+> **Crash safety:** a tiny guard process (`~0.2 MB` RAM) monitors `balam-shell.exe` and restores the Windows taskbar automatically if the shell ever exits unexpectedly.
+
+---
+
+## Quick Configuration
+
+Every setting applies live from the draggable **Settings** window (click the Dynamic Island / Notch -> gear icon), or by editing `%LOCALAPPDATA%\BalamShell\config.toml`:
+
+```toml
+[general]
+replace_taskbar = true     # Hide the native Windows taskbar while running
+win_key = true             # Win key opens Balam Shell Start & Search
+alt_tab = true             # Native compositor Alt+Tab window switcher
+clips_key = true           # Win+V opens clipboard stash
+updates = false            # Disabled by default; opt-in via Settings > About
+
+[look]
+theme = "auto"             # "auto" | "dark" | "light"
+glass = "live"             # "live" | "wallpaper" | "solid"
+finish = "prism"           # "prism" | "liquid" | "brutalist" | "classic"
+tint = 0.24                # Glass opacity: 0.05 (crystal) .. 0.95 (solid)
+accent = ""                # "" (wallpaper) | "windows" | "#rrggbb"
+
+[bar]
+layout = "hybrid"          # "hybrid" (top notch + bottom dock/tray) | "classic"
+notch = true               # Attach the top pill flush to y=0 as a top notch
+pill_in_bar = false        # true places the Dynamic Island next to the dock
+pill_scale = 1.0           # Independent Dynamic Island size: 0.70 .. 1.30
+classic_tray = true        # Classic Windows Liquid Glass tray
+tray_style = "chevron"     # "chevron" (popup ^) | "inline" (icons on bar)
+hide = "covered"           # "covered" | "never" | "always"
+all_screens = true         # Independent per-monitor dock and fullscreen isolation
+magnify = true             # Parabolic 1.48x dock icon zoom
+```
+
+---
 
 ## Features
 
-- **Four native glass finishes (`look.finish` in `config.toml` and Settings > Appearance):**
-  - `prism` (default): 5-stop diagonal spectral dichroic rim (`cyan`, `pearl`, `rose`, `gold`, `mint`), luminous frosted body, top specular highlight, and spectral 5-bar audio waveform rendered natively in `Windows.UI.Composition`.
-  - `brutalist`: 2px solid ink outline, hard `(+4px, +4px)` offset shadow, frosted cards, and Acid Lime + Cobalt accents.
-  - `liquid`: monochrome specular top catch-light with soft translucent depth.
-  - `classic`: Smooth's original glass surface.
-- **Full opacity control (`look.tint`):** configurable from `5%` optical crystal (`0.05`) to `95%` near-solid (`0.95`), with live preview in Settings.
-- **Wallpaper adaptation:** samples full, top, and bottom wallpaper zones once on wallpaper change and picks WCAG-safe dark or light text in `theme = "auto"`.
-- **Hybrid and Classic layouts (`bar.layout`):**
-  - `hybrid` (default): Dynamic Island at top center, Zoom Dock at bottom center, and Classic Windows System Tray at bottom right. Auto-hide (`hide = "covered"` by default) wakes from the bottom edge or top center without blocking window controls.
-  - `classic`: single-edge bar on bottom or top.
-- **Zoom Dock:** compositor-driven parabolic magnification (`1.48x`), upward icon lift, and instant subsequent tooltips with zero hover delay once a tooltip is open.
-- **Dynamic Island (`Island::Pill`):**
-  - Idle time, weather or date, and accent dot.
-  - Media player with cover art, reactive waveform, and Prev / Play-Pause / Next controls.
-  - Live volume HUD bar with percentage.
-  - Countdown timer and ascending stopwatch with circular ring and Pause / Reset controls.
-- **Classic Windows Tray (`Island::Status`):** hidden-icon chevron (`^`), event-driven keyboard layout indicator (`ESP / INTL` via `GetKeyboardLayout` on focus change), network/volume/battery glyphs, and 2-line clock and date opening Quick Settings.
-- **Core Smooth features preserved:** `Alt+Tab` live window switcher (instant keyboard open/close), Start and Search, Home panel, clipboard history (`Win+V`) with screenshot flight, optional telemetry widgets, and crash-safe taskbar restoration (`guard.rs`, `--try`, `--restore`).
-- **Security hardening:** MSVC Control Flow Guard (`-C control-flow-guard`), strict protocol allowlist for toast clicks (`https`, `http`, `ms-settings`, `ms-screenclip`, `t3code`), update checks disabled by default (`updates = false`), no `PATH`-resolved `gh` fallback, and sanitized self-uninstall.
+- **Top Glass Notch & Dynamic Island (`Island::Pill`):**
+  - Flush top-edge notch (`y = 0`) that hides behind open apps and slides down when your pointer touches the top center edge.
+  - Opens on click into a horizontal tabbed drawer (**Music** with cover art, seek bar and inline volume, **Timer & Stopwatch**, **Clipboard Stash**, **To-do**, **Notifications** with pinned *Clear everything*, and 2-column **Calendar**), with a bottom `^` collapse chevron.
+  - Independent size slider (`70%` to `130%`) and optional **Combine with taskbar** mode.
+- **Four Native Glass Finishes (`look.finish`):**
+  - `prism` (default): 5-stop diagonal dichroic spectral rim (`cyan`, `pearl`, `rose`, `gold`, `mint`) with top catch-light.
+  - `liquid`: translucent monochrome glass with crisp specular top edge.
+  - `brutalist`: 2px solid ink border, hard `(+4px, +4px)` offset shadow, and high-contrast accents.
+  - `classic`: Smooth's original glass finish.
+- **Hybrid Zoom Dock & Live Pin Sync:**
+  - Compositor-driven parabolic magnification (`1.48x`), instant subsequent tooltips, live window previews you can drag between monitors, and event-driven sync when pinning/unpinning apps on Windows.
+- **Classic Windows Liquid Glass Tray & Quick Settings:**
+  - Captures background system tray icons in either `Popup (^)` or `Inline` style, live keyboard layout indicator (`GetKeyboardLayout`), clock right-click menu (Date/Time & Notifications), and direct in-place controls for **Bluetooth A2DP/HFP connect/disconnect**, **Ethernet + Wi-Fi**, **Sound mixer**, **Night Light**, **Display Project**, and **Accessibility**.
+- **Per-Monitor Fullscreen & Game Isolation:**
+  - Fullscreen games or videos hide the bar strictly on that monitor (zero edge wake, zero frame drops) while keeping the desktop bar active on your second monitor.
+- **Draggable Settings Window & 15 Languages:**
+  - Drag Settings by its header across monitors just like a native app window, localized across 16 locales (`en`, `es`, `de`, `fr`, `it`, `pt`, `pl`, `cs`, `hu`, `ru`, `tr`, `vi`, `ja`, `ko`, `zh-cn`, `zh-tw`).
+
+---
 
 ## Build from Source (Windows 11 x64)
 
-You need **Rust (`>= 1.90`)** and **Visual Studio 2022 C++ Build Tools + Windows 11 SDK**.
+Prerequisites: **Rust (`>= 1.90`)** and **Visual Studio 2022 C++ Build Tools + Windows 11 SDK**.
 
 ```powershell
-# Fast development build
-cargo build --profile fast
-
-# Safe trial run alongside the normal Windows taskbar
-.\target\fast\balam-shell.exe --try
+# Clone
+git clone https://github.com/BanBalam/balam-shell.git
+cd balam-shell
 
 # Tests and strict lints
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Optimized release build
-cargo build --release --locked
+# Hardened release build (CFG, stripped, remapped paths, no PDB)
+$sep = [char]0x1f
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+  '-C', 'control-flow-guard',
+  '-C', 'link-arg=/DEBUG:NONE',
+  "--remap-path-prefix=$env:USERPROFILE=/u",
+  "--remap-path-prefix=$pwd=/src"
+) -join $sep
+cargo build --release --locked -p smooth-shell
+
+# Safe trial run
+.\target\release\balam-shell.exe --try
 ```
 
-### Offline Previews (`--render`)
-
-Render any view to PNG without touching your taskbar:
+### Offline PNG Previews (`--render`)
 
 ```powershell
 .\target\release\balam-shell.exe --render bar preview-prism-dark.png
-.\target\release\balam-shell.exe --render bar preview-prism-light.png light
 .\target\release\balam-shell.exe --render bar preview-brutalist.png light brutalist
 .\target\release\balam-shell.exe --render pill-stopwatch preview-stopwatch.png
-.\target\release\balam-shell.exe --render pill-volume preview-volume.png
 .\target\release\balam-shell.exe --render quick preview-quick.png
 ```
 
-## Architecture
+---
+
+## Architecture & Security
 
 | Crate | Role | License |
 |---|---|---|
@@ -66,10 +140,11 @@ Render any view to PNG without touching your taskbar:
 | `crates/shapes` | Palettes, WCAG contrast, design tokens, wallpaper sampling | MIT / Apache-2.0 |
 | `crates/compose` | `Windows.UI.Composition` glass, specular rim, Direct2D WARP layers | MIT / Apache-2.0 |
 | `crates/core` | Pure Win32-free state, config, layout math, and parsers | GPL-3.0 |
-| `crates/platform` | Win32 windows, hooks, keyboard layout, audio, media, tray, taskbar | GPL-3.0 |
+| `crates/platform` | Win32 windows, hooks, Bluetooth/Wi-Fi, audio, media, tray, taskbar | GPL-3.0 |
 | `crates/shell` | Event-driven `GetMessageW` loop, views, guard, offline renderer | GPL-3.0 |
 
-See [docs/DESIGN.md](docs/DESIGN.md) for architecture rules and design tokens.
+- See [docs/DESIGN.md](docs/DESIGN.md) for architecture invariants and design tokens.
+- See [SECURITY.md](SECURITY.md) for trust boundaries, binary hardening (`ASLR`, `High-Entropy VA`, `DEP/NX`, `CFG`), and vulnerability reporting.
 
 ## License & Attribution
 

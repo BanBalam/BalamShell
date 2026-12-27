@@ -384,7 +384,8 @@ impl Overlay {
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
                     };
-                    s.update(&cx, &what, *r, dirty, spring)?;
+                    // Skip D2D content repaints while actively dragging an island; move only the GPU shape.
+                    s.update(&cx, &what, *r, if held { 0 } else { dirty }, spring)?;
                     if opens || held {
                         s.glass.lift(0.0, motion.feedback())?;
                         // Panels lie above the other islands.
@@ -453,11 +454,12 @@ impl Overlay {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
+                    let dragging_sheet = shown.sheet_dragging && matches!(p.what, What::Settings(_));
                     // Subsequent tooltips, menus, and active Settings window drags move immediately (0ms).
-                    let jump = shown.sheet_dragging && matches!(p.what, What::Settings(_)) || (matches!(p.what, What::Menu(_)) || matches!(p.what, What::Tip(_))) && s.what != p.what;
+                    let jump = dragging_sheet || (matches!(p.what, What::Menu(_)) || matches!(p.what, What::Tip(_))) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
-                    s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
+                    s.update(&cx, &p.what, r, if dragging_sheet { 0 } else { dirty }, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
