@@ -577,3 +577,6 @@ Nothing playing = Nichts wird abgespielt
 Combine with taskbar = Mit Taskleiste kombinieren
 Place the pill next to your apps on the taskbar = Platziert die Pille neben deinen Apps auf der Taskleiste
 Dynamic Island size = Größe der Dynamic Island
+Lock position = Position sperren
+Unlock position = Position entsperren
+Reset position = Position zurücksetzen

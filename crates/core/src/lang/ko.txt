@@ -578,3 +578,6 @@ Nothing playing = 재생 중인 항목 없음
 Combine with taskbar = 작업 표시줄과 통합
 Place the pill next to your apps on the taskbar = 필을 작업 표시줄의 앱 옆에 배치합니다
 Dynamic Island size = 다이내믹 아일랜드 크기
+Lock position = 위치 고정
+Unlock position = 위치 고정 해제
+Reset position = 기본 위치로 복원

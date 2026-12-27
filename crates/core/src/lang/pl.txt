@@ -576,3 +576,6 @@ Nothing playing = Nic nie gra
 Combine with taskbar = Połącz z paskiem zadań
 Place the pill next to your apps on the taskbar = Umieszcza pigułkę obok aplikacji na pasku zadań
 Dynamic Island size = Rozmiar dynamicznej wyspy
+Lock position = Zablokuj pozycję
+Unlock position = Odblokuj pozycję
+Reset position = Przywróć pozycję

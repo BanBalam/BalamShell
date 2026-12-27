@@ -143,7 +143,7 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.shown.panel.is_none() && !self.st.cfg.bar.locked.contains(i) => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -178,7 +178,7 @@ impl App {
             }
             Grab::App(..) => self.drag_app(n, x),
             Grab::IslandWait(i, px, py) => {
-                if (x - px).hypot(y - py) > ISLAND_DRAG {
+                if (x - px).hypot(y - py) > ISLAND_DRAG && !self.st.cfg.bar.locked.contains(i) {
                     let i = *i;
                     self.hide_tip();
                     self.grab = Grab::Island(i);
@@ -392,12 +392,14 @@ impl App {
                     return;
                 }
             }
-            // On an empty part of the bar: right-click opens bar menu; left-drag moves the island.
-            if self.is_island(n, slot) && button == Button::Right {
-                self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+            // On an empty part of the bar: right-click opens island/bar menu; left-drag moves the island if unlocked.
+            if let (Slot::Bar(i), Button::Right, true) = (slot, button, self.is_island(n, slot)) {
+                self.open_menu(What::Menu(Menu::Bar(Some(i))), self.screens[n].m.id, x, y);
             } else if let (Slot::Bar(i), Button::Left, true) = (slot, button, self.is_island(n, slot) && self.shown.panel.is_none()) {
-                win::capture(Some(h));
-                self.grab = Grab::IslandWait(i, x, y);
+                if !self.st.cfg.bar.locked.contains(&i) {
+                    win::capture(Some(h));
+                    self.grab = Grab::IslandWait(i, x, y);
+                }
             } else {
                 self.set_field(self.home_field());
             }
@@ -490,7 +492,7 @@ impl App {
                             self.dirty |= topic::SEARCH;
                         }
                         let act = match (&spot.alt, slot) {
-                            (Act::None, _) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar)),
+                            (Act::None, Slot::Bar(i)) if self.is_island(n, slot) => Act::Open(What::Menu(Menu::Bar(Some(i)))),
                             (Act::TrayMenu(i), _) if win::held(VK_SHIFT) => {
                                 let Some(icon) = self.st.tray.get(*i) else { return };
                                 let pid = smooth_platform::tray::owner_pid(icon);

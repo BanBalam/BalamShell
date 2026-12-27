@@ -88,7 +88,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.alt = Act::Open(What::Menu(Menu::Bar(Some(i))));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
@@ -299,7 +299,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     s.detail = detail;
                 }
             };
-            let bar_menu = || Act::Open(What::Menu(Menu::Bar));
+            let bar_menu = || Act::Open(What::Menu(Menu::Bar(Some(Island::Status))));
             let clock_menu = || Act::Open(What::Menu(Menu::Clock));
             if st.cfg.bar.classic_tray {
                 // Classic Windows tray inside a Liquid Glass capsule:

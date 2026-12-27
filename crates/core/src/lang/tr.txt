@@ -579,3 +579,6 @@ Nothing playing = Hiçbir şey çalmıyor
 Combine with taskbar = Görev çubuğuyla birleştir
 Place the pill next to your apps on the taskbar = Hapı görev çubuğundaki uygulamaların yanına yerleştirir
 Dynamic Island size = Dinamik Ada boyutu
+Lock position = Konumu kilitle
+Unlock position = Konum kilidini aç
+Reset position = Konumu sıfırla

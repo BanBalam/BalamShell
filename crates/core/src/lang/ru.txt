@@ -576,3 +576,6 @@ Nothing playing = Ничего не воспроизводится
 Combine with taskbar = Объединить с панелью задач
 Place the pill next to your apps on the taskbar = Размещает капсулу рядом с приложениями на панели задач
 Dynamic Island size = Размер динамического острова
+Lock position = Закрепить позицию
+Unlock position = Открепить позицию
+Reset position = Сбросить позицию

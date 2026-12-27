@@ -576,3 +576,6 @@ Nothing playing = Nessuna riproduzione
 Combine with taskbar = Combina con la barra delle applicazioni
 Place the pill next to your apps on the taskbar = Posiziona la pillola accanto alle app sulla barra
 Dynamic Island size = Dimensione isola dinamica
+Lock position = Blocca posizione
+Unlock position = Sblocca posizione
+Reset position = Ripristina posizione

@@ -67,7 +67,7 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
-    Bar,
+    Bar(Option<Island>),
     Clock,
     Power,
     /// The languages to choose from.

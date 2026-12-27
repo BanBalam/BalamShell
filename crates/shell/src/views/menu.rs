@@ -86,10 +86,16 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
-        Menu::Bar => {
+        Menu::Bar(island) => {
             let mut v = vec![];
             if st.update.newer().is_some() {
                 v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+            }
+            if let Some(isl) = *island {
+                let locked = st.cfg.bar.locked.contains(&isl);
+                v.push(i(if locked { g::UNPIN } else { g::PIN }, if locked { tr("Unlock position") } else { tr("Lock position") }, Act::Set(std::rc::Rc::new(move |c| c.bar.toggle_lock(isl)))));
+                v.push(i(g::RESTART, tr("Reset position"), Act::Set(std::rc::Rc::new(move |c| c.bar.reset_island(isl)))));
+                v.push(None);
             }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
@@ -102,7 +108,17 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
-        Menu::Clock => vec![i(g::CLOCK, tr("Date and time"), Act::Url("ms-settings:dateandtime".into())), i(g::BELL, tr("Notifications"), Act::Url("ms-settings:notifications".into()))],
+        Menu::Clock => {
+            let isl = smooth_core::config::Island::Status;
+            let locked = st.cfg.bar.locked.contains(&isl);
+            vec![
+                i(g::CLOCK, tr("Date and time"), Act::Url("ms-settings:dateandtime".into())),
+                i(g::BELL, tr("Notifications"), Act::Url("ms-settings:notifications".into())),
+                None,
+                i(if locked { g::UNPIN } else { g::PIN }, if locked { tr("Unlock position") } else { tr("Lock position") }, Act::Set(std::rc::Rc::new(move |c| c.bar.toggle_lock(isl)))),
+                i(g::RESTART, tr("Reset position"), Act::Set(std::rc::Rc::new(move |c| c.bar.reset_island(isl)))),
+            ]
+        }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {

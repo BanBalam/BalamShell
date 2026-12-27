@@ -219,6 +219,8 @@ pub struct Bar {
     pub order: Vec<Island>,
     /// Custom per-island placement set by dragging islands in Hybrid mode.
     pub places: BTreeMap<Island, IslandPlace>,
+    /// Islands whose position is locked against accidental dragging.
+    pub locked: Vec<Island>,
     /// Render `Status` as a classic Windows Liquid Glass tray (`^`, keyboard layout, net, vol, 2-line clock/date).
     pub classic_tray: bool,
     /// Show background tray icons behind the `^` popup or inline on the bar.
@@ -247,6 +249,17 @@ pub struct Bar {
 }
 
 impl Bar {
+    pub fn toggle_lock(&mut self, island: Island) {
+        if let Some(at) = self.locked.iter().position(|i| *i == island) {
+            self.locked.remove(at);
+        } else {
+            self.locked.push(island);
+        }
+    }
+    pub fn reset_island(&mut self, island: Island) {
+        self.places.remove(&island);
+        self.locked.retain(|i| *i != island);
+    }
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -387,6 +400,7 @@ impl Default for Bar {
             pill_scale: 1.0,
             order: vec![Status, Pill, Apps],
             places: BTreeMap::new(),
+            locked: vec![],
             classic_tray: true,
             tray_style: TrayStyle::Chevron,
             all_screens: true,
@@ -507,6 +521,8 @@ impl Config {
         for p in self.bar.places.values_mut() {
             p.x = if p.x.is_finite() { p.x.clamp(0.0, 1.0) } else { 0.5 };
         }
+        let mut seen_locked = std::collections::HashSet::new();
+        self.bar.locked.retain(|i| seen_locked.insert(*i));
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         self.bar.pill_scale = if self.bar.pill_scale.is_finite() { (self.bar.pill_scale.clamp(Bar::PILL_SCALE_MIN, Bar::PILL_SCALE_MAX) * 20.0).round() / 20.0 } else { 1.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
@@ -624,5 +640,12 @@ mod tests {
         assert_eq!(Config::parse("[bar]\npill_scale = 5.0\n").bar.pill_scale, Bar::PILL_SCALE_MAX);
         let p = Config::parse("[bar.places.pill]\nedge = \"bottom\"\nx = 2.5\n");
         assert_eq!(p.bar.places.get(&Island::Pill), Some(&IslandPlace { edge: Edge::Bottom, x: 1.0 }));
+        let mut l = Config::parse("[bar]\nlocked = [\"memory\", \"memory\", \"pill\"]\n");
+        assert_eq!(l.bar.locked, vec![Island::Memory, Island::Pill]);
+        l.bar.toggle_lock(Island::Memory);
+        assert_eq!(l.bar.locked, vec![Island::Pill]);
+        l.bar.places.insert(Island::Pill, IslandPlace { edge: Edge::Top, x: 0.8 });
+        l.bar.reset_island(Island::Pill);
+        assert!(l.bar.places.is_empty() && l.bar.locked.is_empty());
     }
 }

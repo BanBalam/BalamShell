@@ -1620,7 +1620,7 @@ impl App {
                 let top = if crate::layout::has_top_island(&self.st) {
                     let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
                     let custom_top = self.st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
-                    let top_zone = if custom_top { 0.04..=0.86 } else { 0.25..=0.75 };
+                    let top_zone = if custom_top { 0.02..=0.92 } else { 0.25..=0.75 };
                     if top_zone.contains(&rel_x) {
                         y - s.m.y
                     } else {
@@ -1645,7 +1645,7 @@ impl App {
         }
         let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
         let custom_top = self.st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
-        let top_zone = if custom_top { 0.04..=0.86 } else { 0.25..=0.75 };
+        let top_zone = if custom_top { 0.02..=0.92 } else { 0.25..=0.75 };
         top_zone.contains(&rel_x) && ((y - s.m.y) as f32) <= (6.0 * s.scale).max(4.0)
     }
     fn near_top(&self, s: &Overlay) -> bool {
@@ -1655,7 +1655,7 @@ impl App {
         }
         let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
         let custom_top = self.st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
-        let top_zone = if custom_top { 0.02..=0.90 } else { 0.20..=0.80 };
+        let top_zone = if custom_top { 0.01..=0.95 } else { 0.20..=0.80 };
         top_zone.contains(&rel_x) && ((y - s.m.y) as f32) < 80.0 * s.scale
     }
     /// Where along the bar the pointer is, if it is on that screen.

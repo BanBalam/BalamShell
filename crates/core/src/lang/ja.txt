@@ -579,3 +579,6 @@ Nothing playing = 再生中のメディアはありません
 Combine with taskbar = タスクバーと統合
 Place the pill next to your apps on the taskbar = ピルをタスクバー上のアプリの横に配置します
 Dynamic Island size = ダイナミックアイランドのサイズ
+Lock position = 位置を固定
+Unlock position = 位置の固定を解除
+Reset position = 初期位置に戻す

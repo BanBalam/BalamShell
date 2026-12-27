@@ -338,7 +338,7 @@ impl Overlay {
                 });
             }
         }
-        if self.alone {
+        if self.alone && !st.cfg.bar.places.contains_key(&Island::Pill) {
             if let Some(p) = places.iter_mut().find(|p| p.0 == Island::Pill) {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
@@ -635,8 +635,8 @@ impl Overlay {
                     v.push((0, self.m.h - strip, self.m.w, self.m.h, 0));
                     if layout::has_top_island(st) {
                         let custom_top = st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
-                        let left = (self.m.w as f32 * if custom_top { 0.04 } else { 0.28 }) as i32;
-                        let right = (self.m.w as f32 * if custom_top { 0.86 } else { 0.72 }) as i32;
+                        let left = (self.m.w as f32 * if custom_top { 0.02 } else { 0.28 }) as i32;
+                        let right = (self.m.w as f32 * if custom_top { 0.92 } else { 0.72 }) as i32;
                         v.push((left, 0, right, strip, 0));
                     }
                 }
@@ -724,9 +724,9 @@ impl Overlay {
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
         let mut slots = vec![Slot::Menu, Slot::Sheet, Slot::Pop];
-        // An open panel covers its neighbours.
+        // An open panel covers its neighbours; reverse matches `InsertAtTop` visual Z-order.
         let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
-        slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
+        slots.extend(open.into_iter().rev().chain(rest.into_iter().rev()).map(|b| Slot::Bar(b.0)));
         slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
             let below = || {

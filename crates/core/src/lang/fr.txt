@@ -577,3 +577,6 @@ Nothing playing = Aucune lecture en cours
 Combine with taskbar = Combiner avec la barre des tâches
 Place the pill next to your apps on the taskbar = Place la pilule à côté de vos applications sur la barre
 Dynamic Island size = Taille de l'îlot dynamique
+Lock position = Verrouiller la position
+Unlock position = Déverrouiller la position
+Reset position = Réinitialiser la position

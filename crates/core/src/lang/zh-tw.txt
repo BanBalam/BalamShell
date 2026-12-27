@@ -579,3 +579,6 @@ Nothing playing = 目前未播放
 Combine with taskbar = 與工作列合併
 Place the pill next to your apps on the taskbar = 將膠囊放在工作列應用程式旁
 Dynamic Island size = 動態島大小
+Lock position = 鎖定位置
+Unlock position = 解鎖位置
+Reset position = 恢復預設位置
