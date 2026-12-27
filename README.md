@@ -7,9 +7,21 @@ Built on the 6-crate compositor architecture of [fursonek/smooth](https://github
 
 ---
 
-## Quick Download & Install (Windows 11 x64)
+## Quick Download, Install & Update (Windows 11 x64)
 
-No Rust toolchain needed. Download the latest prebuilt binary from [**GitHub Releases**](https://github.com/BanBalam/balam-shell/releases/latest):
+No Rust toolchain needed.
+
+### Option A: One-Line Install or Clean Update (Recommended)
+
+Run in PowerShell to install fresh or cleanly replace an older version (verifies SHA-256, keeps your `config.toml` and pins, deletes temporary files, and restarts Balam Shell automatically):
+
+```powershell
+irm https://raw.githubusercontent.com/BanBalam/balam-shell/main/install.ps1 | iex
+```
+
+### Option B: Manual Download from Releases
+
+Download the latest prebuilt binary from [**GitHub Releases**](https://github.com/BanBalam/balam-shell/releases/latest):
 
 1. Download `balam-shell.exe` (and optionally `SHA256SUMS.txt` to verify integrity):
    ```powershell
@@ -19,18 +31,25 @@ No Rust toolchain needed. Download the latest prebuilt binary from [**GitHub Rel
    ```powershell
    .\balam-shell.exe --try
    ```
-3. **Install permanently** (`%LOCALAPPDATA%\Programs\BalamShell\balam-shell.exe`, Start Menu shortcut, and Windows Installed Apps entry):
+3. **Install or cleanly overwrite an older copy** (`%LOCALAPPDATA%\Programs\BalamShell\balam-shell.exe`, Start Menu shortcut, and Windows Installed Apps entry):
    ```powershell
    .\balam-shell.exe --install
    ```
    Then open **Settings > General** (click the top notch and hit the gear icon) to toggle **Start with Windows** and **Replace the taskbar**.
+
+### Updating Without Uninstalling
+
+You never need to uninstall before updating:
+- **Inside the app:** open **Settings > About > Look for a new one** (or enable **Look for new versions**), then click **Update now**. Balam Shell verifies the GitHub SHA-256 digest, swaps the binary with automatic 20-second crash rollback, deletes the old `.exe`, and keeps all your settings.
+- **From PowerShell:** run `balam-shell.exe --update` (add `--force` to reinstall the same version) or re-run the `install.ps1` one-liner above.
 
 ### Useful CLI Flags & Recovery
 
 | Command | Action |
 |---|---|
 | `balam-shell.exe --try` | Run safely without hiding the Windows taskbar |
-| `balam-shell.exe --install` | Copy to `%LOCALAPPDATA%\Programs\BalamShell\`, add shortcut and launcher |
+| `balam-shell.exe --install` | Copy to `%LOCALAPPDATA%\Programs\BalamShell\` (cleanly replaces older copy) |
+| `balam-shell.exe --update` | Self-update in place from GitHub Releases (`--force` to reinstall same version) |
 | `balam-shell.exe --restore` | Immediately restore the native Windows taskbar if ever needed |
 | `balam-shell.exe --uninstall` | Stop cleanly, restore taskbar, remove shortcut and registry entries |
 | `balam-shell.exe --version` | Print installed version |

@@ -74,6 +74,7 @@ pub fn install() -> Done {
     let (from, to) = (exe(), home().join("balam-shell.exe"));
     if from != to {
         stop(&to)?;
+        crate::update::clean_beside(&to);
         std::fs::create_dir_all(home()).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
     }

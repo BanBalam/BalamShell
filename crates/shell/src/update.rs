@@ -4,7 +4,7 @@
 use crate::jobs::{Link, Msg};
 use crate::{guard, win};
 use smooth_core::i18n::tr;
-use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
+use smooth_core::release::{self, Memory, Release, Version, LARGEST, REPO};
 use smooth_core::store;
 use smooth_platform::util::{sha256, thread};
 use smooth_platform::web;
@@ -56,6 +56,30 @@ pub fn look(link: &Link) {
             Err(_) => Answer::Silence,
         }));
     });
+}
+
+/// CLI self-update (`--update` / `--update --force`): fetches the latest GitHub release,
+/// verifies its SHA-256 digest and `--version`, cleanly replaces the binary, and relaunches.
+pub fn cli_update(force: bool) -> Result<(), String> {
+    let text = web::get(&format!("https://api.github.com/repos/{REPO}/releases/latest")).map_err(|e| e.message())?;
+    let r = release::read(&text).ok_or_else(|| "No valid release found on GitHub".to_string())?;
+    let own = Version::own();
+    if !force && r.version <= own {
+        println!("{} {} is already up to date (latest: {}).", smooth_core::APP, own, r.version);
+        return Ok(());
+    }
+    println!("Downloading {} {}...", smooth_core::APP, r.version);
+    let b = web::fetch(&r.url, LARGEST as usize, |_| {}).map_err(|e| e.message())?;
+    if b.len() as u64 != r.size || sha256(&b) != r.sum {
+        return Err(tr("What arrived is not what was published").into());
+    }
+    // Quit any running background copy first so the handover starts cleanly.
+    if let Some(pid) = win::call(win::Call::Quit) {
+        guard::ended(pid, Duration::from_secs(10));
+    }
+    replace(&exe(), &b, &r, false)?;
+    println!("Updated to {} {}. Starting...", smooth_core::APP, r.version);
+    Ok(())
 }
 
 /// Fetch it and put it in place. When that has worked, this program only has to end.

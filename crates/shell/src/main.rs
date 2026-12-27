@@ -32,7 +32,8 @@ const HELP: &str = "balam-shell [option]
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
-  --install     copy to your programs, with a shortcut
+  --install     copy to your programs, with a shortcut (replaces any older copy cleanly)
+  --update      download and install the latest GitHub release in place (--force to reinstall)
   --uninstall   remove that copy
   --version";
 
@@ -43,7 +44,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
+    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version" | "--update") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -74,6 +75,12 @@ fn main() {
             }
         }
         "--install" => end(install::install()),
+        "--update" => {
+            if let Err(e) = update::cli_update(arg(1) == "--force") {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
