@@ -573,3 +573,6 @@ Reset = Przywróć
 Top notch = Górny notch
 Attach the pill to the top edge and expand on hover = Przypina pigułkę do górnej krawędzi i rozwija po najechaniu
 Nothing playing = Nic nie gra
+Combine with taskbar = Połącz z paskiem zadań
+Place the pill next to your apps on the taskbar = Umieszcza pigułkę obok aplikacji na pasku zadań
+Dynamic Island size = Rozmiar dynamicznej wyspy

@@ -201,8 +201,8 @@ pub struct App {
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
-    /// The screen where the pointer called the bar back.
-    pub revealed: Option<isize>,
+    /// The screen where the pointer called the bar back, and whether only the top notch was called.
+    pub revealed: Option<(isize, bool)>,
     pub game: bool,
     visible: bool,
     used: (String, i64),
@@ -616,7 +616,8 @@ impl App {
             }
             Tick::Reveal => {
                 if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
-                    self.revealed = Some(s.m.id);
+                    let top_only = self.at_top_edge(s);
+                    self.revealed = Some((s.m.id, top_only));
                     self.look_around();
                 }
             }
@@ -1520,9 +1521,9 @@ impl App {
             }
             self.dirty |= topic::CLOCK;
         }
-        if let Some(m) = self.revealed {
+        if let Some((m, top_only)) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && if top_only { self.near_top(s) } else { self.near(s) });
             let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
             if !near && !busy {
                 self.revealed = None;
@@ -1551,7 +1552,7 @@ impl App {
             let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
             // It does not leave from under the pointer, except for something that is full screen.
             if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
-                self.revealed = Some(id);
+                self.revealed = Some((id, false));
                 self.after(Tick::Look, 400);
             }
             let s = &self.screens[n];
@@ -1561,15 +1562,16 @@ impl App {
             // A screenshot preview or the top notch can open above apps without pulling up the dock.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             let notch_open = crate::layout::notch_active(&self.st) && panel.is_some() && self.panel() == Some(&What::Home);
-            let notch_idle = crate::layout::notch_active(&self.st) && !full && self.st.cfg.bar.hide != Hide::Always;
+            let rev_all = !full && self.revealed == Some((id, false));
+            let rev_top = !full && self.revealed == Some((id, true));
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
             let side = Side::of(Scene {
                 away,
-                revealed: !full && self.revealed == Some(id),
+                revealed: rev_all,
                 used: panel == Some(false) && !shot && !notch_open || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || notch_open || notch_idle || self.news(full),
+                news: rev_top || pointed || shot || notch_open || self.news(full),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -1610,15 +1612,47 @@ impl App {
         match self.st.cfg.bar.layout {
             smooth_core::config::BarLayout::Hybrid => {
                 let bottom = s.m.y + s.m.h - y;
-                // Wake from top edge over top-placed islands while leaving top-right window close buttons free.
-                let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
-                let custom_top = self.st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
-                let top_zone = if custom_top { 0.04..=0.86 } else { 0.25..=0.75 };
-                let top = if top_zone.contains(&rel_x) { y - s.m.y } else { i32::MAX };
+                // Wake from top edge when a top island exists, leaving top-right window close buttons free.
+                let top = if crate::layout::has_top_island(&self.st) {
+                    let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
+                    let custom_top = self.st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
+                    let top_zone = if custom_top { 0.04..=0.86 } else { 0.25..=0.75 };
+                    if top_zone.contains(&rel_x) {
+                        y - s.m.y
+                    } else {
+                        i32::MAX
+                    }
+                } else {
+                    i32::MAX
+                };
                 Some(bottom.min(top))
             }
             smooth_core::config::BarLayout::Classic => Some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y }),
         }
+    }
+    /// True when the pointer is touching the top center trigger zone to call only the top notch/pill.
+    pub fn at_top_edge(&self, s: &Overlay) -> bool {
+        if self.st.cfg.bar.layout != smooth_core::config::BarLayout::Hybrid || !crate::layout::has_top_island(&self.st) {
+            return false;
+        }
+        let (x, y) = self.pointer();
+        if util::monitor_at(x, y) != s.m.id {
+            return false;
+        }
+        let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
+        let custom_top = self.st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
+        let top_zone = if custom_top { 0.04..=0.86 } else { 0.25..=0.75 };
+        top_zone.contains(&rel_x) && ((y - s.m.y) as f32) <= (6.0 * s.scale).max(4.0)
+    }
+    fn near_top(&self, s: &Overlay) -> bool {
+        let (x, y) = self.pointer();
+        if util::monitor_at(x, y) != s.m.id {
+            return false;
+        }
+        let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
+        let custom_top = self.st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
+        let top_zone = if custom_top { 0.02..=0.90 } else { 0.20..=0.80 };
+        top_zone.contains(&rel_x) && ((y - s.m.y) as f32) < 80.0 * s.scale
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
@@ -1850,6 +1884,7 @@ impl App {
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
+        self.shown.sheet_dragging = false;
         self.soft = false;
         self.switch_cursor = None;
         self.dirty |= topic::VIEW;

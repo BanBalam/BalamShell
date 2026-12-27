@@ -576,3 +576,6 @@ Reset = リセット
 Top notch = トップノッチ
 Attach the pill to the top edge and expand on hover = ピルを上端に固定し、ポインターを重ねると展開します
 Nothing playing = 再生中のメディアはありません
+Combine with taskbar = タスクバーと統合
+Place the pill next to your apps on the taskbar = ピルをタスクバー上のアプリの横に配置します
+Dynamic Island size = ダイナミックアイランドのサイズ

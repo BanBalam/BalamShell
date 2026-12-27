@@ -576,3 +576,6 @@ Reset = 重置
 Top notch = 顶部刘海
 Attach the pill to the top edge and expand on hover = 将胶囊吸附到顶部边缘并在悬停时展开
 Nothing playing = 当前未播放
+Combine with taskbar = 与任务栏合并
+Place the pill next to your apps on the taskbar = 将胶囊放在任务栏应用图标旁
+Dynamic Island size = 灵动岛大小

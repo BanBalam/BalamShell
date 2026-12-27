@@ -574,3 +574,6 @@ Reset = Réinitialiser
 Top notch = Encoche supérieure
 Attach the pill to the top edge and expand on hover = Fixe la pilule en haut de l'écran et l'ouvre au survol
 Nothing playing = Aucune lecture en cours
+Combine with taskbar = Combiner avec la barre des tâches
+Place the pill next to your apps on the taskbar = Place la pilule à côté de vos applications sur la barre
+Dynamic Island size = Taille de l'îlot dynamique

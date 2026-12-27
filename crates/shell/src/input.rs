@@ -41,6 +41,8 @@ pub enum Grab {
     /// Pressed on an empty area of an island; starts dragging once travel exceeds `ISLAND_DRAG`.
     IslandWait(Island, f32, f32),
     Island(Island),
+    /// Dragging the Settings sheet window by its header/chrome `(grip_x, grip_y)` in DIPs.
+    Sheet(f32, f32),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -186,6 +188,10 @@ impl App {
             Grab::Island(i) => {
                 let i = *i;
                 self.drag_island(n, i, x, y);
+            }
+            Grab::Sheet(gx, gy) => {
+                let (gx, gy) = (*gx, *gy);
+                self.drag_sheet(sx, sy, gx, gy);
             }
             Grab::Window => {}
         }
@@ -382,6 +388,17 @@ impl App {
         }
         let Some((slot, place)) = hit else { return };
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
+            // On an empty part of Settings: left-drag moves the Settings window like a normal app window.
+            if slot == Slot::Sheet && button == Button::Left && matches!(self.panel(), Some(What::Settings(_))) {
+                if let Some(sheet) = self.screens[n].surface(Slot::Sheet) {
+                    let (gx, gy) = (x - sheet.rect.x, y - sheet.rect.y);
+                    self.keep_open(h);
+                    win::capture(Some(h));
+                    self.shown.sheet_dragging = true;
+                    self.grab = Grab::Sheet(gx, gy);
+                    return;
+                }
+            }
             // On an empty part of the bar: right-click opens bar menu; left-drag moves the island.
             if self.is_island(n, slot) && button == Button::Right {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
@@ -517,6 +534,10 @@ impl App {
                 }
                 self.dirty |= topic::VIEW;
             }
+            Grab::Sheet(..) => {
+                self.shown.sheet_dragging = false;
+                self.dirty |= topic::VIEW;
+            }
             Grab::Window => self.drop_window(),
             _ => {}
         }
@@ -543,6 +564,10 @@ impl App {
             }
             Grab::Island(..) => {
                 self.shown.held = None;
+                self.dirty |= topic::VIEW;
+            }
+            Grab::Sheet(..) => {
+                self.shown.sheet_dragging = false;
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => {
@@ -589,6 +614,7 @@ impl App {
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.05 + 0.90 * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::PillScale => self.set(|c| c.bar.pill_scale = ((Bar::PILL_SCALE_MIN + (Bar::PILL_SCALE_MAX - Bar::PILL_SCALE_MIN) * v) * 20.0).round() / 20.0),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -627,6 +653,20 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
+    fn drag_sheet(&mut self, sx: i32, sy: i32, gx: f32, gy: f32) {
+        let mon = util::monitor_at(sx, sy);
+        let idx = self.screens.iter().position(|s| s.m.id == mon).or_else(|| self.shown.panel.as_ref().and_then(|p| self.screens.iter().position(|s| s.m.id == p.monitor)));
+        let Some(k) = idx else { return };
+        let m_id = self.screens[k].m.id;
+        let (mx, my) = self.screens[k].desktop_point(sx, sy);
+        if let Some(p) = &mut self.shown.panel {
+            p.monitor = m_id;
+        }
+        self.st.monitor = m_id;
+        self.shown.sheet_pos = Some((m_id, (mx - gx).round(), (my - gy).round()));
+        self.dirty |= topic::VIEW;
+    }
+
     fn drag_island(&mut self, n: usize, i: Island, x: f32, y: f32) {
         use smooth_core::config::{BarLayout, Edge};
         if self.st.cfg.bar.layout == BarLayout::Hybrid {

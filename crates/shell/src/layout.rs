@@ -14,17 +14,32 @@ pub const MARGIN: f32 = tokens::EDGE_MARGIN;
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 
 /// Which screen edge an island belongs to: in `Hybrid` mode each island respects any custom
-/// drag placement in `bar.places`, defaulting to top for the Dynamic Island and bottom for the rest.
+/// drag placement in `bar.places`, defaulting to top for the Dynamic Island (unless combined with
+/// the bottom taskbar via `bar.pill_in_bar`) and bottom for the rest.
 pub fn island_edge(st: &State, i: Island) -> Edge {
     match st.cfg.bar.layout {
-        BarLayout::Hybrid => st.cfg.bar.places.get(&i).map(|p| p.edge).unwrap_or(if i == Island::Pill { Edge::Top } else { Edge::Bottom }),
+        BarLayout::Hybrid => {
+            if i == Island::Pill && st.cfg.bar.pill_in_bar {
+                Edge::Bottom
+            } else {
+                st.cfg.bar.places.get(&i).map(|p| p.edge).unwrap_or(if i == Island::Pill { Edge::Top } else { Edge::Bottom })
+            }
+        }
         BarLayout::Classic => st.cfg.bar.edge,
     }
 }
 
 /// True when the Dynamic Island is configured as a top-edge screen notch.
 pub fn notch_active(st: &State) -> bool {
-    st.cfg.bar.notch && island_edge(st, Island::Pill) == Edge::Top
+    st.cfg.bar.notch && !st.cfg.bar.pill_in_bar && island_edge(st, Island::Pill) == Edge::Top
+}
+
+/// True when any island on screen is placed along the top edge.
+pub fn has_top_island(st: &State) -> bool {
+    match st.cfg.bar.layout {
+        BarLayout::Classic => st.cfg.bar.edge == Edge::Top,
+        BarLayout::Hybrid => st.cfg.bar.order.iter().any(|i| island_edge(st, *i) == Edge::Top),
+    }
 }
 
 /// Which edge a point `from` is closer to when placing popovers/menus.
@@ -61,20 +76,23 @@ fn placed_rect(ctx: Ctx, edge: Edge, x_ratio: f32, w: f32, h: f32) -> Rect {
 fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let mut out = Vec::new();
     let places = &st.cfg.bar.places;
+    let combined = st.cfg.bar.pill_in_bar;
 
-    // 1. Dynamic Island / Top Notch (Pill): defaults to top center, or uses custom drag placement.
+    // 1. Dynamic Island / Top Notch (Pill): top center by default, or combined into the bottom taskbar.
     let (pill_w, pill_h) = match grown {
         Some((Island::Pill, s)) => s,
         _ => bar::size(st, sh, *ctx, Island::Pill),
     };
-    let mut pill_r = match places.get(&Island::Pill) {
-        Some(p) => placed_rect(*ctx, p.edge, p.x, pill_w, pill_h),
-        None => placed_rect(*ctx, Edge::Top, 0.5, pill_w, pill_h),
-    };
-    if notch_active(st) {
-        pill_r.y = 0.0;
+    if !combined {
+        let mut pill_r = match places.get(&Island::Pill) {
+            Some(p) => placed_rect(*ctx, p.edge, p.x, pill_w, pill_h),
+            None => placed_rect(*ctx, Edge::Top, 0.5, pill_w, pill_h),
+        };
+        if notch_active(st) {
+            pill_r.y = 0.0;
+        }
+        out.push((Island::Pill, pill_r));
     }
-    out.push((Island::Pill, pill_r));
 
     // 2. System Tray (Status) + optional ShowDesktop corner button.
     let order = &st.cfg.bar.order;
@@ -102,7 +120,7 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
         out.push((Island::ShowDesktop, desk_r));
     }
 
-    // 3. Apps dock + optional widgets.
+    // 3. Apps dock + optional widgets (+ Dynamic Island when combined with the taskbar).
     let mut widgets: Vec<Item<Island>> = order
         .iter()
         .copied()
@@ -114,9 +132,10 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
     let n = st.tasks_on(ctx.monitor).len();
     let status_blocks_dock = !places.contains_key(&Island::Status) && !places.contains_key(&Island::Apps);
     let max_right = if status_blocks_dock { (status_r.x - GAP).max(MARGIN + 10.0 + bar::SLOT) } else { ctx.w - MARGIN };
+    let pill_reserve = if combined && !places.contains_key(&Island::Apps) { pill_w + GAP } else { 0.0 };
     loop {
         let widgets_w: f32 = widgets.iter().filter(|i| !places.contains_key(&i.kind)).map(|i| i.w + GAP).sum();
-        let room = (max_right - MARGIN - widgets_w).max(0.0);
+        let room = (max_right - MARGIN - widgets_w - pill_reserve).max(0.0);
         let least = 10.0 + bar::SLOT;
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
@@ -130,6 +149,16 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
     let apps_h = bar::DOCK_H;
     let apps_r = match places.get(&Island::Apps) {
         Some(p) => placed_rect(*ctx, p.edge, p.x, apps_w, apps_h),
+        None if combined => {
+            let widgets_w: f32 = widgets.iter().filter(|i| !places.contains_key(&i.kind)).map(|i| i.w + GAP).sum();
+            let total_w = pill_w + GAP + apps_w;
+            let ideal_left = ((ctx.w - total_w) / 2.0).round();
+            let group_x = ideal_left.min(max_right - total_w).max(MARGIN + widgets_w);
+            let pill_y = (ctx.h - MARGIN - pill_h).max(MARGIN);
+            let pill_x = group_x.clamp(MARGIN, (ctx.w - pill_w - MARGIN).max(MARGIN));
+            out.push((Island::Pill, rect(pill_x, pill_y, pill_w, pill_h)));
+            rect((pill_x + pill_w + GAP).min((ctx.w - apps_w - MARGIN).max(MARGIN)), ctx.h - MARGIN - apps_h, apps_w, apps_h)
+        }
         None => {
             let ideal_x = ((ctx.w - apps_w) / 2.0).round();
             let widgets_w: f32 = widgets.iter().filter(|i| !places.contains_key(&i.kind)).map(|i| i.w + GAP).sum();
@@ -137,9 +166,14 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
             rect(apps_x, ctx.h - MARGIN - apps_h, apps_w, apps_h)
         }
     };
+    if combined && places.contains_key(&Island::Apps) {
+        let pill_x = (apps_r.x - GAP - pill_w).max(MARGIN);
+        out.push((Island::Pill, rect(pill_x, (ctx.h - MARGIN - pill_h).max(MARGIN), pill_w, pill_h)));
+    }
     out.push((Island::Apps, apps_r));
 
     // Place optional widgets either at their custom dragged position or along bottom-left.
+    let left_limit = if combined { out.iter().find(|(i, _)| *i == Island::Pill).map_or(apps_r.x, |(_, r)| r.x.min(apps_r.x)) } else { apps_r.x };
     let mut wx = MARGIN;
     for w in widgets {
         let h = match grown {
@@ -152,7 +186,7 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
         };
         if let Some(p) = places.get(&w.kind) {
             out.push((w.kind, placed_rect(*ctx, p.edge, p.x, rw, h)));
-        } else if !places.contains_key(&Island::Apps) && wx + rw + GAP <= apps_r.x || places.contains_key(&Island::Apps) && wx + rw <= ctx.w - MARGIN {
+        } else if !places.contains_key(&Island::Apps) && wx + rw + GAP <= left_limit || places.contains_key(&Island::Apps) && wx + rw <= ctx.w - MARGIN {
             out.push((w.kind, rect(wx, ctx.h - MARGIN - h, rw, h)));
             wx += rw + GAP;
         }
@@ -377,6 +411,15 @@ mod tests {
         st.cfg.bar.notch = false;
         let floating = islands(&st, &sh, &mut ctx, None).into_iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
         assert!(floating.y > 0.0 && floating.y < 30.0, "classic floating pill keeps top margin: {floating:?}");
+        st.cfg.bar.pill_in_bar = true;
+        let combined = islands(&st, &sh, &mut ctx, None);
+        let cpill = combined.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+        let capps = combined.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
+        let cstatus = combined.iter().find(|(i, _)| *i == Island::Status).unwrap().1;
+        assert!(cpill.bottom() > 1050.0, "combined pill sits on bottom taskbar: {cpill:?}");
+        assert!((cpill.right() + GAP - capps.x).abs() <= 1.0, "combined pill aligns beside dock: {cpill:?} {capps:?}");
+        assert!(capps.right() < cstatus.x, "combined group clears status tray");
+        assert!(!notch_active(&st));
     }
     #[test]
     fn custom_island_places_override_hybrid_positions() {

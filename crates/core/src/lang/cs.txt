@@ -574,3 +574,6 @@ Reset = Obnovit
 Top notch = Horní výřez
 Attach the pill to the top edge and expand on hover = Připne pilulku k hornímu okraji a rozbalí ji po najetí
 Nothing playing = Nic nehraje
+Combine with taskbar = Sloučit s hlavním panelem
+Place the pill next to your apps on the taskbar = Umístí pilulku vedle aplikací na hlavní panel
+Dynamic Island size = Velikost dynamického ostrova

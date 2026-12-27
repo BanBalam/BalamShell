@@ -256,8 +256,23 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Layout"), "", picks!(cfg.bar.layout, bar.layout; tr("Hybrid") => BarLayout::Hybrid, tr("Classic") => BarLayout::Classic));
             if cfg.bar.layout == BarLayout::Classic {
                 l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            } else {
+                l.toggle(tr("Combine with taskbar"), tr("Place the pill next to your apps on the taskbar"), cfg.bar.pill_in_bar, |c| {
+                    c.bar.pill_in_bar ^= true;
+                    c.bar.places.remove(&Island::Pill);
+                });
             }
-            l.toggle(tr("Top notch"), tr("Attach the pill to the top edge and expand on hover"), cfg.bar.notch, |c| c.bar.notch ^= true);
+            if cfg.bar.layout == BarLayout::Hybrid && !cfg.bar.pill_in_bar || cfg.bar.layout == BarLayout::Classic && cfg.bar.edge == Edge::Top {
+                l.toggle(tr("Top notch"), tr("Attach the pill to the top edge and expand on hover"), cfg.bar.notch, |c| c.bar.notch ^= true);
+            }
+            if let Some(q) = l.row(tr("Dynamic Island size"), "", 250.0) {
+                let scale = cfg.bar.pill_scale;
+                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                let range = Bar::PILL_SCALE_MAX - Bar::PILL_SCALE_MIN;
+                l.ui.slider(slider, (scale - Bar::PILL_SCALE_MIN) / range, None, tr("Dynamic Island size"), Slide::PillScale);
+                let color = l.ui.c.text;
+                l.ui.right(&format!("{}%", (scale * 100.0).round() as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+            }
             l.toggle(tr("Classic Windows tray"), "", cfg.bar.classic_tray, |c| c.bar.classic_tray ^= true);
             if cfg.bar.classic_tray {
                 l.pick(tr("Tray icons"), "", picks!(cfg.bar.tray_style, bar.tray_style; tr("Popup (^)") => TrayStyle::Chevron, tr("Inline") => TrayStyle::Inline));

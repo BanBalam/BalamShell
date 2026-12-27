@@ -116,6 +116,10 @@ pub struct Shown {
     pub picker: Option<Panel>,
     /// An island under the pointer while it is being dragged: `(island, pointer_x, target_edge)`.
     pub held: Option<(Island, f32, Edge)>,
+    /// Custom user-dragged position of the Settings sheet `(monitor, x, y)` in overlay DIPs.
+    pub sheet_pos: Option<(isize, f32, f32)>,
+    /// True while the user is actively dragging the Settings window.
+    pub sheet_dragging: bool,
     pub cargo: Option<Cargo>,
 }
 
@@ -364,7 +368,7 @@ impl Overlay {
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let live_edge = shown.held.filter(|h| h.0 == *i && st.cfg.bar.layout == smooth_core::config::BarLayout::Hybrid).map(|h| h.2).unwrap_or_else(|| layout::island_edge(st, *i));
-            let top_attached = *i == Island::Pill && st.cfg.bar.notch && live_edge == Edge::Top;
+            let top_attached = *i == Island::Pill && st.cfg.bar.notch && !st.cfg.bar.pill_in_bar && live_edge == Edge::Top;
             let i_edge = anchor_for(live_edge);
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
@@ -427,6 +431,12 @@ impl Overlay {
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
+                What::Settings(_) => match shown.sheet_pos {
+                    Some((mon, x, y)) if mon == self.m.id => {
+                        rect(x.clamp(layout::MARGIN, (cx.ctx.w - s.0 - layout::MARGIN).max(layout::MARGIN)), y.clamp(layout::MARGIN, (cx.ctx.h - s.1 - layout::MARGIN).max(layout::MARGIN)), s.0, s.1)
+                    }
+                    _ => layout::middle(cx.ctx, s),
+                },
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
@@ -443,8 +453,8 @@ impl Overlay {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
-                    // Subsequent tooltips and menus snap immediately (0ms transition).
-                    let jump = (matches!(p.what, What::Menu(_)) || matches!(p.what, What::Tip(_))) && s.what != p.what;
+                    // Subsequent tooltips, menus, and active Settings window drags move immediately (0ms).
+                    let jump = shown.sheet_dragging && matches!(p.what, What::Settings(_)) || (matches!(p.what, What::Menu(_)) || matches!(p.what, What::Tip(_))) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
@@ -619,12 +629,14 @@ impl Overlay {
             let strip = (2.0 * k).round().max(2.0) as i32;
             match st.cfg.bar.layout {
                 smooth_core::config::BarLayout::Hybrid => {
-                    // Bottom edge (dock/tray) + top edge (Dynamic Island & any top-placed islands, leaving top-right window buttons free).
+                    // Bottom edge (dock/tray) + top edge when an island lives at the top (leaving top-right window buttons free).
                     v.push((0, self.m.h - strip, self.m.w, self.m.h, 0));
-                    let custom_top = st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
-                    let left = (self.m.w as f32 * if custom_top { 0.04 } else { 0.28 }) as i32;
-                    let right = (self.m.w as f32 * if custom_top { 0.86 } else { 0.72 }) as i32;
-                    v.push((left, 0, right, strip, 0));
+                    if layout::has_top_island(st) {
+                        let custom_top = st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
+                        let left = (self.m.w as f32 * if custom_top { 0.04 } else { 0.28 }) as i32;
+                        let right = (self.m.w as f32 * if custom_top { 0.86 } else { 0.72 }) as i32;
+                        v.push((left, 0, right, strip, 0));
+                    }
                 }
                 smooth_core::config::BarLayout::Classic => {
                     let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };

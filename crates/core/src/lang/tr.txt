@@ -576,3 +576,6 @@ Reset = Sıfırla
 Top notch = Üst çentik
 Attach the pill to the top edge and expand on hover = Hapı üst kenara sabitler ve üzerine gelince genişletir
 Nothing playing = Hiçbir şey çalmıyor
+Combine with taskbar = Görev çubuğuyla birleştir
+Place the pill next to your apps on the taskbar = Hapı görev çubuğundaki uygulamaların yanına yerleştirir
+Dynamic Island size = Dinamik Ada boyutu

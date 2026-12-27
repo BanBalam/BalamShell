@@ -574,3 +574,6 @@ Reset = Visszaállítás
 Top notch = Felső notch
 Attach the pill to the top edge and expand on hover = A felső élhez rögzíti a kapszulát, és rámutatáskor kinyitja
 Nothing playing = Semmi sem szól
+Combine with taskbar = Összevonás a tálcával
+Place the pill next to your apps on the taskbar = A kapszulát az alkalmazások mellé helyezi a tálcán
+Dynamic Island size = Dinamikus sziget mérete

@@ -575,3 +575,6 @@ Reset = 초기화
 Top notch = 상단 노치
 Attach the pill to the top edge and expand on hover = 필을 화면 상단에 고정하고 마우스를 올리면 펼칩니다
 Nothing playing = 재생 중인 항목 없음
+Combine with taskbar = 작업 표시줄과 통합
+Place the pill next to your apps on the taskbar = 필을 작업 표시줄의 앱 옆에 배치합니다
+Dynamic Island size = 다이내믹 아일랜드 크기

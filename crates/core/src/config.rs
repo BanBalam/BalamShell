@@ -212,6 +212,10 @@ pub struct Bar {
     pub edge: Edge,
     /// Attach the top pill flush to the top edge as a hover-expanding notch.
     pub notch: bool,
+    /// Combine the Dynamic Island with the bottom taskbar next to the apps dock.
+    pub pill_in_bar: bool,
+    /// Independent scale factor for the Dynamic Island (`0.70`..=`1.30`).
+    pub pill_scale: f32,
     pub order: Vec<Island>,
     /// Custom per-island placement set by dragging islands in Hybrid mode.
     pub places: BTreeMap<Island, IslandPlace>,
@@ -259,6 +263,8 @@ impl Bar {
 impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const PILL_SCALE_MIN: f32 = 0.70;
+    pub const PILL_SCALE_MAX: f32 = 1.30;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -377,6 +383,8 @@ impl Default for Bar {
             layout: BarLayout::Hybrid,
             edge: Edge::Bottom,
             notch: true,
+            pill_in_bar: false,
+            pill_scale: 1.0,
             order: vec![Status, Pill, Apps],
             places: BTreeMap::new(),
             classic_tray: true,
@@ -500,6 +508,7 @@ impl Config {
             p.x = if p.x.is_finite() { p.x.clamp(0.0, 1.0) } else { 0.5 };
         }
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.bar.pill_scale = if self.bar.pill_scale.is_finite() { (self.bar.pill_scale.clamp(Bar::PILL_SCALE_MIN, Bar::PILL_SCALE_MAX) * 20.0).round() / 20.0 } else { 1.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -542,6 +551,8 @@ mod tests {
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         assert!(Config::parse("[bar]\nall_screens = false").bar.notch);
         c.bar.notch = false;
+        c.bar.pill_in_bar = true;
+        c.bar.pill_scale = 0.85;
         c.bar.floating_panels = true;
         c.bar.tray_style = TrayStyle::Inline;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
@@ -609,6 +620,8 @@ mod tests {
         assert_eq!(Config::parse("[look]\ntint = 0.18\nliquid_glass = false\n[bar]\nlayout = \"classic\"\n").look.tint, 0.18);
         assert_eq!(Config::parse("[bar]\nlayout = \"classic\"\n").bar.layout, BarLayout::Classic);
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+        assert_eq!(Config::parse("[bar]\npill_scale = 0.1\n").bar.pill_scale, Bar::PILL_SCALE_MIN);
+        assert_eq!(Config::parse("[bar]\npill_scale = 5.0\n").bar.pill_scale, Bar::PILL_SCALE_MAX);
         let p = Config::parse("[bar.places.pill]\nedge = \"bottom\"\nx = 2.5\n");
         assert_eq!(p.bar.places.get(&Island::Pill), Some(&IslandPlace { edge: Edge::Bottom, x: 1.0 }));
     }

@@ -68,7 +68,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     (f.x.ceil(), h)
 }
 pub fn pill_height(st: &State) -> f32 {
-    if crate::layout::notch_active(st) {
+    let k = st.cfg.bar.pill_scale;
+    let base = if crate::layout::notch_active(st) {
         match st.pill() {
             Pill::Toast => NOTCH_TOAST_H,
             _ => NOTCH_H,
@@ -78,7 +79,8 @@ pub fn pill_height(st: &State) -> f32 {
             Pill::Toast => tokens::PILL_TOAST_H,
             _ => PILL_H,
         }
-    }
+    };
+    (base * k).round().max(22.0)
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
@@ -627,10 +629,11 @@ pub fn music_color(st: &State) -> Color {
 /// Where the picture of a screenshot sits in the pill.
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
+    let k = st.cfg.bar.pill_scale;
     let ph = pill_height(st);
-    let sh = (ph - 10.0).clamp(20.0, SHOT_H);
-    let w = (sh * p.w as f32 / p.h.max(1) as f32).clamp(sh, 64.0).round();
-    Some(rect(SHOT_GAP, (ph - sh) / 2.0, w, sh))
+    let sh = (ph - 8.0 * k).clamp(16.0, SHOT_H * k);
+    let w = (sh * p.w as f32 / p.h.max(1) as f32).clamp(sh, 64.0 * k).round();
+    Some(rect(SHOT_GAP * k, (ph - sh) / 2.0, w, sh))
 }
 
 fn pill(f: &mut Flow, st: &State) {
@@ -638,101 +641,103 @@ fn pill(f: &mut Flow, st: &State) {
         return notch_pill(f, st);
     }
     let c = f.c;
+    let k = st.cfg.bar.pill_scale;
     match st.pill() {
         Pill::Idle => {
-            f.gap(16.0);
-            f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 14.0, 600, c.text);
-            f.gap(12.0);
-            f.add(1.0, |ui, r| ui.p.fill(rect(r.x, r.y + 13.0, 1.0, r.h - 26.0), 0.5, c.line));
-            f.gap(12.0);
+            f.gap(16.0 * k);
+            f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 14.0 * k, 600, c.text);
+            f.gap(12.0 * k);
+            f.add(1.0, |ui, r| ui.p.fill(rect(r.x, r.y + 13.0 * k, 1.0, (r.h - 26.0 * k).max(6.0)), 0.5, c.line));
+            f.gap(12.0 * k);
             if let Some(w) = &st.weather {
-                f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
-                f.gap(5.0);
-                f.text(&degrees(st, w.temp), 13.5, 600, c.text);
+                f.text(sky_glyph(w.sky, w.day), 14.0 * k, 400, c.text);
+                f.gap(5.0 * k);
+                f.text(&degrees(st, w.temp), 13.5 * k, 600, c.text);
             } else {
                 let day = Date::of(st.now);
-                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 500, c.dim);
+                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0 * k, 500, c.dim);
             }
-            f.gap(10.0);
-            f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
-            f.gap(16.0);
+            f.gap(10.0 * k);
+            f.add(8.0 * k, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5 * k, c.accent));
+            f.gap(16.0 * k);
         }
         Pill::Agents => {
             let list = st.busy_agents();
             let Some(a) = list.first() else { return };
             let waits = a.phase.waits();
-            f.gap(11.0);
-            f.add(26.0, |ui, r| match st.t3() {
-                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0, 26.0)),
-                None => ui.p.icon(g::CODE, r, 16.0, c.dim),
+            f.gap(11.0 * k);
+            f.add(26.0 * k, |ui, r| match st.t3() {
+                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0 * k, 26.0 * k)),
+                None => ui.p.icon(g::CODE, r, 16.0 * k, c.dim),
             });
-            f.gap(10.0);
+            f.gap(10.0 * k);
             let n = list.len() as u64;
             let title = match n {
                 1 => a.title.clone(),
                 _ if waits => plural(n, "agent waits for you", "agents wait for you"),
                 _ => plural(n, "agent at work", "agents at work"),
             };
-            let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
-            f.add(w.clamp(60.0, 230.0), |ui, r| {
+            let w = f.sh.measure(&title, 13.0 * k, 600, None).0.ceil() + 2.0;
+            f.add(w.clamp(60.0 * k, 230.0 * k), |ui, r| {
                 if n > 1 {
-                    return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
+                    return ui.text(&title, r, 13.0 * k, 600, if waits { c.warn } else { c.text });
                 }
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                ui.text(&title, rect(r.x, 6.0 * k, r.w, 18.0 * k), 13.0 * k, 600, c.text);
+                ui.text(doing(a.phase), rect(r.x, 23.0 * k, r.w, 16.0 * k), 11.5 * k, 400, if waits { c.warn } else { c.dim });
             });
-            f.gap(18.0);
+            f.gap(18.0 * k);
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
-            f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
+            f.gap(8.0 * k);
+            f.add(30.0 * k, |ui, r| {
+                let r = r.center(30.0 * k, 30.0 * k);
                 match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
+                    Some(kimg) => ui.p.image(&kimg.1, r, 9.0 * k, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
             });
-            f.gap(10.0);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
+            f.gap(10.0 * k);
+            let w = f.sh.measure(&t.title, 13.0 * k, 600, None).0.max(f.sh.measure(&t.artist, 11.5 * k, 400, None).0).ceil() + 2.0;
+            let shown = w.clamp(60.0 * k, 210.0 * k);
             f.add(shown, |ui, r| {
-                let full = ui.p.measure(&t.title, 13.0, 600);
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
-                let style = Ui::style(13.0, 600, c.text, Align::Left);
+                let full = ui.p.measure(&t.title, 13.0 * k, 600);
+                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0 * k, r.w, 18.0 * k), Some(rect(r.x, 23.0 * k, r.w, 16.0 * k))) };
+                let style = Ui::style(13.0 * k, 600, c.text, Align::Left);
                 if full > r.w && st.cfg.look.marquee && st.look.animations {
                     ui.out.marquee = Some((title, t.title.clone(), style));
                 } else {
                     ui.p.text(&t.title, title, style);
                 }
                 if let Some(a) = artist {
-                    ui.text(&t.artist, a, 11.5, 400, c.dim);
+                    ui.text(&t.artist, a, 11.5 * k, 400, c.dim);
                 }
             });
-            f.gap(tokens::SPACE_4);
-            f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
-            f.gap(8.0);
+            f.gap(tokens::SPACE_4 * k);
+            f.add(26.0 * k, |ui, r| ui.out.wave = Some((r.center(26.0 * k, 20.0 * k), music_color(st))));
+            f.gap(8.0 * k);
             if t.can_prev {
-                f.add(26.0, |ui, r| {
-                    ui.icon_button(r.center(24.0, 24.0), g::PREV, tr("Previous"), Act::Media(smooth_platform::media::Cmd::Prev));
+                f.add(26.0 * k, |ui, r| {
+                    ui.icon_button(r.center(24.0 * k, 24.0 * k), g::PREV, tr("Previous"), Act::Media(smooth_platform::media::Cmd::Prev));
                 });
             }
-            f.add(28.0, |ui, r| {
+            f.add(28.0 * k, |ui, r| {
                 let (gl, l) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-                ui.icon_button(r.center(26.0, 26.0), gl, l, Act::Media(smooth_platform::media::Cmd::Toggle));
+                ui.icon_button(r.center(26.0 * k, 26.0 * k), gl, l, Act::Media(smooth_platform::media::Cmd::Toggle));
             });
             if t.can_next {
-                f.add(26.0, |ui, r| {
-                    ui.icon_button(r.center(24.0, 24.0), g::NEXT, tr("Next"), Act::Media(smooth_platform::media::Cmd::Next));
+                f.add(26.0 * k, |ui, r| {
+                    ui.icon_button(r.center(24.0 * k, 24.0 * k), g::NEXT, tr("Next"), Act::Media(smooth_platform::media::Cmd::Next));
                 });
             }
-            f.gap(10.0);
+            f.gap(10.0 * k);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
             let left = t.left().as_secs_f32();
             pill_counter(
                 f,
+                k,
                 &stopwatch(left.ceil() as i64),
                 &stopwatch(t.total),
                 left / t.total.max(1) as f32,
@@ -746,335 +751,340 @@ fn pill(f: &mut Flow, st: &State) {
             let Some(sw) = &st.stopwatch else { return };
             let secs = sw.elapsed().as_secs() as i64;
             let ring_v = ((sw.elapsed().as_secs_f32() % 60.0) / 60.0).max(0.03);
-            pill_counter(f, &stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, ring_v, None, sw.running, Act::StopwatchToggle, Act::StopwatchReset);
+            pill_counter(f, k, &stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, ring_v, None, sw.running, Act::StopwatchToggle, Act::StopwatchReset);
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };
-            f.gap(16.0);
-            f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
-                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
-                Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
-                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
-                None => ui.p.icon(g::BELL, r, 20.0, c.dim),
+            f.gap(16.0 * k);
+            f.add(32.0 * k, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0 * k, 34.0 * k)),
+                Some(picked) => ui.p.fill(r.center(30.0 * k, 30.0 * k), 9.0 * k, picked),
+                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0 * k, 26.0 * k)),
+                None => ui.p.icon(g::BELL, r, 20.0 * k, c.dim),
             });
-            f.gap(13.0);
+            f.gap(13.0 * k);
             let body = n.body.replace('\n', " · ");
-            let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
+            let w = f.sh.measure(&n.title, 13.5 * k, 600, None).0.max(f.sh.measure(&body, 12.5 * k, 400, None).0).clamp(150.0 * k, 330.0 * k).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
+                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0 * k, r.w, 20.0 * k), 13.5 * k, 600, c.text);
+                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0 * k, r.w, 18.0 * k), 12.5 * k, 400, c.dim);
             });
-            f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+            f.gap(8.0 * k);
+            f.add(30.0 * k, |ui, r| {
+                ui.icon_button(r.center(28.0 * k, 28.0 * k), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
             });
-            f.gap(12.0);
+            f.gap(12.0 * k);
         }
         Pill::Shot => {
             let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
-            f.gap(SHOT_GAP);
+            f.gap(SHOT_GAP * k);
             f.add(place.w, |ui, r| {
                 let r = r.center(place.w, place.h);
                 match item.face().and_then(|p| st.icon(&format!("{}{p}", crate::icons::BIG))) {
                     Some(b) if !shot.away => {
-                        ui.p.image(&b, r, SHOT_ROUND, 1.0);
-                        ui.p.stroke(r, SHOT_ROUND, 1.0, c.line);
+                        ui.p.image(&b, r, SHOT_ROUND * k, 1.0);
+                        ui.p.stroke(r, SHOT_ROUND * k, 1.0, c.line);
                     }
                     // Its place, until it is there.
-                    _ => ui.p.fill(r, SHOT_ROUND, c.track),
+                    _ => ui.p.fill(r, SHOT_ROUND * k, c.track),
                 }
             });
-            f.gap(11.0);
+            f.gap(11.0 * k);
             let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
-            let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
+            let w = f.sh.measure(title, 13.0 * k, 600, None).0.max(f.sh.measure(sub, 11.5 * k, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                ui.text(title, rect(r.x, 6.0 * k, r.w, 18.0 * k), 13.0 * k, 600, c.text);
+                ui.text(sub, rect(r.x, 23.0 * k, r.w, 16.0 * k), 11.5 * k, 400, c.dim);
             });
-            f.gap(20.0);
+            f.gap(20.0 * k);
         }
         Pill::Code => {
-            let Some(k) = &st.code else { return };
-            f.gap(18.0);
-            f.icon(g::KEY, 14.0, c.dim);
-            f.gap(9.0);
-            f.text(&spaced(&k.digits), 16.0, 600, c.text);
-            f.gap(10.0);
-            f.icon(if k.copied { g::CHECK } else { g::COPY }, 14.0, if k.copied { c.good } else { c.dim });
-            f.gap(18.0);
+            let Some(kcode) = &st.code else { return };
+            f.gap(18.0 * k);
+            f.icon(g::KEY, 14.0 * k, c.dim);
+            f.gap(9.0 * k);
+            f.text(&spaced(&kcode.digits), 16.0 * k, 600, c.text);
+            f.gap(10.0 * k);
+            f.icon(if kcode.copied { g::CHECK } else { g::COPY }, 14.0 * k, if kcode.copied { c.good } else { c.dim });
+            f.gap(18.0 * k);
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
-            f.gap(16.0);
-            f.icon(volume_glyph(st), 16.0, c.text);
-            f.gap(12.0);
-            f.add(142.0, |ui, r| {
+            f.gap(16.0 * k);
+            f.icon(volume_glyph(st), 16.0 * k, c.text);
+            f.gap(12.0 * k);
+            f.add(142.0 * k, |ui, r| {
                 if c.finish == GlassFinish::Brutalist {
-                    let b = rect(r.x, r.cy() - 5.0, r.w, 10.0);
-                    ui.p.fill(b, 5.0, c.raised);
-                    let fw = (b.w * v).max(if v > 0.0 { 10.0 } else { 0.0 });
-                    ui.p.fill(rect(b.x, b.y, fw, b.h), 5.0, c.highlight);
-                    ui.p.stroke(b, 5.0, 1.5, c.ink);
+                    let b = rect(r.x, r.cy() - 5.0 * k, r.w, 10.0 * k);
+                    ui.p.fill(b, 5.0 * k, c.raised);
+                    let fw = (b.w * v).max(if v > 0.0 { 10.0 * k } else { 0.0 });
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 5.0 * k, c.highlight);
+                    ui.p.stroke(b, 5.0 * k, 1.5, c.ink);
                 } else {
-                    let b = rect(r.x, r.cy() - 4.0, r.w, 8.0);
-                    ui.p.fill(b, 4.0, c.track);
-                    let fw = (b.w * v).max(if v > 0.0 { 8.0 } else { 0.0 });
-                    ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0, c.accent);
-                    let kx = (b.x + fw).clamp(b.x + 5.0, b.right() - 5.0);
-                    ui.p.circle(kx, b.cy(), 5.5, Color::WHITE);
+                    let b = rect(r.x, r.cy() - 4.0 * k, r.w, 8.0 * k);
+                    ui.p.fill(b, 4.0 * k, c.track);
+                    let fw = (b.w * v).max(if v > 0.0 { 8.0 * k } else { 0.0 });
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0 * k, c.accent);
+                    let kx = (b.x + fw).clamp(b.x + 5.0 * k, b.right() - 5.0 * k);
+                    ui.p.circle(kx, b.cy(), 5.5 * k, Color::WHITE);
                 }
             });
-            f.gap(12.0);
-            f.sized(&percent(v), "100%", 13.0, if c.finish == GlassFinish::Brutalist { 700 } else { 600 }, c.text);
-            f.gap(16.0);
+            f.gap(12.0 * k);
+            f.sized(&percent(v), "100%", 13.0 * k, if c.finish == GlassFinish::Brutalist { 700 } else { 600 }, c.text);
+            f.gap(16.0 * k);
         }
         Pill::Next(start, title) => {
             let min = (start - st.now + 59) / 60;
-            f.gap(16.0);
-            f.icon(g::CALENDAR, 15.0, c.accent);
-            f.gap(10.0);
-            let w = f.sh.measure(&title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
-            f.add(w, |ui, r| ui.text(&title, r, 13.0, 600, c.text));
-            f.gap(8.0);
-            f.text(&if min > 0 { tr("in {}").replace("{}", &format!("{min} {}", tr("min"))) } else { tr("now").to_string() }, 12.5, 400, c.dim);
-            f.gap(18.0);
+            f.gap(16.0 * k);
+            f.icon(g::CALENDAR, 15.0 * k, c.accent);
+            f.gap(10.0 * k);
+            let w = f.sh.measure(&title, 13.0 * k, 600, None).0.min(210.0 * k).ceil() + 1.0;
+            f.add(w, |ui, r| ui.text(&title, r, 13.0 * k, 600, c.text));
+            f.gap(8.0 * k);
+            f.text(&if min > 0 { tr("in {}").replace("{}", &format!("{min} {}", tr("min"))) } else { tr("now").to_string() }, 12.5 * k, 400, c.dim);
+            f.gap(18.0 * k);
         }
     }
 }
 
-/// Sleek top-edge De-Bland-style compact notch (`34px` resting height).
+/// Sleek top-edge De-Bland-style compact notch (`34px * pill_scale` resting height).
 fn notch_pill(f: &mut Flow, st: &State) {
     let c = f.c;
+    let k = st.cfg.bar.pill_scale;
     match st.pill() {
         Pill::Idle => {
-            f.gap(14.0);
+            f.gap(14.0 * k);
             if let Some(w) = &st.weather {
-                f.text(sky_glyph(w.sky, w.day), 12.5, 400, c.text);
-                f.gap(4.0);
-                f.text(&degrees(st, w.temp), 12.5, 600, c.text);
-                f.gap(10.0);
-                f.add(1.0, |ui, r| ui.p.fill(rect(r.x, r.y + 10.0, 1.0, r.h - 20.0), 0.5, c.line));
-                f.gap(10.0);
+                f.text(sky_glyph(w.sky, w.day), 12.5 * k, 400, c.text);
+                f.gap(4.0 * k);
+                f.text(&degrees(st, w.temp), 12.5 * k, 600, c.text);
+                f.gap(10.0 * k);
+                f.add(1.0, |ui, r| ui.p.fill(rect(r.x, r.y + 10.0 * k, 1.0, (r.h - 20.0 * k).max(6.0)), 0.5, c.line));
+                f.gap(10.0 * k);
             } else {
-                f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.accent));
-                f.gap(8.0);
+                f.add(6.0 * k, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0 * k, c.accent));
+                f.gap(8.0 * k);
             }
-            f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 12.5, 600, c.text);
+            f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 12.5 * k, 600, c.text);
             if st.unread() > 0 {
-                f.gap(8.0);
-                f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.accent));
+                f.gap(8.0 * k);
+                f.add(6.0 * k, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0 * k, c.accent));
             }
-            f.gap(14.0);
+            f.gap(14.0 * k);
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
-            f.gap(8.0);
-            f.add(22.0, |ui, r| {
-                let r = r.center(22.0, 22.0);
+            f.gap(8.0 * k);
+            let cov = (22.0 * k).round();
+            f.add(cov, |ui, r| {
+                let r = r.center(cov, cov);
                 match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 11.0, 1.0),
+                    Some(kimg) => ui.p.image(&kimg.1, r, cov / 2.0, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
             });
-            f.gap(9.0);
-            let w = f.sh.measure(&t.title, 12.5, 600, None).0.ceil() + 2.0;
-            f.add(w.clamp(56.0, 156.0), |ui, r| {
-                let full = ui.p.measure(&t.title, 12.5, 600);
-                let style = Ui::style(12.5, 600, c.text, Align::Left);
+            f.gap(9.0 * k);
+            let w = f.sh.measure(&t.title, 12.5 * k, 600, None).0.ceil() + 2.0;
+            f.add(w.clamp(56.0 * k, 156.0 * k), |ui, r| {
+                let full = ui.p.measure(&t.title, 12.5 * k, 600);
+                let style = Ui::style(12.5 * k, 600, c.text, Align::Left);
                 if full > r.w && st.cfg.look.marquee && st.look.animations {
                     ui.out.marquee = Some((r, t.title.clone(), style));
                 } else {
                     ui.p.text(&t.title, r, style);
                 }
             });
-            f.gap(10.0);
-            f.add(24.0, |ui, r| ui.out.wave = Some((r.center(24.0, 16.0), music_color(st))));
-            f.gap(10.0);
+            f.gap(10.0 * k);
+            f.add(24.0 * k, |ui, r| ui.out.wave = Some((r.center(24.0 * k, 16.0 * k), music_color(st))));
+            f.gap(10.0 * k);
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
-            f.gap(14.0);
-            f.icon(volume_glyph(st), 14.0, c.text);
-            f.gap(10.0);
-            f.add(132.0, |ui, r| {
+            f.gap(14.0 * k);
+            f.icon(volume_glyph(st), 14.0 * k, c.text);
+            f.gap(10.0 * k);
+            f.add(132.0 * k, |ui, r| {
                 if c.finish == GlassFinish::Brutalist {
-                    let b = rect(r.x, r.cy() - 4.0, r.w, 8.0);
-                    ui.p.fill(b, 4.0, c.raised);
-                    let fw = (b.w * v).max(if v > 0.0 { 8.0 } else { 0.0 });
-                    ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0, c.highlight);
-                    ui.p.stroke(b, 4.0, 1.5, c.ink);
+                    let b = rect(r.x, r.cy() - 4.0 * k, r.w, 8.0 * k);
+                    ui.p.fill(b, 4.0 * k, c.raised);
+                    let fw = (b.w * v).max(if v > 0.0 { 8.0 * k } else { 0.0 });
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0 * k, c.highlight);
+                    ui.p.stroke(b, 4.0 * k, 1.5, c.ink);
                 } else {
-                    let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
-                    ui.p.fill(b, 3.0, c.track);
-                    let fw = (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 });
-                    ui.p.fill(rect(b.x, b.y, fw, b.h), 3.0, c.accent);
-                    let kx = (b.x + fw).clamp(b.x + 4.0, b.right() - 4.0);
-                    ui.p.circle(kx, b.cy(), 4.5, Color::WHITE);
+                    let b = rect(r.x, r.cy() - 3.0 * k, r.w, 6.0 * k);
+                    ui.p.fill(b, 3.0 * k, c.track);
+                    let fw = (b.w * v).max(if v > 0.0 { 6.0 * k } else { 0.0 });
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 3.0 * k, c.accent);
+                    let kx = (b.x + fw).clamp(b.x + 4.0 * k, b.right() - 4.0 * k);
+                    ui.p.circle(kx, b.cy(), 4.5 * k, Color::WHITE);
                 }
             });
-            f.gap(10.0);
-            f.sized(&percent(v), "100%", 12.0, if c.finish == GlassFinish::Brutalist { 700 } else { 600 }, c.text);
-            f.gap(14.0);
+            f.gap(10.0 * k);
+            f.sized(&percent(v), "100%", 12.0 * k, if c.finish == GlassFinish::Brutalist { 700 } else { 600 }, c.text);
+            f.gap(14.0 * k);
         }
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
             let left = t.left().as_secs_f32();
-            notch_counter(f, &stopwatch(left.ceil() as i64), &stopwatch(t.total), left / t.total.max(1) as f32, t.paused.is_none(), Act::TimerPause, Act::TimerStop);
+            notch_counter(f, k, &stopwatch(left.ceil() as i64), &stopwatch(t.total), left / t.total.max(1) as f32, t.paused.is_none(), Act::TimerPause, Act::TimerStop);
         }
         Pill::Stopwatch => {
             let Some(sw) = &st.stopwatch else { return };
             let secs = sw.elapsed().as_secs() as i64;
             let ring_v = ((sw.elapsed().as_secs_f32() % 60.0) / 60.0).max(0.03);
-            notch_counter(f, &stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, ring_v, sw.running, Act::StopwatchToggle, Act::StopwatchReset);
+            notch_counter(f, k, &stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, ring_v, sw.running, Act::StopwatchToggle, Act::StopwatchReset);
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };
-            f.gap(14.0);
-            f.add(28.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
-                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(28.0, 28.0)),
-                Some(picked) => ui.p.fill(r.center(26.0, 26.0), 8.0, picked),
-                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(22.0, 22.0)),
-                None => ui.p.icon(g::BELL, r, 17.0, c.dim),
+            f.gap(14.0 * k);
+            f.add(28.0 * k, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(28.0 * k, 28.0 * k)),
+                Some(picked) => ui.p.fill(r.center(26.0 * k, 26.0 * k), 8.0 * k, picked),
+                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(22.0 * k, 22.0 * k)),
+                None => ui.p.icon(g::BELL, r, 17.0 * k, c.dim),
             });
-            f.gap(10.0);
+            f.gap(10.0 * k);
             let body = n.body.replace('\n', " · ");
-            let w = f.sh.measure(&n.title, 13.0, 600, None).0.max(f.sh.measure(&body, 12.0, 400, None).0).clamp(140.0, 310.0).ceil() + 2.0;
+            let w = f.sh.measure(&n.title, 13.0 * k, 600, None).0.max(f.sh.measure(&body, 12.0 * k, 400, None).0).clamp(140.0 * k, 310.0 * k).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 8.0, r.w, 19.0), 13.0, 600, c.text);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 27.0, r.w, 17.0), 12.0, 400, c.dim);
+                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 8.0 * k, r.w, 19.0 * k), 13.0 * k, 600, c.text);
+                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 27.0 * k, r.w, 17.0 * k), 12.0 * k, 400, c.dim);
             });
-            f.gap(6.0);
-            f.add(26.0, |ui, r| {
-                ui.icon_button(r.center(24.0, 24.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+            f.gap(6.0 * k);
+            f.add(26.0 * k, |ui, r| {
+                ui.icon_button(r.center(24.0 * k, 24.0 * k), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
             });
-            f.gap(10.0);
+            f.gap(10.0 * k);
         }
         Pill::Agents => {
             let list = st.busy_agents();
             let Some(a) = list.first() else { return };
             let waits = a.phase.waits();
-            f.gap(10.0);
-            f.add(20.0, |ui, r| match st.t3() {
-                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(20.0, 20.0)),
-                None => ui.p.icon(g::CODE, r, 14.0, c.dim),
+            f.gap(10.0 * k);
+            f.add(20.0 * k, |ui, r| match st.t3() {
+                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(20.0 * k, 20.0 * k)),
+                None => ui.p.icon(g::CODE, r, 14.0 * k, c.dim),
             });
-            f.gap(8.0);
+            f.gap(8.0 * k);
             let n = list.len() as u64;
             let title = match n {
                 1 => format!("{} · {}", a.title, doing(a.phase)),
                 _ if waits => plural(n, "agent waits for you", "agents wait for you"),
                 _ => plural(n, "agent at work", "agents at work"),
             };
-            let w = f.sh.measure(&title, 12.5, 600, None).0.ceil() + 2.0;
-            f.add(w.clamp(60.0, 220.0), |ui, r| ui.text(&title, r, 12.5, 600, if waits { c.warn } else { c.text }));
-            f.gap(12.0);
+            let w = f.sh.measure(&title, 12.5 * k, 600, None).0.ceil() + 2.0;
+            f.add(w.clamp(60.0 * k, 220.0 * k), |ui, r| ui.text(&title, r, 12.5 * k, 600, if waits { c.warn } else { c.text }));
+            f.gap(12.0 * k);
         }
         Pill::Shot => {
             let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
-            f.gap(SHOT_GAP);
+            f.gap(SHOT_GAP * k);
             f.add(place.w, |ui, r| {
                 let r = r.center(place.w, place.h);
                 match item.face().and_then(|p| st.icon(&format!("{}{p}", crate::icons::BIG))) {
                     Some(b) if !shot.away => {
-                        ui.p.image(&b, r, 6.0, 1.0);
-                        ui.p.stroke(r, 6.0, 1.0, c.line);
+                        ui.p.image(&b, r, 6.0 * k, 1.0);
+                        ui.p.stroke(r, 6.0 * k, 1.0, c.line);
                     }
-                    _ => ui.p.fill(r, 6.0, c.track),
+                    _ => ui.p.fill(r, 6.0 * k, c.track),
                 }
             });
-            f.gap(9.0);
+            f.gap(9.0 * k);
             let title = tr("Screenshot");
-            let w = f.sh.measure(title, 12.5, 600, None).0.ceil() + 2.0;
-            f.add(w, |ui, r| ui.text(title, r, 12.5, 600, c.text));
-            f.gap(14.0);
+            let w = f.sh.measure(title, 12.5 * k, 600, None).0.ceil() + 2.0;
+            f.add(w, |ui, r| ui.text(title, r, 12.5 * k, 600, c.text));
+            f.gap(14.0 * k);
         }
         Pill::Code => {
-            let Some(k) = &st.code else { return };
-            f.gap(14.0);
-            f.icon(g::KEY, 13.0, c.dim);
-            f.gap(7.0);
-            f.text(&spaced(&k.digits), 14.0, 600, c.text);
-            f.gap(8.0);
-            f.icon(if k.copied { g::CHECK } else { g::COPY }, 13.0, if k.copied { c.good } else { c.dim });
-            f.gap(14.0);
+            let Some(kcode) = &st.code else { return };
+            f.gap(14.0 * k);
+            f.icon(g::KEY, 13.0 * k, c.dim);
+            f.gap(7.0 * k);
+            f.text(&spaced(&kcode.digits), 14.0 * k, 600, c.text);
+            f.gap(8.0 * k);
+            f.icon(if kcode.copied { g::CHECK } else { g::COPY }, 13.0 * k, if kcode.copied { c.good } else { c.dim });
+            f.gap(14.0 * k);
         }
         Pill::Next(start, title) => {
             let min = (start - st.now + 59) / 60;
-            f.gap(12.0);
-            f.icon(g::CALENDAR, 13.0, c.accent);
-            f.gap(8.0);
-            let w = f.sh.measure(&title, 12.5, 600, None).0.min(180.0).ceil() + 1.0;
-            f.add(w, |ui, r| ui.text(&title, r, 12.5, 600, c.text));
-            f.gap(7.0);
-            f.text(&if min > 0 { tr("in {}").replace("{}", &format!("{min} {}", tr("min"))) } else { tr("now").to_string() }, 12.0, 400, c.dim);
-            f.gap(14.0);
+            f.gap(12.0 * k);
+            f.icon(g::CALENDAR, 13.0 * k, c.accent);
+            f.gap(8.0 * k);
+            let w = f.sh.measure(&title, 12.5 * k, 600, None).0.min(180.0 * k).ceil() + 1.0;
+            f.add(w, |ui, r| ui.text(&title, r, 12.5 * k, 600, c.text));
+            f.gap(7.0 * k);
+            f.text(&if min > 0 { tr("in {}").replace("{}", &format!("{min} {}", tr("min"))) } else { tr("now").to_string() }, 12.0 * k, 400, c.dim);
+            f.gap(14.0 * k);
         }
     }
 }
 
-fn notch_counter(f: &mut Flow, text: &str, like: &str, ring_v: f32, running: bool, toggle: Act, stop: Act) {
+#[allow(clippy::too_many_arguments)]
+fn notch_counter(f: &mut Flow, k: f32, text: &str, like: &str, ring_v: f32, running: bool, toggle: Act, stop: Act) {
     let c = f.c;
-    f.gap(10.0);
-    f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 2.4, ring_v, c.warn, c.track));
-    f.gap(8.0);
-    f.sized(text, like, 13.5, 600, c.text);
-    f.gap(8.0);
+    f.gap(10.0 * k);
+    f.add(20.0 * k, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5 * k, 2.4 * k, ring_v, c.warn, c.track));
+    f.gap(8.0 * k);
+    f.sized(text, like, 13.5 * k, 600, c.text);
+    f.gap(8.0 * k);
     let btn = |f: &mut Flow, gl: char, label: &str, col: Color, act: Act| {
-        f.add(24.0, |ui, r| {
-            let r = r.center(22.0, 22.0);
-            ui.p.fill(r, 11.0, c.track);
-            ui.p.icon(gl, r, 10.0, col);
-            ui.spot(r, label, 11.0, act);
+        f.add(24.0 * k, |ui, r| {
+            let b = 22.0 * k;
+            let r = r.center(b, b);
+            ui.p.fill(r, b / 2.0, c.track);
+            ui.p.icon(gl, r, 10.0 * k, col);
+            ui.spot(r, label, b / 2.0, act);
         });
     };
     let (gl, label) = if running { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Resume")) };
     btn(f, gl, label, c.text, toggle);
-    f.gap(4.0);
+    f.gap(4.0 * k);
     btn(f, g::CLOSE, tr("End"), c.dim, stop);
-    f.gap(8.0);
+    f.gap(8.0 * k);
 }
 
 /// Shared Dynamic Island counter layout for both Timer and Stopwatch.
 #[allow(clippy::too_many_arguments)]
-fn pill_counter(f: &mut Flow, text: &str, like: &str, ring_v: f32, glyph: Option<char>, running: bool, toggle: Act, stop: Act) {
+fn pill_counter(f: &mut Flow, k: f32, text: &str, like: &str, ring_v: f32, glyph: Option<char>, running: bool, toggle: Act, stop: Act) {
     let c = f.c;
     if c.finish == GlassFinish::Brutalist {
-        let tw = f.sh.measure(text, 14.0, 700, None).0.max(58.0).ceil() + 18.0;
-        f.gap(10.0);
+        let tw = f.sh.measure(text, 14.0 * k, 700, None).0.max(58.0 * k).ceil() + 18.0 * k;
+        f.gap(10.0 * k);
         f.add(tw, |ui, r| {
-            let b = r.center(tw, 26.0);
-            ui.p.fill(b, tokens::RADIUS_XS, c.highlight);
-            ui.p.stroke(b, tokens::RADIUS_XS, 1.5, c.ink);
-            ui.center(text, b, 14.0, 700, smooth_core::color::rgb(0x0b0d12));
+            let b = r.center(tw, 26.0 * k);
+            ui.p.fill(b, tokens::RADIUS_XS * k, c.highlight);
+            ui.p.stroke(b, tokens::RADIUS_XS * k, 1.5, c.ink);
+            ui.center(text, b, 14.0 * k, 700, smooth_core::color::rgb(0x0b0d12));
         });
     } else {
-        f.gap(10.0);
-        f.add(tokens::CONTROL_SM, |ui, r| {
-            ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, ring_v, c.warn, c.track);
+        f.gap(10.0 * k);
+        f.add(tokens::CONTROL_SM * k, |ui, r| {
+            ui.p.ring(r.cx(), r.cy(), 12.0 * k, 3.0 * k, ring_v, c.warn, c.track);
             if let Some(gl) = glyph {
-                ui.p.icon(gl, r, 11.0, c.dim);
+                ui.p.icon(gl, r, 11.0 * k, c.dim);
             }
         });
-        f.gap(10.0);
-        f.sized(text, like, 16.0, 600, c.text);
+        f.gap(10.0 * k);
+        f.sized(text, like, 16.0 * k, 600, c.text);
     }
-    f.gap(10.0);
+    f.gap(10.0 * k);
     let circle_btn = |f: &mut Flow, gl: char, label: &str, col: Color, act: Act| {
-        f.add(30.0, |ui, r| {
-            let r = r.center(tokens::CONTROL_SM, tokens::CONTROL_SM);
-            ui.p.fill(r, 14.0, c.track);
+        f.add(30.0 * k, |ui, r| {
+            let b = tokens::CONTROL_SM * k;
+            let r = r.center(b, b);
+            ui.p.fill(r, b / 2.0, c.track);
             if c.finish == GlassFinish::Brutalist {
-                ui.p.stroke(r, 14.0, 1.5, c.ink);
+                ui.p.stroke(r, b / 2.0, 1.5, c.ink);
             }
-            ui.p.icon(gl, r, 11.5, col);
-            ui.spot(r, label, 14.0, act);
+            ui.p.icon(gl, r, 11.5 * k, col);
+            ui.spot(r, label, b / 2.0, act);
         });
     };
     let (gl, label) = if running { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Resume")) };
     circle_btn(f, gl, label, c.text, toggle);
-    f.gap(tokens::SPACE_1);
+    f.gap(tokens::SPACE_1 * k);
     circle_btn(f, g::CLOSE, tr("End"), c.dim, stop);
-    f.gap(tokens::SPACE_2);
+    f.gap(tokens::SPACE_2 * k);
 }
 
 /// `482913` → `482 913`.

@@ -577,3 +577,6 @@ Reset = Redefinir
 Top notch = Notch superior
 Attach the pill to the top edge and expand on hover = Fixa a pílula na borda superior e expande ao passar o cursor
 Nothing playing = Nada tocando
+Combine with taskbar = Combinar com a barra de tarefas
+Place the pill next to your apps on the taskbar = Coloca a pílula ao lado dos apps na barra de tarefas
+Dynamic Island size = Tamanho da ilha dinâmica
