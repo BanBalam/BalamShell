@@ -159,21 +159,28 @@ impl Wave {
         let b = gfx.compositor.CreateColorBrushWithColor(ui_color(col))?;
         self.shapes.iter().try_for_each(|s| s.SetFillBrush(&b))
     }
-    /// Spectral multi-colour waveform bars for Iridescent Dichroic Prism Glass.
-    pub fn colors(&self, gfx: &Gfx, cols: &[Color; 5]) -> Result<()> {
-        for (s, col) in self.shapes.iter().zip(cols) {
-            let b = gfx.compositor.CreateColorBrushWithColor(ui_color(*col))?;
-            s.SetFillBrush(&b)?;
-        }
-        Ok(())
-    }
-    /// Loudness of each bar, 0–1; it is reached in `time`.
-    pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
+    /// Pure GPU compositor pulse while media is playing (0% CPU, no WASAPI audio capture).
+    pub fn pulse(&self, active: bool) -> Result<()> {
         let c = self.props.Compositor()?;
-        for (n, v) in BAR.iter().zip(levels) {
+        if !active {
+            let ease = crate::glass::ease(&c)?;
+            for n in BAR {
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+                a.SetDuration(span(Duration::from_millis(180)))?;
+                self.props.StartAnimation(n, &a)?;
+            }
+            return Ok(());
+        }
+        let ease = c.CreateCubicBezierEasingFunction(v2(0.42, 0.0), v2(0.58, 1.0))?;
+        let spec: [(u64, f32, f32); 5] = [(640, 0.16, 0.68), (500, 0.24, 0.96), (580, 0.30, 1.0), (700, 0.20, 0.82), (540, 0.14, 0.56)];
+        for (n, (ms, lo, hi)) in BAR.iter().zip(spec) {
             let a = c.CreateScalarKeyFrameAnimation()?;
-            a.InsertKeyFrameWithEasingFunction(1.0, v.clamp(0.0, 1.0), &c.CreateLinearEasingFunction()?)?;
-            a.SetDuration(span(time))?;
+            a.InsertKeyFrame(0.0, lo)?;
+            a.InsertKeyFrameWithEasingFunction(0.5, hi, &ease)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, lo, &ease)?;
+            a.SetDuration(span(Duration::from_millis(ms)))?;
+            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
             self.props.StartAnimation(n, &a)?;
         }
         Ok(())

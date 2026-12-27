@@ -247,7 +247,7 @@ pub struct Page {
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
-    wave: Option<(Rect, Color, Wave)>,
+    wave: Option<(Rect, Color, bool, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -386,26 +386,32 @@ impl Page {
                 let r = px(r, k);
                 // Audio bars always follow the configured shell accent color (never forced to gold/rainbow).
                 let c = if pal.finish == GlassFinish::Brutalist { pal.accent } else { c };
+                let active = cx.st.track.as_ref().is_some_and(|t| t.playing) && !cx.motion.reduced;
                 match &mut self.wave {
-                    Some((at, col, w)) if *at == r => {
+                    Some((at, col, on, w)) if *at == r => {
                         if *col != c {
                             *col = c;
                             w.color(cx.gfx, c)?;
                         }
+                        if *on != active {
+                            *on = active;
+                            w.pulse(active)?;
+                        }
                     }
                     _ => {
                         if let Some(w) = self.wave.take() {
-                            self.drop_part(&w.2.visual);
+                            self.drop_part(&w.3.visual);
                         }
                         let w = Wave::new(cx.gfx, r, c)?;
+                        w.pulse(active)?;
                         kids.InsertAtTop(&w.visual)?;
-                        self.wave = Some((r, c, w));
+                        self.wave = Some((r, c, active, w));
                     }
                 }
             }
             None => {
                 if let Some(w) = self.wave.take() {
-                    self.drop_part(&w.2.visual);
+                    self.drop_part(&w.3.visual);
                 }
             }
         }
@@ -611,15 +617,6 @@ impl Page {
         host.Children()?.InsertAbove(&v, &above)?;
         self.gone.push((host, v.cast()?, Instant::now() + time));
         Ok(())
-    }
-
-    pub fn levels(&self, v: &[f32; 5], time: Duration) {
-        if let Some(w) = &self.wave {
-            let _ = w.2.set(v, time);
-        }
-    }
-    pub fn has_wave(&self) -> bool {
-        self.wave.is_some()
     }
 
     /// What is at a point of the page. Later spots lie on top of earlier ones.

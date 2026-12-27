@@ -204,8 +204,6 @@ pub struct App {
     pub revealed: Option<isize>,
     pub game: bool,
     visible: bool,
-    /// The player whose sound moves the bars.
-    listening: Option<String>,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -313,7 +311,6 @@ impl App {
             revealed: None,
             game: false,
             visible: true,
-            listening: None,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -532,21 +529,6 @@ impl App {
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
-        }
-        let dance = self.visible && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave() && !self.covered.contains(&s.m.id));
-        let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
-        if player != self.listening {
-            self.listening = player.clone();
-            if let Some(app) = player {
-                audio::listen(app, self.link.post(Msg::Levels));
-            } else {
-                audio::stop_listening();
-                self.st.levels = [0.0; os::audio::BANDS];
-                let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
-                for s in &self.screens {
-                    s.levels(&[0.0; 5], time);
-                }
-            }
         }
     }
 
@@ -943,15 +925,6 @@ impl App {
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
-            }
-            Msg::Levels(v) => {
-                let playing = st.track.as_ref().is_some_and(|t| t.playing);
-                let Some(v) = active_levels(self.listening.is_some(), playing, v) else { return };
-                st.levels = v;
-                let flat = v == [0.0; os::audio::BANDS];
-                for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
-                    s.levels(&v, Duration::from_millis(60));
-                }
             }
             Msg::Sound(s) => {
                 // While a slider is being dragged it knows better.
@@ -2276,7 +2249,6 @@ impl App {
     fn leave(&mut self) {
         self.screen_time();
         self.save();
-        audio::stop_listening();
         keys::stop();
         tray::stop();
         self.screens.clear();
@@ -2316,10 +2288,6 @@ pub fn start(run: Run) -> Result<()> {
     Ok(())
 }
 
-fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BANDS]) -> Option<[f32; os::audio::BANDS]> {
-    (listening && playing).then_some(incoming)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2354,14 +2322,6 @@ mod tests {
         // Disabling the setting exits game mode immediately even while native Start is open.
         assert!(!step_aside_game(false, true, true, true, false));
         assert!(!step_aside_game(false, true, true, false, true));
-    }
-    #[test]
-    fn stale_levels_after_pause_are_ignored() {
-        let live = [0.7, 0.5, 0.9, 0.4, 0.6];
-        assert_eq!(active_levels(true, true, live), Some(live));
-        assert_eq!(active_levels(false, false, live), None);
-        assert_eq!(active_levels(true, false, live), None);
-        assert_eq!(active_levels(false, true, live), None);
     }
     fn bat(percent: u8, charging: bool, plugged: bool, saver: bool, minutes: Option<u32>) -> power::Battery {
         power::Battery { percent, charging, plugged, saver, minutes }

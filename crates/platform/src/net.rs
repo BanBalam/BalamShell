@@ -8,8 +8,12 @@ use windows::Devices::Bluetooth::*;
 use windows::Devices::Enumeration::*;
 use windows::Devices::Radios::*;
 use windows::Networking::Connectivity::*;
+use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Foundation::*;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::KernelStreaming::*;
 use windows::Win32::NetworkManagement::WiFi::*;
+use windows::Win32::System::Com::*;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Wifi {
@@ -57,6 +61,8 @@ pub enum Cmd {
     Devices,
     WifiPower(bool),
     BluetoothPower(bool),
+    /// Connect (`true`) or disconnect (`false`) a paired Bluetooth device by name.
+    BluetoothToggle(String, bool),
     Connect(String, Option<String>),
     /// See whether joining this network has worked; so many looks are left, and whether to forget on failure.
     Check(String, u8, bool),
@@ -329,6 +335,63 @@ fn paired() -> Vec<Bluetooth> {
     out
 }
 
+/// Connects or disconnects a paired Bluetooth audio device via Windows' native `KSPROPSETID_BtAudio` topology control.
+fn bluetooth_audio_toggle(name: &str, connect: bool) -> bool {
+    const KSPROPSETID_BTAUDIO: GUID = GUID::from_u128(0x7fa06c40_b8f6_4c7e_8556_e8c33a12e54d);
+    const KSPROPERTY_ONESHOT_RECONNECT: u32 = 0;
+    const KSPROPERTY_ONESHOT_DISCONNECT: u32 = 1;
+    let needle = name.to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    unsafe {
+        let Ok(e) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return false };
+        let Ok(all) = e.EnumAudioEndpoints(eRender, DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0)) else { return false };
+        let count = all.GetCount().unwrap_or(0);
+        let key = PROPERTYKEY { fmtid: DEVPKEY_Device_FriendlyName.fmtid, pid: DEVPKEY_Device_FriendlyName.pid };
+        let mut matches: Vec<(bool, IMMDevice)> = Vec::new();
+        for i in 0..count {
+            let Ok(d) = all.Item(i) else { continue };
+            let Ok(store) = d.OpenPropertyStore(STGM_READ) else { continue };
+            let friendly = store.GetValue(&key).map(|v| v.to_string()).unwrap_or_default();
+            let low = friendly.to_lowercase();
+            if low.contains(&needle) {
+                let hands_free = low.contains("hands-free") || low.contains("ag audio");
+                matches.push((hands_free, d));
+            }
+        }
+        // Prefer stereo A2DP endpoint first when connecting; disconnect all matching endpoints when disconnecting.
+        matches.sort_by_key(|(hf, _)| *hf);
+        let mut ok = false;
+        for (_, d) in matches {
+            let hit = (|| -> Result<()> {
+                let topo: IDeviceTopology = d.Activate(CLSCTX_ALL, None)?;
+                let conn = topo.GetConnector(0)?;
+                let peer = conn.GetConnectedTo()?;
+                let part: IPart = peer.cast()?;
+                let peer_topo = part.GetTopologyObject()?;
+                let bth_id = peer_topo.GetDeviceId()?;
+                let bth_dev = e.GetDevice(PCWSTR(bth_id.0))?;
+                CoTaskMemFree(Some(bth_id.0.cast()));
+                let ks: IKsControl = bth_dev.Activate(CLSCTX_ALL, None)?;
+                let prop = KSIDENTIFIER {
+                    Anonymous: KSIDENTIFIER_0 {
+                        Anonymous: KSIDENTIFIER_0_0 { Set: KSPROPSETID_BTAUDIO, Id: if connect { KSPROPERTY_ONESHOT_RECONNECT } else { KSPROPERTY_ONESHOT_DISCONNECT }, Flags: KSPROPERTY_TYPE_GET },
+                    },
+                };
+                let mut returned = 0u32;
+                ks.KsProperty(&prop, size_of::<KSIDENTIFIER>() as u32, std::ptr::null_mut(), 0, &mut returned)
+            })()
+            .is_ok();
+            ok |= hit;
+            if connect && ok {
+                break;
+            }
+        }
+        ok
+    }
+}
+
 pub fn start(post: Post<Net>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
@@ -365,6 +428,18 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                 }
                 Cmd::WifiPower(on) => power(RadioKind::WiFi, on),
                 Cmd::BluetoothPower(on) => power(RadioKind::Bluetooth, on),
+                Cmd::BluetoothToggle(name, connect) => {
+                    let tx = own.clone();
+                    crate::util::thread("bt-toggle", move || {
+                        if !bluetooth_audio_toggle(&name, connect) {
+                            // Non-audio Bluetooth devices (mouse/keyboard) fall back to Windows Bluetooth settings.
+                            crate::util::open("ms-settings:bluetooth");
+                        }
+                        for ms in [900, 2400, 4500] {
+                            later(&tx, ms, Cmd::Devices);
+                        }
+                    });
+                }
                 Cmd::Connect(ssid, pw) => {
                     net.failed = None;
                     match Wlan::open().and_then(|w| w.connect(&ssid, pw.as_deref())) {
