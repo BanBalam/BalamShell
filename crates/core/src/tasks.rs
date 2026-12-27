@@ -172,7 +172,7 @@ pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> V
 
 /// Applies additions and removals made on the Windows taskbar to a customised pin list while keeping custom order.
 pub fn sync_custom_pins(custom: &mut Vec<String>, old_taskbar: &[String], new_taskbar: &[String]) {
-    custom.retain(|id| !(old_taskbar.contains(id) && !new_taskbar.contains(id)));
+    custom.retain(|id| !old_taskbar.contains(id) || new_taskbar.contains(id));
     for id in new_taskbar {
         if !old_taskbar.contains(id) && !custom.contains(id) {
             custom.push(id.clone());
