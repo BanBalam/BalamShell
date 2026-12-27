@@ -55,7 +55,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Main => {
             let sliders = 1.0 + brightness(st, ctx).is_some() as u8 as f32;
             let n = tray(st).len().div_ceil(TRAY_COLS) as f32;
-            PAD * 2.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
+            PAD * 2.0 + 32.0 + 2.0 * 62.0 + 8.0 + 12.0 + sliders * 48.0 + 2.0 * 66.0 + 8.0 + 12.0 + if n > 0.0 { 28.0 + n * 42.0 + 8.0 } else { 0.0 } + 36.0
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
@@ -145,6 +145,13 @@ pub fn mode_name(m: Mode) -> &'static str {
 
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    let top = a.cut_top(24.0).center(64.0, 24.0);
+    a.cut_top(8.0);
+    let glyph = if st.cfg.bar.layout != smooth_core::config::BarLayout::Hybrid && st.cfg.bar.edge == smooth_core::config::Edge::Top { g::UP } else { g::DOWN };
+    ui.p.fill(top, 12.0, c.card);
+    ui.p.icon(glyph, top, 12.0, c.dim);
+    let close = ui.spot(top, tr("Close"), 12.0, Act::Close);
+    close.tip = Some(tr("Close").into());
     let n = &st.net;
     let row = a.cut_top(62.0).columns(2, 8.0);
     let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
