@@ -61,17 +61,18 @@ fn agenda_height(st: &State) -> f32 {
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if crate::layout::notch_active(st) {
         let w = NOTCH_W.min((ctx.w - 24.0).max(320.0));
+        let collapse_h = 26.0;
         let h = match tab(st) {
-            Some(Tab::Media) => 222.0,
-            Some(Tab::Timer) => 194.0,
-            Some(Tab::Stash | Tab::Todo) => 266.0,
-            Some(Tab::Notes) => 270.0,
+            Some(Tab::Media) => 222.0 + collapse_h,
+            Some(Tab::Timer) => 194.0 + collapse_h,
+            Some(Tab::Stash | Tab::Todo) => 266.0 + collapse_h,
+            Some(Tab::Notes) => 270.0 + collapse_h,
             Some(Tab::Calendar) => {
                 let cal_h = 30.0 + 20.0 + weeks(st) as f32 * 34.0 + 10.0;
                 let ag_h = agenda_height(st).max(120.0) + 46.0;
-                10.0 + 36.0 + 12.0 + cal_h.max(ag_h) + 16.0
+                10.0 + 36.0 + 12.0 + cal_h.max(ag_h) + 16.0 + collapse_h
             }
-            None => 136.0,
+            None => 136.0 + collapse_h,
         };
         return (w, h.min(ctx.h - 24.0));
     }
@@ -190,7 +191,12 @@ fn draw_notch(ui: &mut Ui) {
     let mut a = ui.p.area();
     a.cut_top(8.0);
     let mut a = a.inset(16.0, 0.0);
-    a.cut_bottom(14.0);
+    a.cut_bottom(8.0);
+    let collapse = a.cut_bottom(24.0).center(64.0, 20.0);
+    a.cut_bottom(6.0);
+    ui.p.fill(collapse, 10.0, c.track);
+    ui.p.icon(g::UP, collapse, 11.0, c.dim);
+    ui.spot(collapse, tr("Close"), 10.0, Act::Close);
 
     // Header strip: active tab label (left) · icon tab switcher (center) · clock + settings (right).
     let mut head = a.cut_top(36.0);

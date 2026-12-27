@@ -263,7 +263,7 @@ fn rows(l: &mut List, p: Page) {
                 });
             }
             if cfg.bar.layout == BarLayout::Hybrid && !cfg.bar.pill_in_bar || cfg.bar.layout == BarLayout::Classic && cfg.bar.edge == Edge::Top {
-                l.toggle(tr("Top notch"), tr("Attach the pill to the top edge and expand on hover"), cfg.bar.notch, |c| c.bar.notch ^= true);
+                l.toggle(tr("Top notch"), tr("Attach the pill to the top edge"), cfg.bar.notch, |c| c.bar.notch ^= true);
             }
             if let Some(q) = l.row(tr("Dynamic Island size"), "", 250.0) {
                 let scale = cfg.bar.pill_scale;
