@@ -202,7 +202,8 @@ impl Marquee {
         let mask = gfx.layer()?;
         mask.paint(w, h, scale, |p| {
             let white = Color::WHITE;
-            p.fill_gradient(p.area(), 0.0, &[(0.0, white.alpha(0.0)), (SOFT / w, white), (0.9, white), (1.0, white.alpha(0.0))], true)
+            let right_fade = (1.0 - 14.0 / w.max(20.0)).clamp(0.72, 0.94);
+            p.fill_gradient(p.area(), 0.0, &[(0.0, white.alpha(0.0)), (SOFT / w, white), (right_fade, white), (1.0, white.alpha(0.0))], true)
         })?;
         let b = c.CreateMaskBrush()?;
         b.SetSource(line.brush())?;

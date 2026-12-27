@@ -14,8 +14,8 @@ pub struct Task {
 /// `windows` are `(window, app id)`, front to back.
 pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)], hidden: &[String]) -> Vec<Task> {
     let mut seen = std::collections::HashSet::new();
-    order.retain(|id| (pins.contains(id) || windows.iter().any(|w| w.1 == *id)) && seen.insert(id.clone()));
-    for p in pins {
+    order.retain(|id| !id.is_empty() && (pins.contains(id) || windows.iter().any(|w| w.1 == *id)) && seen.insert(id.clone()));
+    for p in pins.iter().filter(|p| !p.is_empty()) {
         if !order.contains(p) {
             // After the pin before it, so that pins keep their order when nothing was moved.
             let i = pins.iter().position(|x| x == p).unwrap_or(0);
@@ -25,11 +25,15 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
     }
     // Older windows are at the back.
     for (_, id) in windows.iter().rev() {
-        if !order.contains(id) {
+        if !id.is_empty() && !order.contains(id) {
             order.push(id.clone());
         }
     }
-    order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
+    order
+        .iter()
+        .filter(|id| !id.is_empty() && !hidden.contains(id))
+        .map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) })
+        .collect()
 }
 
 /// Apps that had no window and have one now.
@@ -137,6 +141,9 @@ pub struct Shortcut {
 pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for p in pins {
+        if p.is_empty() {
+            continue;
+        }
         let known = apps.iter().any(|a| a.0 == p);
         let shortcut = shortcuts.iter().find(|s| s.id == *p);
         let exe = if p.contains(":\\") { p } else { shortcut.map_or("", |s| &s.program) };
@@ -144,9 +151,17 @@ pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> V
         let id = match app {
             Some(i) => apps[i].0,
             None if known || apps.is_empty() => p,
-            None if exe.is_empty() => shortcut.map_or(p, |s| &s.file),
+            None if exe.is_empty() => match shortcut {
+                // Dead UWP/Store pin in Taskband (not installed and no .lnk file): drop instead of emitting "".
+                Some(s) if s.file.is_empty() => continue,
+                Some(s) => &s.file,
+                None => p,
+            },
             None => exe,
         };
+        if id.is_empty() {
+            continue;
+        }
         let id = id.to_string();
         if !out.contains(&id) {
             out.push(id);
@@ -246,6 +261,20 @@ mod tests {
         assert_eq!(mend(&good, &shortcuts, &apps), good);
         assert_eq!(mend(&pins, &shortcuts, &[]), pins, "before the apps are known");
     }
+    #[test]
+    fn uninstalled_uwp_taskbar_pin_is_dropped_not_turned_into_empty() {
+        let apps = [("Microsoft.Windows.Explorer", ""), ("Brave", r"C:\Brave\brave.exe")];
+        let shortcuts = [
+            Shortcut { id: "Microsoft.OutlookForWindows_8wekyb3d8bbwe!App".into(), program: String::new(), file: String::new() },
+            Shortcut { id: "Brave".into(), program: r"C:\Brave\brave.exe".into(), file: r"C:\Pins\Brave.lnk".into() },
+        ];
+        let pins = s(&["Brave", "Microsoft.OutlookForWindows_8wekyb3d8bbwe!App", ""]);
+        let good = mend(&pins, &shortcuts, &apps);
+        assert_eq!(good, s(&["Brave"]));
+        let arranged = arrange(&mut vec![], &s(&["Brave", ""]), &[(1, String::new())], &[]);
+        assert_eq!(ids(&arranged), "Brave");
+    }
+
     #[test]
     fn profiles_of_a_browser_stay_apart() {
         let apps = [("Browser", r"C:\B\browser.exe")];

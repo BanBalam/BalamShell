@@ -293,6 +293,8 @@ impl Palette {
         if dark {
             let base = Color::from_hsl(h, if finish == GlassFinish::Prism { 0.18 } else { 0.22 }, 0.085);
             let deep = Color::from_hsl(h, if finish == GlassFinish::Prism { 0.22 } else { 0.26 }, 0.055);
+            // Boost subtitle and card contrast gently when the user sets ultra-clear opacity (< 24%).
+            let clarity = ((0.24 - strength) / 0.19).clamp(0.0, 1.0);
             let rim_a = match finish {
                 GlassFinish::Prism => 0.72,
                 GlassFinish::Liquid => 0.50,
@@ -308,14 +310,14 @@ impl Palette {
                 dark,
                 finish,
                 text: rgb(0xf8f9fc),
-                dim: Color::WHITE.alpha(0.76),
-                faint: Color::WHITE.alpha(0.56),
-                card: Color::WHITE.alpha(0.075),
-                track: Color::WHITE.alpha(0.14),
-                well: Color::WHITE.alpha(0.075),
-                raised: Color::WHITE.alpha(0.19),
+                dim: Color::WHITE.alpha(0.76 + 0.10 * clarity),
+                faint: Color::WHITE.alpha(0.56 + 0.12 * clarity),
+                card: Color::WHITE.alpha(0.075 + 0.065 * clarity),
+                track: Color::WHITE.alpha(0.14 + 0.06 * clarity),
+                well: Color::WHITE.alpha(0.075 + 0.05 * clarity),
+                raised: Color::WHITE.alpha(0.19 + 0.06 * clarity),
                 glow: Color::WHITE.alpha(0.085),
-                line: Color::WHITE.alpha(0.11),
+                line: Color::WHITE.alpha(0.11 + 0.04 * clarity),
                 accent,
                 on_accent,
                 tint: (base.alpha(strength), deep.alpha((strength + 0.09).min(0.97))),
@@ -353,18 +355,19 @@ impl Palette {
                 GlassFinish::Liquid => 0.32,
                 GlassFinish::Classic | GlassFinish::Brutalist => 0.0,
             };
+            let clarity = ((0.24 - strength) / 0.19).clamp(0.0, 1.0);
             Self {
                 dark,
                 finish,
                 text: rgb(0x12141a),
-                dim: Color::BLACK.alpha(0.74),
-                faint: Color::BLACK.alpha(0.54),
-                card: Color::WHITE.alpha(0.50),
-                track: Color::BLACK.alpha(0.09),
-                well: Color::BLACK.alpha(0.065),
+                dim: Color::BLACK.alpha(0.74 + 0.08 * clarity),
+                faint: Color::BLACK.alpha(0.54 + 0.10 * clarity),
+                card: Color::WHITE.alpha(0.50 + 0.16 * clarity),
+                track: Color::BLACK.alpha(0.09 + 0.04 * clarity),
+                well: Color::BLACK.alpha(0.065 + 0.03 * clarity),
                 raised: Color::WHITE.alpha(0.88),
                 glow: Color::BLACK.alpha(0.055),
-                line: Color::BLACK.alpha(0.10),
+                line: Color::BLACK.alpha(0.10 + 0.04 * clarity),
                 accent,
                 on_accent: Color::WHITE,
                 tint: (base.alpha(body), base.mix(Color::from_hsl(h, 0.18, 0.91), 0.45).alpha((body + 0.07).min(0.97))),
