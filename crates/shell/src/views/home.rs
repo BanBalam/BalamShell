@@ -102,11 +102,27 @@ pub fn draw(ui: &mut Ui) {
         a.cut_top(10.0);
         let mut list = a.cut_top(LIST);
         a.cut_top(10.0);
-        if on == Tab::Todo {
-            ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
-            list.cut_bottom(6.0);
-        }
         let rows = rows(st, on);
+        match on {
+            Tab::Todo => {
+                ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
+                list.cut_bottom(6.0);
+            }
+            Tab::Stash if rows > 0 => {
+                let foot = list.cut_bottom(30.0);
+                list.cut_bottom(6.0);
+                let [more, clear] = foot.columns(2, 8.0)[..] else { return };
+                ui.button(more, None, tr("Show everything"), Kind::Normal, Act::Open(What::Clips));
+                ui.button(clear, Some(g::DELETE), tr("Clear everything"), Kind::Normal, Act::StashClear);
+            }
+            Tab::Notes if rows > 0 => {
+                let mut foot = list.cut_bottom(30.0);
+                list.cut_bottom(6.0);
+                let w = (ui.p.measure(tr("Clear everything"), 13.0, 600) + 42.0).min(foot.w);
+                ui.button(foot.cut_right(w), Some(g::DELETE), tr("Clear everything"), Kind::Normal, Act::NotesClear);
+            }
+            _ => {}
+        }
         if rows == 0 {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
@@ -119,8 +135,7 @@ pub fn draw(ui: &mut Ui) {
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
-            let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            ui.out.body = Some((list, rows as f32 * row_height(on)));
         }
     }
     if h.calendar {
@@ -325,9 +340,6 @@ pub fn body(ui: &mut Ui) {
                     ui.text(&sub, rect(r.x, r.y + 24.0, r.w, 16.0), 11.5, 400, c.dim);
                 }
             }
-            let [more, clear] = a.center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };
-            ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
-            ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
         Tab::Todo => {
             for (i, t) in st.todos.iter().enumerate() {
@@ -362,7 +374,6 @@ pub fn body(ui: &mut Ui) {
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
                 ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
-            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }
     }
 }
