@@ -7,7 +7,7 @@ version = "0.6.0"
 edition = "2021"
 rust-version = "1.90"
 license = "GPL-3.0-only"
-authors = ["Smooth contributors"]
+authors = ["BanBalam", "Smooth contributors"]
 
 [workspace.dependencies]
 smooth-shapes = { path = "crates/shapes" }
@@ -56,6 +56,7 @@ lto = "fat"
 codegen-units = 1
 opt-level = "s"
 panic = "unwind"
+debug = false
 strip = true
 
 # Same speed class as release but builds in seconds; used for day-to-day work.

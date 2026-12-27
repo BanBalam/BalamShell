@@ -223,22 +223,22 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
             l.pick(
-                "Finish",
-                "Prism (dichroic rim), Liquid Glass, Neo-Brutalist ink, or Classic",
+                tr("Finish"),
+                "",
                 picks!(
                     cfg.look.finish,
                     look.finish;
                     "Prism" => smooth_core::color::GlassFinish::Prism,
                     "Liquid" => smooth_core::color::GlassFinish::Liquid,
                     "Brutalist" => smooth_core::color::GlassFinish::Brutalist,
-                    "Classic" => smooth_core::color::GlassFinish::Classic
+                    tr("Classic") => smooth_core::color::GlassFinish::Classic
                 ),
             );
             let pct = (cfg.look.tint * 100.0).round() as u32;
-            let sub = format!("5% crystal clear – 95% solid ({pct}%)");
-            if let Some(q) = l.row("Glass opacity", &sub, 230.0) {
+            let sub = format!("{pct}%");
+            if let Some(q) = l.row(tr("Glass opacity"), &sub, 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-                l.ui.slider(r, (cfg.look.tint - 0.05) / 0.90, None, "Glass opacity", Slide::Tint);
+                l.ui.slider(r, (cfg.look.tint - 0.05) / 0.90, None, tr("Glass opacity"), Slide::Tint);
             }
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
@@ -253,21 +253,13 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.section(tr("Position"));
-            l.pick(
-                "Layout",
-                "Hybrid places the Dynamic Island at the top and dock/tray at the bottom",
-                picks!(cfg.bar.layout, bar.layout; "Hybrid" => BarLayout::Hybrid, "Classic" => BarLayout::Classic),
-            );
+            l.pick(tr("Layout"), "", picks!(cfg.bar.layout, bar.layout; tr("Hybrid") => BarLayout::Hybrid, tr("Classic") => BarLayout::Classic));
             if cfg.bar.layout == BarLayout::Classic {
                 l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             }
-            l.toggle("Classic Windows tray", "Show ^ tray chevron, keyboard layout, and 2-line clock/date", cfg.bar.classic_tray, |c| c.bar.classic_tray ^= true);
+            l.toggle(tr("Classic Windows tray"), "", cfg.bar.classic_tray, |c| c.bar.classic_tray ^= true);
             if cfg.bar.classic_tray {
-                l.pick(
-                    tr("Tray icons"),
-                    "Show background app icons inside the ^ popup or directly on the bar",
-                    picks!(cfg.bar.tray_style, bar.tray_style; "Popup (^)" => TrayStyle::Chevron, "Inline" => TrayStyle::Inline),
-                );
+                l.pick(tr("Tray icons"), "", picks!(cfg.bar.tray_style, bar.tray_style; tr("Popup (^)") => TrayStyle::Chevron, tr("Inline") => TrayStyle::Inline));
             }
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
@@ -291,7 +283,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             if !cfg.bar.places.is_empty() {
-                l.button("Custom island positions", "Restore default top/bottom placement", "Reset", Act::Set(Rc::new(|c| c.bar.places.clear())));
+                l.button(tr("Custom island positions"), "", tr("Reset"), Act::Set(Rc::new(|c| c.bar.places.clear())));
             }
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {

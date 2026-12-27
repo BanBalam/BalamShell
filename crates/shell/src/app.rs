@@ -1020,7 +1020,7 @@ impl App {
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
                 // Whatever is still in use will be asked for again.
-                if st.icons.borrow().len() > 500 {
+                if st.icons.borrow().len() > 120 {
                     st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));

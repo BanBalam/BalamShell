@@ -775,10 +775,10 @@ mod tests {
 
     #[test]
     fn audio_endpoint_state_overrides_stale_aep_connection() {
-        let cid = GUID::from_u128(0x923b1779_4d9d_5c79_89b8_40f652380365);
+        let cid = GUID::from_u128(0x11223344_5566_7788_99aa_bbccddeeff00);
         let mut rows =
-            vec![(Bluetooth { name: "Wireless Earbuds Pro".into(), connected: true, battery: Some(80) }, Some(cid)), (Bluetooth { name: "MX Master".into(), connected: true, battery: None }, None)];
-        let groups = vec![BtAudioGroup { container: Some(cid), names: vec!["auriculares (wireless earbuds pro)".into()], active: false, filters: vec![(false, false, r"{2}.\\?\bthenum#test".into())] }];
+            vec![(Bluetooth { name: "Wireless Buds".into(), connected: true, battery: Some(80) }, Some(cid)), (Bluetooth { name: "MX Master".into(), connected: true, battery: None }, None)];
+        let groups = vec![BtAudioGroup { container: Some(cid), names: vec!["headphones (wireless buds)".into()], active: false, filters: vec![(false, false, r"{2}.\\?\bthenum#test".into())] }];
         merge_audio_state(&mut rows, &groups);
         // Audio headset follows live Core Audio state (`false`), while non-audio mouse keeps WinRT state (`true`).
         assert!(!rows[0].0.connected);
