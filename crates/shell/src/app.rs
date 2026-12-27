@@ -128,7 +128,8 @@ pub struct Services {
     pub notes: Option<Sender<notify::Cmd>>,
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
-    pub stats: Sender<StatsAsk>,
+    /// Spawned lazily on first stats island/widget demand.
+    pub stats: Option<Sender<StatsAsk>>,
     pub clips: Sender<()>,
     pub loader: Loader,
 }
@@ -270,7 +271,7 @@ impl App {
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
-            stats: jobs::stats(&link),
+            stats: None,
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
         };
@@ -351,11 +352,14 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        if a.st.cfg.bar.order.contains(&Island::Ai) {
+            a.at(Tick::Limits, now);
+        }
         // Trim startup Direct2D/WARP staging buffers once the initial bar has settled.
-        a.later(Tick::Trim, 4000);
+        a.later(Tick::Trim, 3000);
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -577,7 +581,8 @@ impl App {
                         _ => None,
                     },
                 };
-                let _ = self.to.stats.send(ask);
+                let tx = self.to.stats.get_or_insert_with(|| jobs::stats(&self.link));
+                let _ = tx.send(ask);
             }
             Tick::Pill => {
                 let now = Instant::now();
@@ -1156,7 +1161,9 @@ impl App {
                 }
             }
             Msg::Wallpaper(small, sample, blurred) => {
-                st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
+                let want_thumb = st.cfg.bar.order.contains(&Island::Wallpaper) || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::Wallpaper));
+                st.wallpaper = want_thumb.then(|| Bitmap::new(small.w, small.h, small.bgra));
+                st.wall_sampled = true;
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let prev_sample = st.wall_sample;
                 st.wall_sample = sample;
@@ -1189,11 +1196,11 @@ impl App {
         smooth_core::i18n::set_language(smooth_core::i18n::resolve(&cfg.general.language, sys.language));
         smooth_core::i18n::set_typed(&util::typed_languages());
         self.gfx.shared.set_locale(smooth_core::i18n::tag());
-        let finish = if cfg.look.finish == smooth_core::color::GlassFinish::Prism && !cfg.look.liquid_glass { smooth_core::color::GlassFinish::Classic } else { cfg.look.finish };
+        let finish = cfg.look.finish;
         let dark = match cfg.look.theme {
             Theme::Dark => true,
             Theme::Light => false,
-            Theme::Auto if finish != smooth_core::color::GlassFinish::Classic && cfg.look.glass != Glass::Solid && self.st.wallpaper.is_some() => {
+            Theme::Auto if finish != smooth_core::color::GlassFinish::Classic && cfg.look.glass != Glass::Solid && self.st.wall_sampled => {
                 // Automatic WCAG-safe adaptation to wallpaper brightness (computed only on wallpaper change).
                 self.st.wall_sample.luminance < 0.56
             }
@@ -1760,7 +1767,12 @@ impl App {
                 }
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
-            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::Wallpaper) => {
+                if self.st.wallpaper.is_none() {
+                    self.wallpaper();
+                }
+                jobs::wallpapers(&self.link);
+            }
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -1770,13 +1782,16 @@ impl App {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
-            What::Settings(_) => {
+            What::Settings(page) => {
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
                 self.st.claude_ready = crate::install::claude_ready();
+                if *page == Page::Ai {
+                    self.after(Tick::Limits, 0);
+                }
             }
             _ => {}
         }
@@ -1801,7 +1816,7 @@ impl App {
         self.soft = false;
         self.switch_cursor = None;
         self.dirty |= topic::VIEW;
-        self.later(Tick::Trim, 5000);
+        self.later(Tick::Trim, 2500);
         let mine = wins::foreground();
         if back && self.before != 0 && self.screens.iter().any(|s| s.input == mine) {
             // The window that was in front may be the one that was just closed.
@@ -2214,6 +2229,12 @@ impl App {
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
+        }
+        if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Wallpaper) && self.st.wallpaper.is_none() {
+            self.wallpaper();
+        }
+        if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Ai) {
+            self.after(Tick::Limits, 0);
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);

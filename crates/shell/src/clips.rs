@@ -147,6 +147,14 @@ impl App {
             }
             icons.retain(|k, _| k.starts_with("tray:") || shot.as_ref() == Some(k) || (!k.starts_with("wall:") && !k.starts_with("preview:") && !k.starts_with(BIG) && keep.contains(k)));
             icons.shrink_to_fit();
+            drop(icons);
+            self.st.recent.clear();
+            self.st.recent.shrink_to_fit();
+            self.st.wallpapers.clear();
+            self.st.wallpapers.shrink_to_fit();
+            if !self.st.cfg.bar.order.contains(&Island::Wallpaper) {
+                self.st.wallpaper = None;
+            }
         }
     }
 

@@ -9,7 +9,7 @@ use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::{Color, GlassFinish, PRISM_SPECTRUM};
 use smooth_core::config::Edge;
-use smooth_core::{rect, Rect};
+use smooth_core::{rect, tokens, Rect};
 use smooth_motion::{Motion, Spring};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -41,7 +41,7 @@ fn tile(k: f32) -> f32 {
     (TILE * k).round() / k
 }
 /// How much an icon grows right under the pointer (Liquid Glass zoom dock).
-const GROWTH: f32 = 1.48;
+const GROWTH: f32 = tokens::DOCK_MAGNIFY;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -508,7 +508,7 @@ impl Page {
                         let lift_ground = if crate::layout::island_edge(cx.st, smooth_core::config::Island::Apps) == Edge::Bottom { r.h * 1.16 } else { -r.h * 0.16 };
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: lift_ground, Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 112.0 * k, GROWTH)?;
+                            cx.lens.attach(&holder.cast()?, tokens::DOCK_REACH * k, GROWTH)?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
@@ -516,18 +516,18 @@ impl Page {
                     }
                     if fresh && !first {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
+                        scale(&l.visual, Some(tokens::SPRITE_ENTER_SCALE), 1.0, cx.motion.bounce(), Duration::ZERO)?;
                     }
                 }
             }
             live.sprite = s.clone();
             self.sprites.insert(s.key.clone(), live);
         }
-        let out = cx.motion.popover();
+        let out = cx.motion.popover().mul_f32(tokens::POP_EXIT_FACTOR);
         for (_, l) in old {
             let v: Visual = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
-                    zoom(&l.visual, None, 0.4, out)?;
+                    zoom(&l.visual, None, tokens::SPRITE_EXIT_SCALE, out)?;
                     holder.cast()?
                 }
                 (_, Some(d)) => d.visual.cast()?,
@@ -562,7 +562,7 @@ impl Page {
         let v: Visual = l.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
-            Poke::Down => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
+            Poke::Down => scale(&v, None, tokens::PRESS_ICON, cx.motion.feedback(), Duration::ZERO),
             Poke::Up => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             // A smaller hop takes less time.
@@ -854,7 +854,7 @@ impl Surface {
                     fade(v, Some(0.0), 1.0, into, out.mul_f32(0.5))?;
                     // It opens up together with the glass.
                     v.SetCenterPoint(Vector3 { X: next.size.w * ax, Y: next.size.h * ay, Z: 0.0 })?;
-                    zoom(v, Some(0.95), 1.0, into * 3)?;
+                    zoom(v, Some(tokens::POP_ENTER_SCALE), 1.0, into)?;
                 }
             }
             let was = std::mem::replace(&mut self.page, next);

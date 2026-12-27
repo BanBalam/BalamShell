@@ -295,3 +295,18 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
 - Updates that install themselves: a shell should not restart in the middle of something.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.
+
+## Design tokens & interaction discipline (`crates/shapes/src/tokens.rs`)
+
+Shared UI geometry, glass stroke widths, and motion curves live in `crates/shapes/src/tokens.rs` rather than scattered view literals:
+
+- **Grid & heights (4px base):** `BAR_H = 44`, `PILL_H = 46`, `DOCK_H = 48`, `PILL_TOAST_H = 62`, `ISLAND_GAP = 8`, `EDGE_MARGIN = 10`, controls `28 / 32 / 34`.
+- **Closed radius ramp:** `8` (badges), `11` (tooltips), `15` (dragged cards), `18` (menus), `24` (islands & widgets), `28` (panels).
+- **Glass rims:** `1.0` Classic, `1.25` Liquid, `1.6` Dichroic Prism, `2.0` Neo-Brutalist (`+4px` offset shadow).
+- **Interaction rules:**
+  - Strong ease-out curve `cubic-bezier(0.23, 1, 0.32, 1)` for UI transitions.
+  - Tactile press scales: `0.97` on glass islands, `0.92` on dock icons.
+  - No `scale(0)` pops: popovers enter from `0.94`, dock icons from `0.86`, and exits run faster (`0.65x` of enter).
+  - High-frequency keyboard actions (`Alt+Tab` switcher) open and close in `0ms`.
+  - Subsequent tooltips skip the hover delay and swap in place (`0ms`) once a tooltip is already open.
+  - WCAG AA contrast (`>= 4.5:1` for secondary `dim` text, `>= 7:1` for primary `text`) verified by unit tests across all four glass finishes in both dark and light modes.

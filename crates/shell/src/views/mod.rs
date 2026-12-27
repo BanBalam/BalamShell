@@ -175,9 +175,9 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
-/// Whether one simply takes the place of the other, as colours under a moving pointer do.
+/// Whether one simply takes the place of the other in-place (instant subsequent tooltips & color swatches).
 pub fn flows(a: &What, b: &What) -> bool {
-    matches!((a, b), (What::Tip(a), What::Tip(b)) if swatch(a).is_some() && swatch(b).is_some())
+    matches!((a, b), (What::Tip(_), What::Tip(_)))
 }
 /// A tip that names a colour shows it too.
 fn swatch(t: &str) -> Option<smooth_core::color::Color> {
@@ -186,13 +186,14 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 
 /// Corner radius of the glass.
 pub fn radius(w: &What, h: f32) -> f32 {
+    use smooth_core::tokens::*;
     match w {
-        What::Island(_) => (h / 2.0).min(24.0),
-        What::Menu(_) => 18.0,
-        What::Carried(_) => 15.0,
-        What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
-        _ => 28.0,
+        What::Island(_) => (h / 2.0).min(RADIUS_XL),
+        What::Menu(_) => RADIUS_LG,
+        What::Carried(_) => RADIUS_MD,
+        What::Tip(_) => RADIUS_SM,
+        What::Widget(_) | What::Weather | What::Windows(_) => RADIUS_XL,
+        _ => RADIUS_PANEL,
     }
 }
 

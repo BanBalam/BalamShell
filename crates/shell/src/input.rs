@@ -271,6 +271,7 @@ impl App {
 
     /// Tooltips, and pictures of an app's windows when pointing at it.
     fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
+        let was_tip = self.shown.tip.is_some();
         self.hide_tip();
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
@@ -279,6 +280,11 @@ impl App {
             Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
         };
+        // Once a tooltip is open, hovering an adjacent spot swaps it immediately (0ms delay).
+        if was_tip && windows.is_none() && spot.as_ref().is_some_and(|s| s.1.as_ref().is_some_and(|t| !t.is_empty())) {
+            self.show_tip();
+            return;
+        }
         if self.soft {
             let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.panel().and_then(crate::overlay::panel_owner) == Some(i)));
             match (&windows, self.panel()) {

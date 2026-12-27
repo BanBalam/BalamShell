@@ -10,7 +10,7 @@ use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
 use smooth_core::config::{Edge, Island};
-use smooth_core::{rect, Rect};
+use smooth_core::{rect, tokens, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
 use smooth_platform::util::Monitor;
@@ -428,7 +428,8 @@ impl Overlay {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
                     let r = rect_of(&p);
-                    let jump = matches!(p.what, What::Menu(_)) && s.what != p.what;
+                    // Subsequent tooltips and menus snap immediately (0ms transition).
+                    let jump = (matches!(p.what, What::Menu(_)) || matches!(p.what, What::Tip(_))) && s.what != p.what;
                     // From one app to the next the pointer is waiting for the pictures.
                     let quick = s.what == p.what || matches!((&s.what, &p.what), (What::Windows(_), What::Windows(_)));
                     s.update(&cx, &p.what, r, dirty, if jump { None } else { motion.follow().filter(|_| quick).or(motion.panel()) })?;
@@ -442,13 +443,15 @@ impl Overlay {
                         _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
                         _ => (p.from.cx(), if anchor.1 > 0.5 { r.bottom() } else { r.y }),
                     };
-                    let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
+                    // High-frequency keyboard actions (Alt+Tab) appear immediately with zero animation delay.
+                    let time = if p.what == What::Switcher { Duration::ZERO } else { motion.popover() };
                     s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+                    let out = if s.what == What::Switcher { Duration::ZERO } else { motion.popover().mul_f32(tokens::POP_EXIT_FACTOR) };
+                    s.glass.pop_out(out)?;
                     self.leaving.push((s, None));
                 }
                 (None, None) => {}

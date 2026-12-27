@@ -5,11 +5,11 @@ use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{BarLayout, Edge, Island};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
-use smooth_core::{rect, Rect};
+use smooth_core::{rect, tokens, Rect};
 use std::cmp::Ordering;
 
-pub const GAP: f32 = 8.0;
-pub const MARGIN: f32 = 10.0;
+pub const GAP: f32 = tokens::ISLAND_GAP;
+pub const MARGIN: f32 = tokens::EDGE_MARGIN;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 

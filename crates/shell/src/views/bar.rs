@@ -9,12 +9,12 @@ use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{minutes, short_date, stopwatch, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
-use smooth_core::{rect, Rect};
+use smooth_core::{rect, tokens, Rect};
 
-pub const H: f32 = 44.0;
-pub const DOCK_H: f32 = 48.0;
-pub const PILL_H: f32 = 46.0;
-pub const SLOT: f32 = 44.0;
+pub const H: f32 = tokens::BAR_H;
+pub const DOCK_H: f32 = tokens::DOCK_H;
+pub const PILL_H: f32 = tokens::PILL_H;
+pub const SLOT: f32 = tokens::DOCK_SLOT;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
@@ -67,7 +67,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
 }
 pub fn pill_height(st: &State) -> f32 {
     match st.pill() {
-        Pill::Toast => 62.0,
+        Pill::Toast => tokens::PILL_TOAST_H,
         _ => PILL_H,
     }
 }
@@ -697,92 +697,22 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
             let left = t.left().as_secs_f32();
-            if c.finish == GlassFinish::Brutalist {
-                let text = stopwatch(left.ceil() as i64);
-                let tw = f.sh.measure(&text, 14.0, 700, None).0.max(54.0).ceil() + 18.0;
-                f.gap(10.0);
-                f.add(tw, |ui, r| {
-                    let b = r.center(tw, 26.0);
-                    ui.p.fill(b, 8.0, c.highlight);
-                    ui.p.stroke(b, 8.0, 1.5, c.ink);
-                    ui.center(&text, b, 14.0, 700, smooth_core::color::rgb(0x0b0d12));
-                });
-            } else {
-                f.gap(10.0);
-                f.add(28.0, |ui, r| {
-                    ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, left / t.total.max(1) as f32, c.warn, c.track);
-                    ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
-                });
-                f.gap(10.0);
-                f.sized(&stopwatch(left.ceil() as i64), &stopwatch(t.total), 16.0, 600, c.text);
-            }
-            f.gap(10.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(28.0, 28.0);
-                ui.p.fill(r, 14.0, c.track);
-                if c.finish == GlassFinish::Brutalist {
-                    ui.p.stroke(r, 14.0, 1.5, c.ink);
-                }
-                let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
-                ui.p.icon(gl, r, 11.5, c.text);
-                ui.spot(r, l, 14.0, Act::TimerPause);
-            });
-            f.gap(4.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(28.0, 28.0);
-                ui.p.fill(r, 14.0, c.track);
-                if c.finish == GlassFinish::Brutalist {
-                    ui.p.stroke(r, 14.0, 1.5, c.ink);
-                }
-                ui.p.icon(g::CLOSE, r, 11.0, c.dim);
-                ui.spot(r, tr("End"), 14.0, Act::TimerStop);
-            });
-            f.gap(8.0);
+            pill_counter(
+                f,
+                &stopwatch(left.ceil() as i64),
+                &stopwatch(t.total),
+                left / t.total.max(1) as f32,
+                Some(if t.focus { g::FOCUS } else { g::TIMER }),
+                t.paused.is_none(),
+                Act::TimerPause,
+                Act::TimerStop,
+            );
         }
         Pill::Stopwatch => {
             let Some(sw) = &st.stopwatch else { return };
             let secs = sw.elapsed().as_secs() as i64;
             let ring_v = ((sw.elapsed().as_secs_f32() % 60.0) / 60.0).max(0.03);
-            if c.finish == GlassFinish::Brutalist {
-                let text = stopwatch(secs);
-                let tw = f.sh.measure(&text, 14.0, 700, None).0.max(58.0).ceil() + 18.0;
-                f.gap(10.0);
-                f.add(tw, |ui, r| {
-                    let b = r.center(tw, 26.0);
-                    ui.p.fill(b, 8.0, c.highlight);
-                    ui.p.stroke(b, 8.0, 1.5, c.ink);
-                    ui.center(&text, b, 14.0, 700, smooth_core::color::rgb(0x0b0d12));
-                });
-            } else {
-                f.gap(10.0);
-                f.add(28.0, |ui, r| {
-                    ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, ring_v, c.warn, c.track);
-                });
-                f.gap(10.0);
-                f.sized(&stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, 16.0, 600, c.text);
-            }
-            f.gap(10.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(28.0, 28.0);
-                ui.p.fill(r, 14.0, c.track);
-                if c.finish == GlassFinish::Brutalist {
-                    ui.p.stroke(r, 14.0, 1.5, c.ink);
-                }
-                let (gl, l) = if sw.running { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Resume")) };
-                ui.p.icon(gl, r, 11.5, c.text);
-                ui.spot(r, l, 14.0, Act::StopwatchToggle);
-            });
-            f.gap(4.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(28.0, 28.0);
-                ui.p.fill(r, 14.0, c.track);
-                if c.finish == GlassFinish::Brutalist {
-                    ui.p.stroke(r, 14.0, 1.5, c.ink);
-                }
-                ui.p.icon(g::CLOSE, r, 11.0, c.dim);
-                ui.spot(r, tr("End"), 14.0, Act::StopwatchReset);
-            });
-            f.gap(8.0);
+            pill_counter(f, &stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, ring_v, None, sw.running, Act::StopwatchToggle, Act::StopwatchReset);
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };
@@ -877,6 +807,49 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(18.0);
         }
     }
+}
+
+/// Shared Dynamic Island counter layout for both Timer and Stopwatch.
+#[allow(clippy::too_many_arguments)]
+fn pill_counter(f: &mut Flow, text: &str, like: &str, ring_v: f32, glyph: Option<char>, running: bool, toggle: Act, stop: Act) {
+    let c = f.c;
+    if c.finish == GlassFinish::Brutalist {
+        let tw = f.sh.measure(text, 14.0, 700, None).0.max(58.0).ceil() + 18.0;
+        f.gap(10.0);
+        f.add(tw, |ui, r| {
+            let b = r.center(tw, 26.0);
+            ui.p.fill(b, tokens::RADIUS_XS, c.highlight);
+            ui.p.stroke(b, tokens::RADIUS_XS, 1.5, c.ink);
+            ui.center(text, b, 14.0, 700, smooth_core::color::rgb(0x0b0d12));
+        });
+    } else {
+        f.gap(10.0);
+        f.add(tokens::CONTROL_SM, |ui, r| {
+            ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, ring_v, c.warn, c.track);
+            if let Some(gl) = glyph {
+                ui.p.icon(gl, r, 11.0, c.dim);
+            }
+        });
+        f.gap(10.0);
+        f.sized(text, like, 16.0, 600, c.text);
+    }
+    f.gap(10.0);
+    let circle_btn = |f: &mut Flow, gl: char, label: &str, col: Color, act: Act| {
+        f.add(30.0, |ui, r| {
+            let r = r.center(tokens::CONTROL_SM, tokens::CONTROL_SM);
+            ui.p.fill(r, 14.0, c.track);
+            if c.finish == GlassFinish::Brutalist {
+                ui.p.stroke(r, 14.0, 1.5, c.ink);
+            }
+            ui.p.icon(gl, r, 11.5, col);
+            ui.spot(r, label, 14.0, act);
+        });
+    };
+    let (gl, label) = if running { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Resume")) };
+    circle_btn(f, gl, label, c.text, toggle);
+    f.gap(tokens::SPACE_1);
+    circle_btn(f, g::CLOSE, tr("End"), c.dim, stop);
+    f.gap(tokens::SPACE_2);
 }
 
 /// `482913` → `482 913`.

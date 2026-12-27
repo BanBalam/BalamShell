@@ -6,7 +6,7 @@ use crate::effect::Effect;
 use crate::gfx::Gfx;
 use smooth_motion::{Animated, Spring};
 use smooth_shapes::color::{Color, GlassFinish, Palette};
-use smooth_shapes::{rect, Rect};
+use smooth_shapes::{rect, tokens, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -283,12 +283,12 @@ impl Glass {
                     let at = i as f32 / (p.rim_stops.len() - 1) as f32;
                     rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(*col))?)?;
                 }
-                stroke.SetStrokeThickness(1.6)?;
+                stroke.SetStrokeThickness(tokens::RIM_PRISM)?;
                 stroke.SetStrokeBrush(&rim)?;
             }
             GlassFinish::Brutalist => {
                 // 15 — Neo-Brutalist Glass & Ink: crisp 2px solid ink outline.
-                stroke.SetStrokeThickness(2.0)?;
+                stroke.SetStrokeThickness(tokens::RIM_BRUTALIST)?;
                 stroke.SetStrokeBrush(&c.CreateColorBrushWithColor(ui_color(p.rim))?)?;
             }
             GlassFinish::Liquid => {
@@ -299,7 +299,7 @@ impl Glass {
                 rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.32, ui_color(p.rim.alpha(p.rim.a * 0.42)))?)?;
                 rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.75, ui_color(p.rim.alpha(p.rim.a * 0.24)))?)?;
                 rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.48)))?)?;
-                stroke.SetStrokeThickness(1.25)?;
+                stroke.SetStrokeThickness(tokens::RIM_LIQUID)?;
                 stroke.SetStrokeBrush(&rim)?;
             }
             GlassFinish::Classic => {
@@ -308,7 +308,7 @@ impl Glass {
                 rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
                 rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
                 rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
-                stroke.SetStrokeThickness(1.0)?;
+                stroke.SetStrokeThickness(tokens::RIM_CLASSIC)?;
                 stroke.SetStrokeBrush(&rim)?;
             }
         }
@@ -329,7 +329,7 @@ impl Glass {
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
         let (dx, dy) = if s.finish == GlassFinish::Brutalist {
-            let off = (r * 2.0).max(4.0);
+            let off = (r * 2.0).max(tokens::BRUTALIST_SHADOW_OFFSET);
             (off, off)
         } else {
             (0.0, (r * 0.18).round())
@@ -426,7 +426,7 @@ impl Glass {
         }
         let r = self.target().rect;
         self.root.SetCenterPoint(Vector3 { X: r.cx(), Y: r.cy(), Z: 0.0 })?;
-        scale(&self.root, None, if down { 0.955 } else { 1.0 }, on, Duration::ZERO)
+        scale(&self.root, None, if down { tokens::PRESS_GLASS } else { 1.0 }, on, Duration::ZERO)
     }
     /// Rise towards the pointer by `dy` pixels; 0 to lie down again.
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
@@ -452,7 +452,7 @@ impl Glass {
         }
         self.root.SetCenterPoint(Vector3 { X: from.0, Y: from.1, Z: 0.0 })?;
         fade(&self.root, Some(0.0), 1.0, time, Duration::ZERO)?;
-        zoom(&self.root, Some(0.93), 1.0, time)
+        zoom(&self.root, Some(tokens::POP_ENTER_SCALE), 1.0, time)
     }
     pub fn pop_out(&self, time: Duration) -> Result<()> {
         if time.is_zero() || !self.visible() {
@@ -461,7 +461,7 @@ impl Glass {
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        zoom(&self.root, None, 0.96, time)
+        zoom(&self.root, None, tokens::POP_EXIT_SCALE, time)
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {
@@ -570,7 +570,8 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
     SIDES.iter().try_for_each(|n| go(v, n, from, to, on, after))
 }
 
-/// Quick start, long soft landing.
+/// Strong ease-out: immediate visual response, calm landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
-    c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+    let (x1, y1, x2, y2) = tokens::EASE_OUT;
+    c.CreateCubicBezierEasingFunction(Vector2 { X: x1, Y: y1 }, Vector2 { X: x2, Y: y2 })
 }

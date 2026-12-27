@@ -177,8 +177,6 @@ pub struct Look {
     /// Visual glass finish preset: `prism` (04 Dichroic Prism), `liquid` (iOS Liquid Glass),
     /// `brutalist` (15 Neo-Brutalist Glass & Ink), or `classic`.
     pub finish: GlassFinish,
-    /// Legacy alias kept for backward compatibility with older configs.
-    pub liquid_glass: bool,
     /// 0.05 (ultra-clear optical crystal) – 0.95 (nearly solid).
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
@@ -339,7 +337,6 @@ impl Default for Look {
             theme: Theme::Auto,
             glass: Glass::Live,
             finish: GlassFinish::Prism,
-            liquid_glass: true,
             tint: 0.24,
             accent: String::new(),
             font: String::new(),

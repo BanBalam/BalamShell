@@ -257,8 +257,8 @@ impl Palette {
                 dark,
                 finish,
                 text: ink,
-                dim: ink.alpha(0.72),
-                faint: ink.alpha(0.50),
+                dim: ink.alpha(0.78),
+                faint: ink.alpha(0.58),
                 card: if dark { Color::WHITE.alpha(0.08) } else { Color::BLACK.alpha(0.05) },
                 track: if dark { Color::WHITE.alpha(0.16) } else { Color::BLACK.alpha(0.10) },
                 well: if dark { Color::WHITE.alpha(0.10) } else { Color::BLACK.alpha(0.06) },
@@ -308,8 +308,8 @@ impl Palette {
                 dark,
                 finish,
                 text: rgb(0xf8f9fc),
-                dim: Color::WHITE.alpha(0.70),
-                faint: Color::WHITE.alpha(0.46),
+                dim: Color::WHITE.alpha(0.76),
+                faint: Color::WHITE.alpha(0.56),
                 card: Color::WHITE.alpha(0.075),
                 track: Color::WHITE.alpha(0.14),
                 well: Color::WHITE.alpha(0.075),
@@ -357,8 +357,8 @@ impl Palette {
                 dark,
                 finish,
                 text: rgb(0x12141a),
-                dim: Color::BLACK.alpha(0.66),
-                faint: Color::BLACK.alpha(0.46),
+                dim: Color::BLACK.alpha(0.74),
+                faint: Color::BLACK.alpha(0.54),
                 card: Color::WHITE.alpha(0.50),
                 track: Color::BLACK.alpha(0.09),
                 well: Color::BLACK.alpha(0.065),
@@ -417,6 +417,19 @@ mod tests {
                 let p = Palette::new(dark, vivid(Color::from_hsl(h as f32, 0.9, 0.4)), 0.18);
                 assert!(p.text.contrast(p.solid) > 7.0);
                 assert!(p.on_accent.contrast(p.accent) > 3.0, "hue {h} dark {dark}: {}", p.on_accent.contrast(p.accent));
+            }
+        }
+    }
+    #[test]
+    fn all_finishes_keep_wcag_contrast() {
+        for &finish in GlassFinish::ALL {
+            for dark in [true, false] {
+                for strength in [0.05, 0.24, 0.70] {
+                    let p = Palette::with_finish(dark, rgb(0x7aa2f7), strength, finish);
+                    assert!(p.text.contrast(p.solid) >= 7.0, "{finish:?} dark={dark} s={strength}");
+                    let dim_on_solid = p.solid.mix(p.dim.alpha(1.0), p.dim.a);
+                    assert!(dim_on_solid.contrast(p.solid) >= 4.5, "{finish:?} dim dark={dark} s={strength}: {}", dim_on_solid.contrast(p.solid));
+                }
             }
         }
     }

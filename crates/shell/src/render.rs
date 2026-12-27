@@ -18,7 +18,7 @@ use smooth_core::stash::{Picture, Sort, StashKind};
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::{Plan, Window};
-use smooth_core::{rect, Rect};
+use smooth_core::{rect, tokens, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::rc::Rc;
@@ -421,26 +421,26 @@ fn agent(title: &str, phase: Phase) -> Agent {
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     match st.pal.finish {
         GlassFinish::Brutalist => {
-            // Hard-offset 4px solid ink Neo-Brutalist block shadow.
-            p.fill(rect(r.x + 4.0, r.y + 4.0, r.w, r.h), radius, st.pal.ink.alpha(0.95));
+            // Hard-offset solid ink Neo-Brutalist block shadow.
+            // In live composition, HostBackdropBrush is opaque over the shadow; mask the interior here too.
+            let off = tokens::BRUTALIST_SHADOW_OFFSET;
+            p.fill(rect(r.x + off, r.y + off, r.w, r.h), radius, st.pal.ink.alpha(0.95));
+            p.fill(r, radius, st.pal.solid.alpha(0.92));
             p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-            p.stroke(r, radius, 2.0, st.pal.rim);
+            p.stroke(r, radius, tokens::RIM_BRUTALIST, st.pal.rim);
         }
         GlassFinish::Prism => {
             for i in (1..=14).rev() {
                 let g = i as f32 * 1.6;
                 p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.008 }));
             }
-            // Subtle iridescent prism outer rim halo + translucent frosted core + top sheen.
-            let stops: Vec<(f32, Color)> = st.pal.rim_stops.iter().enumerate().map(|(i, c)| (i as f32 / 4.0, *c)).collect();
-            p.fill_gradient(r, radius, &stops, true);
-            let inner = r.inset(1.6, 1.6);
-            let ir = (radius - 1.6).max(0.0);
-            p.fill_gradient(inner, ir, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+            // Frosted crystal body + specular catch-light + diagonal 5-stop dichroic prism rim stroke (zero interior bleed).
+            p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
             if st.pal.specular.a > 0.0 {
-                p.fill_gradient(inner, ir, &[(0.0, st.pal.specular), (0.14, st.pal.specular.alpha(st.pal.specular.a * 0.24)), (0.30, st.pal.specular.alpha(0.0))], false);
+                p.fill_gradient(r, radius, &[(0.0, st.pal.specular), (0.14, st.pal.specular.alpha(st.pal.specular.a * 0.24)), (0.30, st.pal.specular.alpha(0.0))], false);
             }
-            p.stroke(inner, ir, 0.75, Color::WHITE.alpha(if st.pal.dark { 0.28 } else { 0.65 }));
+            let stops: Vec<(f32, Color)> = st.pal.rim_stops.iter().enumerate().map(|(i, c)| (i as f32 / 4.0, *c)).collect();
+            p.stroke_gradient(r, radius, tokens::RIM_PRISM, &stops, true);
         }
         GlassFinish::Liquid | GlassFinish::Classic => {
             for i in (1..=14).rev() {
@@ -451,7 +451,8 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
             if st.pal.specular.a > 0.0 {
                 p.fill_gradient(r, radius, &[(0.0, st.pal.specular), (0.12, st.pal.specular.alpha(st.pal.specular.a * 0.22)), (0.28, st.pal.specular.alpha(0.0))], false);
             }
-            p.stroke(r, radius, if st.pal.specular.a > 0.0 { 1.25 } else { 1.0 }, st.pal.rim);
+            let w = if st.pal.finish == GlassFinish::Liquid { tokens::RIM_LIQUID } else { tokens::RIM_CLASSIC };
+            p.stroke(r, radius, w, st.pal.rim);
         }
     }
 }

@@ -386,6 +386,7 @@ pub struct State {
     pub accent: Color,
     /// Luminance and zone accents sampled once per wallpaper change.
     pub wall_sample: smooth_core::color::WallpaperSample,
+    pub wall_sampled: bool,
     /// Active foreground keyboard layout `(lang, region)` e.g. `("ESP", "INTL")`.
     pub keyboard_layout: (String, String),
     /// Local time in seconds.
@@ -484,6 +485,7 @@ impl State {
             look,
             accent,
             wall_sample: Default::default(),
+            wall_sampled: false,
             keyboard_layout: os::util::keyboard_layout(0),
             now,
             user: String::new(),
