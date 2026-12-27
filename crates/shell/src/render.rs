@@ -5,7 +5,7 @@ use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
-use smooth_core::color::{rgb, Color, Palette};
+use smooth_core::color::{rgb, Color, GlassFinish, Palette, PRISM_SPECTRUM};
 use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
@@ -39,7 +39,16 @@ pub fn run(args: &[String]) -> Result<()> {
         let gfx = Gfx::new()?;
         gfx.shared.set_locale(smooth_core::i18n::tag());
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
-        let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+        let finish = if has("brutalist") {
+            GlassFinish::Brutalist
+        } else if has("liquid") {
+            GlassFinish::Liquid
+        } else if has("classic-glass") {
+            GlassFinish::Classic
+        } else {
+            GlassFinish::Prism
+        };
+        let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse), finish);
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
@@ -50,7 +59,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let mut icons = std::collections::HashMap::from([("Notes".to_string(), picture("icon"))]);
             icons.insert(format!("{}{}", crate::icons::FACE, val("face").unwrap_or("")), picture("face"));
             let staged = || {
-                let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse));
+                let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse), finish);
                 st.notes[0].face = val("face").map(|f| smooth_core::toast::Face { path: f.into(), round: true });
                 if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
                     let tint = smooth_core::color::accent(&p.rgba());
@@ -410,15 +419,41 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
-    for i in (1..=14).rev() {
-        let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+    match st.pal.finish {
+        GlassFinish::Brutalist => {
+            // Hard-offset 4px solid ink Neo-Brutalist block shadow.
+            p.fill(rect(r.x + 4.0, r.y + 4.0, r.w, r.h), radius, st.pal.ink.alpha(0.95));
+            p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+            p.stroke(r, radius, 2.0, st.pal.rim);
+        }
+        GlassFinish::Prism => {
+            for i in (1..=14).rev() {
+                let g = i as f32 * 1.6;
+                p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.008 }));
+            }
+            // Subtle iridescent prism outer rim halo + translucent frosted core + top sheen.
+            let stops: Vec<(f32, Color)> = st.pal.rim_stops.iter().enumerate().map(|(i, c)| (i as f32 / 4.0, *c)).collect();
+            p.fill_gradient(r, radius, &stops, true);
+            let inner = r.inset(1.6, 1.6);
+            let ir = (radius - 1.6).max(0.0);
+            p.fill_gradient(inner, ir, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+            if st.pal.specular.a > 0.0 {
+                p.fill_gradient(inner, ir, &[(0.0, st.pal.specular), (0.14, st.pal.specular.alpha(st.pal.specular.a * 0.24)), (0.30, st.pal.specular.alpha(0.0))], false);
+            }
+            p.stroke(inner, ir, 0.75, Color::WHITE.alpha(if st.pal.dark { 0.28 } else { 0.65 }));
+        }
+        GlassFinish::Liquid | GlassFinish::Classic => {
+            for i in (1..=14).rev() {
+                let g = i as f32 * 1.6;
+                p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+            }
+            p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+            if st.pal.specular.a > 0.0 {
+                p.fill_gradient(r, radius, &[(0.0, st.pal.specular), (0.12, st.pal.specular.alpha(st.pal.specular.a * 0.22)), (0.28, st.pal.specular.alpha(0.0))], false);
+            }
+            p.stroke(r, radius, if st.pal.specular.a > 0.0 { 1.25 } else { 1.0 }, st.pal.rim);
+        }
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    if st.pal.specular.a > 0.0 {
-        p.fill_gradient(r, radius, &[(0.0, st.pal.specular), (0.12, st.pal.specular.alpha(st.pal.specular.a * 0.22)), (0.28, st.pal.specular.alpha(0.0))], false);
-    }
-    p.stroke(r, radius, if st.pal.specular.a > 0.0 { 1.25 } else { 1.0 }, st.pal.rim);
 }
 
 /// One view the way the compositor would show it.
@@ -437,7 +472,12 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
-                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
+                let bar_col = match st.pal.finish {
+                    GlassFinish::Prism => PRISM_SPECTRUM[i],
+                    GlassFinish::Brutalist => st.pal.ink,
+                    _ => c,
+                };
+                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, bar_col);
             }
         }
         if let Some((r, t, s)) = &out.marquee {
@@ -483,6 +523,8 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     let px = gfx.offscreen(pw, ph, scale, |p| {
         match &st.wallpaper {
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
+            None if st.pal.finish == GlassFinish::Brutalist && !st.pal.dark => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0xd4e2ff)), (0.55, rgb(0xe9eef9)), (1.0, rgb(0xf4f0c8))], true),
+            None if !st.pal.dark => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0xd9dee6)), (0.5, rgb(0xeef1f5)), (1.0, rgb(0xc9d0da))], true),
             None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x132652)), (0.5, rgb(0x28568f)), (1.0, rgb(0x4b2a66))], true),
         }
         match list.first() {
@@ -507,8 +549,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 }
 
 /// A made-up day, so that every view has something to show.
-fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
+fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFinish) -> State {
     let mut cfg = Config::default();
+    cfg.look.finish = finish;
     cfg.general.name = "Ada".into();
     cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
@@ -540,7 +583,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
     }
     st.keyboard_layout = ("ESP".into(), "INTL".into());
-    st.pal = Palette::with_glass(dark, st.accent, st.cfg.look.tint, st.cfg.look.liquid_glass);
+    st.pal = Palette::with_finish(dark, st.accent, st.cfg.look.tint, finish);
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),

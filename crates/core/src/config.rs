@@ -1,5 +1,5 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
-use crate::color::Color;
+use crate::color::{Color, GlassFinish};
 use crate::feeds::Town;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -174,7 +174,10 @@ pub struct General {
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
-    /// iOS Liquid Glass specular rim & sheen finish.
+    /// Visual glass finish preset: `prism` (04 Dichroic Prism), `liquid` (iOS Liquid Glass),
+    /// `brutalist` (15 Neo-Brutalist Glass & Ink), or `classic`.
+    pub finish: GlassFinish,
+    /// Legacy alias kept for backward compatibility with older configs.
     pub liquid_glass: bool,
     /// 0.15 (crystalline Liquid Glass) – 0.95 (nearly solid).
     pub tint: f32,
@@ -335,6 +338,7 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
+            finish: GlassFinish::Prism,
             liquid_glass: true,
             tint: 0.24,
             accent: String::new(),
@@ -570,6 +574,8 @@ mod tests {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         assert_eq!(Config::parse("[look]\ntint = 0.05\n").look.tint, 0.15);
+        assert_eq!(Config::parse("[look]\nfinish = \"brutalist\"\n").look.finish, GlassFinish::Brutalist);
+        assert_eq!(Config::parse("[look]\nfinish = \"prism\"\n").look.finish, GlassFinish::Prism);
         assert_eq!(Config::parse("[look]\ntint = 0.18\nliquid_glass = false\n[bar]\nlayout = \"classic\"\n").look.tint, 0.18);
         assert_eq!(Config::parse("[bar]\nlayout = \"classic\"\n").bar.layout, BarLayout::Classic);
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");

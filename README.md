@@ -8,8 +8,11 @@ Built on the 6-crate native compositor architecture pioneered by [fursonek/smoot
 
 ## Key Features
 
-- **Liquid Glass Material (`crates/compose`, `crates/shapes`):**
-  - Crystalline translucent range (`tint` from `0.15` to `0.95`) with luminous 3-stop specular rim and top catch-light sheen driven natively in `Windows.UI.Composition` (zero per-frame CPU work).
+- **4 Native Glass Finishes (`look.finish` in `config.toml` & Settings → Appearance):**
+  - **`prism` (default — 04 Iridescent Dichroic Prism Glass):** 5-stop diagonal spectral dichroic rim (`cyan → pearl → rose → gold → mint`), luminous crystalline tint (`0.15..=0.95`), top specular catch-light, and iridescent 5-bar audio waveform — all driven natively in `Windows.UI.Composition` with 0% extra CPU.
+  - **`brutalist` (15 Neo-Brutalist Glass & Ink):** crisp `2px` solid ink outlines, hard `(+4px, +4px)` offset block shadows, translucent frosted cards, and **Acid Lime + Electric Cobalt** highlights for timers, volume HUD, and dock tooltips.
+  - **`liquid` (iOS Liquid Glass):** clean monochrome specular catch-light & soft depth.
+  - **`classic`:** Smooth's original glass finish.
   - **Smart Wallpaper Adaptation:** samples full + top/bottom wallpaper zones **only when the wallpaper changes**, automatically tuning glass ink & contrast (WCAG-safe dark/light switching in `theme = "auto"`).
 - **Hybrid & Classic Layouts (`crates/shell/src/layout.rs`, `config.toml`):**
   - **`layout = "hybrid"` (default):** Dynamic Island centered at the top edge, Zoom Dock centered at the bottom edge, and Classic Windows System Tray at the bottom right.

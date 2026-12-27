@@ -1187,10 +1187,11 @@ impl App {
         smooth_core::i18n::set_language(smooth_core::i18n::resolve(&cfg.general.language, sys.language));
         smooth_core::i18n::set_typed(&util::typed_languages());
         self.gfx.shared.set_locale(smooth_core::i18n::tag());
+        let finish = if cfg.look.finish == smooth_core::color::GlassFinish::Prism && !cfg.look.liquid_glass { smooth_core::color::GlassFinish::Classic } else { cfg.look.finish };
         let dark = match cfg.look.theme {
             Theme::Dark => true,
             Theme::Light => false,
-            Theme::Auto if cfg.look.liquid_glass && cfg.look.glass != Glass::Solid && self.st.wallpaper.is_some() => {
+            Theme::Auto if finish != smooth_core::color::GlassFinish::Classic && cfg.look.glass != Glass::Solid && self.st.wallpaper.is_some() => {
                 // Automatic WCAG-safe adaptation to wallpaper brightness (computed only on wallpaper change).
                 self.st.wall_sample.luminance < 0.56
             }
@@ -1210,7 +1211,7 @@ impl App {
             },
             reduced: !sys.animations,
         };
-        self.st.pal = Palette::with_glass(dark, accent, cfg.look.tint, cfg.look.liquid_glass);
+        self.st.pal = Palette::with_finish(dark, accent, cfg.look.tint, finish);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {

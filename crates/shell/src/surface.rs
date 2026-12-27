@@ -7,7 +7,7 @@ use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
-use smooth_core::color::Color;
+use smooth_core::color::{Color, GlassFinish, PRISM_SPECTRUM};
 use smooth_core::config::Edge;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
@@ -384,11 +384,19 @@ impl Page {
         match self.out.wave {
             Some((r, c)) => {
                 let r = px(r, k);
+                let c = if pal.finish == GlassFinish::Brutalist { pal.ink } else { c };
+                let apply_wave = |w: &Wave| -> Result<()> {
+                    if pal.finish == GlassFinish::Prism {
+                        w.colors(cx.gfx, &PRISM_SPECTRUM)
+                    } else {
+                        w.color(cx.gfx, c)
+                    }
+                };
                 match &mut self.wave {
                     Some((at, col, w)) if *at == r => {
-                        if *col != c {
+                        if *col != c || pal.finish == GlassFinish::Prism {
                             *col = c;
-                            w.color(cx.gfx, c)?;
+                            apply_wave(w)?;
                         }
                     }
                     _ => {
@@ -396,6 +404,7 @@ impl Page {
                             self.drop_part(&w.2.visual);
                         }
                         let w = Wave::new(cx.gfx, r, c)?;
+                        apply_wave(&w)?;
                         kids.InsertAtTop(&w.visual)?;
                         self.wave = Some((r, c, w));
                     }

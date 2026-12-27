@@ -211,11 +211,16 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Menu(m) => menu::draw(ui, m),
         What::Tip(t) => {
             let mut a = ui.p.area();
+            let brutalist = ui.c.finish == smooth_core::color::GlassFinish::Brutalist;
+            if brutalist {
+                ui.p.fill(a, 11.0, ui.c.highlight);
+            }
             if let Some(c) = swatch(t) {
                 a.cut_left(9.0);
                 ui.p.fill(a.cut_left(16.0).center(16.0, 16.0), 5.0, c);
             }
-            ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
+            let ink = if brutalist { smooth_core::color::rgb(0x0b0d12) } else { ui.c.text };
+            ui.center(t, a.inset(6.0, 0.0), 12.5, if brutalist { 700 } else { 400 }, ink)
         }
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),

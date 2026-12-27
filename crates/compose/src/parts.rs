@@ -159,6 +159,14 @@ impl Wave {
         let b = gfx.compositor.CreateColorBrushWithColor(ui_color(col))?;
         self.shapes.iter().try_for_each(|s| s.SetFillBrush(&b))
     }
+    /// Spectral multi-colour waveform bars for Iridescent Dichroic Prism Glass.
+    pub fn colors(&self, gfx: &Gfx, cols: &[Color; 5]) -> Result<()> {
+        for (s, col) in self.shapes.iter().zip(cols) {
+            let b = gfx.compositor.CreateColorBrushWithColor(ui_color(*col))?;
+            s.SetFillBrush(&b)?;
+        }
+        Ok(())
+    }
     /// Loudness of each bar, 0–1; it is reached in `time`.
     pub fn set(&self, levels: &[f32; 5], time: Duration) -> Result<()> {
         let c = self.props.Compositor()?;

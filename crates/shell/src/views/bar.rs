@@ -4,7 +4,7 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
-use smooth_core::color::{Color, Palette};
+use smooth_core::color::{Color, GlassFinish, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{minutes, short_date, stopwatch, Date};
 use smooth_core::feeds::Sky;
@@ -697,17 +697,32 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Timer => {
             let Some(t) = &st.timer else { return };
             let left = t.left().as_secs_f32();
-            f.gap(10.0);
-            f.add(28.0, |ui, r| {
-                ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, left / t.total.max(1) as f32, c.warn, c.track);
-                ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
-            });
-            f.gap(10.0);
-            f.sized(&stopwatch(left.ceil() as i64), &stopwatch(t.total), 16.0, 600, c.text);
+            if c.finish == GlassFinish::Brutalist {
+                let text = stopwatch(left.ceil() as i64);
+                let tw = f.sh.measure(&text, 14.0, 700, None).0.max(54.0).ceil() + 18.0;
+                f.gap(10.0);
+                f.add(tw, |ui, r| {
+                    let b = r.center(tw, 26.0);
+                    ui.p.fill(b, 8.0, c.highlight);
+                    ui.p.stroke(b, 8.0, 1.5, c.ink);
+                    ui.center(&text, b, 14.0, 700, smooth_core::color::rgb(0x0b0d12));
+                });
+            } else {
+                f.gap(10.0);
+                f.add(28.0, |ui, r| {
+                    ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, left / t.total.max(1) as f32, c.warn, c.track);
+                    ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
+                });
+                f.gap(10.0);
+                f.sized(&stopwatch(left.ceil() as i64), &stopwatch(t.total), 16.0, 600, c.text);
+            }
             f.gap(10.0);
             f.add(30.0, |ui, r| {
                 let r = r.center(28.0, 28.0);
                 ui.p.fill(r, 14.0, c.track);
+                if c.finish == GlassFinish::Brutalist {
+                    ui.p.stroke(r, 14.0, 1.5, c.ink);
+                }
                 let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
                 ui.p.icon(gl, r, 11.5, c.text);
                 ui.spot(r, l, 14.0, Act::TimerPause);
@@ -716,6 +731,9 @@ fn pill(f: &mut Flow, st: &State) {
             f.add(30.0, |ui, r| {
                 let r = r.center(28.0, 28.0);
                 ui.p.fill(r, 14.0, c.track);
+                if c.finish == GlassFinish::Brutalist {
+                    ui.p.stroke(r, 14.0, 1.5, c.ink);
+                }
                 ui.p.icon(g::CLOSE, r, 11.0, c.dim);
                 ui.spot(r, tr("End"), 14.0, Act::TimerStop);
             });
@@ -725,16 +743,31 @@ fn pill(f: &mut Flow, st: &State) {
             let Some(sw) = &st.stopwatch else { return };
             let secs = sw.elapsed().as_secs() as i64;
             let ring_v = ((sw.elapsed().as_secs_f32() % 60.0) / 60.0).max(0.03);
-            f.gap(10.0);
-            f.add(28.0, |ui, r| {
-                ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, ring_v, c.warn, c.track);
-            });
-            f.gap(10.0);
-            f.sized(&stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, 16.0, 600, c.text);
+            if c.finish == GlassFinish::Brutalist {
+                let text = stopwatch(secs);
+                let tw = f.sh.measure(&text, 14.0, 700, None).0.max(58.0).ceil() + 18.0;
+                f.gap(10.0);
+                f.add(tw, |ui, r| {
+                    let b = r.center(tw, 26.0);
+                    ui.p.fill(b, 8.0, c.highlight);
+                    ui.p.stroke(b, 8.0, 1.5, c.ink);
+                    ui.center(&text, b, 14.0, 700, smooth_core::color::rgb(0x0b0d12));
+                });
+            } else {
+                f.gap(10.0);
+                f.add(28.0, |ui, r| {
+                    ui.p.ring(r.cx(), r.cy(), 12.0, 3.0, ring_v, c.warn, c.track);
+                });
+                f.gap(10.0);
+                f.sized(&stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, 16.0, 600, c.text);
+            }
             f.gap(10.0);
             f.add(30.0, |ui, r| {
                 let r = r.center(28.0, 28.0);
                 ui.p.fill(r, 14.0, c.track);
+                if c.finish == GlassFinish::Brutalist {
+                    ui.p.stroke(r, 14.0, 1.5, c.ink);
+                }
                 let (gl, l) = if sw.running { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Resume")) };
                 ui.p.icon(gl, r, 11.5, c.text);
                 ui.spot(r, l, 14.0, Act::StopwatchToggle);
@@ -743,6 +776,9 @@ fn pill(f: &mut Flow, st: &State) {
             f.add(30.0, |ui, r| {
                 let r = r.center(28.0, 28.0);
                 ui.p.fill(r, 14.0, c.track);
+                if c.finish == GlassFinish::Brutalist {
+                    ui.p.stroke(r, 14.0, 1.5, c.ink);
+                }
                 ui.p.icon(g::CLOSE, r, 11.0, c.dim);
                 ui.spot(r, tr("End"), 14.0, Act::StopwatchReset);
             });
@@ -809,16 +845,24 @@ fn pill(f: &mut Flow, st: &State) {
             f.icon(volume_glyph(st), 16.0, c.text);
             f.gap(12.0);
             f.add(142.0, |ui, r| {
-                let b = rect(r.x, r.cy() - 4.0, r.w, 8.0);
-                ui.p.fill(b, 4.0, c.track);
-                let fw = (b.w * v).max(if v > 0.0 { 8.0 } else { 0.0 });
-                let fill = if c.dark { Color::WHITE.alpha(0.92) } else { c.accent };
-                ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0, fill);
-                let kx = (b.x + fw).clamp(b.x + 5.0, b.right() - 5.0);
-                ui.p.circle(kx, b.cy(), 5.5, Color::WHITE);
+                if c.finish == GlassFinish::Brutalist {
+                    let b = rect(r.x, r.cy() - 5.0, r.w, 10.0);
+                    ui.p.fill(b, 5.0, c.raised);
+                    let fw = (b.w * v).max(if v > 0.0 { 10.0 } else { 0.0 });
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 5.0, c.highlight);
+                    ui.p.stroke(b, 5.0, 1.5, c.ink);
+                } else {
+                    let b = rect(r.x, r.cy() - 4.0, r.w, 8.0);
+                    ui.p.fill(b, 4.0, c.track);
+                    let fw = (b.w * v).max(if v > 0.0 { 8.0 } else { 0.0 });
+                    let fill = if c.dark { Color::WHITE.alpha(0.92) } else { c.accent };
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0, fill);
+                    let kx = (b.x + fw).clamp(b.x + 5.0, b.right() - 5.0);
+                    ui.p.circle(kx, b.cy(), 5.5, Color::WHITE);
+                }
             });
             f.gap(12.0);
-            f.sized(&percent(v), "100%", 13.0, 600, c.text);
+            f.sized(&percent(v), "100%", 13.0, if c.finish == GlassFinish::Brutalist { 700 } else { 600 }, c.text);
             f.gap(16.0);
         }
         Pill::Next(start, title) => {

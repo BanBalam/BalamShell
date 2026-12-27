@@ -5,7 +5,7 @@
 use crate::effect::Effect;
 use crate::gfx::Gfx;
 use smooth_motion::{Animated, Spring};
-use smooth_shapes::color::{Color, Palette};
+use smooth_shapes::color::{Color, GlassFinish, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -41,22 +41,41 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
+    pub finish: GlassFinish,
 }
 
 impl GlassStyle {
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
+    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, finish: GlassFinish) -> Result<GlassStyle> {
+        let brutalist = finish == GlassFinish::Brutalist;
+        let (reach, corner) = if brutalist { ((2.0 * scale).round().max(2.0), (18.0 * scale).round()) } else { ((34.0 * scale).round(), (22.0 * scale).round()) };
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
+        let px = if brutalist { hard_shadow_pixels(n, reach, corner) } else { shadow_pixels(n, reach, corner, strength) };
         let layer = gfx.layer()?;
         layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
         layer.stretch()?;
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, finish })
     }
+}
+
+fn hard_shadow_pixels(n: u32, reach: f32, corner: f32) -> Vec<u8> {
+    let half = n as f32 / 2.0;
+    let edge = half - reach;
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
+            let (qx, qy) = (px - edge + corner, py - edge + corner);
+            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
+            // Crisp 1px anti-aliased solid Neo-Brutalist block shadow.
+            let a = (0.5 - d).clamp(0.0, 1.0);
+            out.extend_from_slice(&[18, 13, 11, (a * 245.0).round() as u8]);
+        }
+    }
+    out
 }
 
 fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
@@ -253,20 +272,46 @@ impl Glass {
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
         self.tint.SetBrush(&tint)?;
 
-        let rim = c.CreateLinearGradientBrush()?;
-        rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        if p.specular.a > 0.0 {
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.32, ui_color(p.rim.alpha(p.rim.a * 0.42)))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.75, ui_color(p.rim.alpha(p.rim.a * 0.24)))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.48)))?)?;
-        } else {
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
-        }
         let stroke = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
-        stroke.SetStrokeThickness(if p.specular.a > 0.0 { 1.25 } else { 1.0 })?;
-        stroke.SetStrokeBrush(&rim)?;
+        match p.finish {
+            GlassFinish::Prism => {
+                // 04 — Iridescent Dichroic Prism Glass: diagonal 5-stop spectral rim.
+                let rim = c.CreateLinearGradientBrush()?;
+                rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+                rim.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
+                for (i, col) in p.rim_stops.iter().enumerate() {
+                    let at = i as f32 / (p.rim_stops.len() - 1) as f32;
+                    rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(*col))?)?;
+                }
+                stroke.SetStrokeThickness(1.6)?;
+                stroke.SetStrokeBrush(&rim)?;
+            }
+            GlassFinish::Brutalist => {
+                // 15 — Neo-Brutalist Glass & Ink: crisp 2px solid ink outline.
+                stroke.SetStrokeThickness(2.0)?;
+                stroke.SetStrokeBrush(&c.CreateColorBrushWithColor(ui_color(p.rim))?)?;
+            }
+            GlassFinish::Liquid => {
+                let rim = c.CreateLinearGradientBrush()?;
+                rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+                rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+                rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
+                rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.32, ui_color(p.rim.alpha(p.rim.a * 0.42)))?)?;
+                rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.75, ui_color(p.rim.alpha(p.rim.a * 0.24)))?)?;
+                rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.48)))?)?;
+                stroke.SetStrokeThickness(1.25)?;
+                stroke.SetStrokeBrush(&rim)?;
+            }
+            GlassFinish::Classic => {
+                let rim = c.CreateLinearGradientBrush()?;
+                rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+                rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+                rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
+                rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
+                stroke.SetStrokeThickness(1.0)?;
+                stroke.SetStrokeBrush(&rim)?;
+            }
+        }
 
         if p.specular.a > 0.0 {
             let glow = c.CreateLinearGradientBrush()?;
@@ -283,7 +328,13 @@ impl Glass {
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
+        let (dx, dy) = if s.finish == GlassFinish::Brutalist {
+            let off = (r * 2.0).max(4.0);
+            (off, off)
+        } else {
+            (0.0, (r * 0.18).round())
+        };
+        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r} + {dx}, g.py - g.h * g.ay - {r} + {dy}, 0)")))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }
 

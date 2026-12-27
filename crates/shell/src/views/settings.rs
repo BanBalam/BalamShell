@@ -222,7 +222,18 @@ fn rows(l: &mut List, p: Page) {
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
-            l.toggle("Liquid Glass", "Specular edges and translucent crystalline finish", cfg.look.liquid_glass, |c| c.look.liquid_glass ^= true);
+            l.pick(
+                "Finish",
+                "Prism (dichroic rim), Liquid Glass, Neo-Brutalist ink, or Classic",
+                picks!(
+                    cfg.look.finish,
+                    look.finish;
+                    "Prism" => smooth_core::color::GlassFinish::Prism,
+                    "Liquid" => smooth_core::color::GlassFinish::Liquid,
+                    "Brutalist" => smooth_core::color::GlassFinish::Brutalist,
+                    "Classic" => smooth_core::color::GlassFinish::Classic
+                ),
+            );
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.15) / 0.80, None, tr("Tint"), Slide::Tint);

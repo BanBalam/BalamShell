@@ -173,9 +173,37 @@ pub fn readable(mut out: Color) -> Color {
     out
 }
 
+/// Visual surface finish preset for Balam Shell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GlassFinish {
+    /// 04 — Iridescent Dichroic Prism Glass (diagonal spectral rim & luminous crystal).
+    #[default]
+    Prism,
+    /// iOS Liquid Glass (monochrome specular top catch-light & soft translucent depth).
+    Liquid,
+    /// 15 — Neo-Brutalist Glass & Ink (2px solid ink outline, hard offset shadow, Acid Lime + Cobalt).
+    Brutalist,
+    /// Classic Smooth glass finish.
+    Classic,
+}
+impl GlassFinish {
+    pub const ALL: &'static [GlassFinish] = &[GlassFinish::Prism, GlassFinish::Liquid, GlassFinish::Brutalist, GlassFinish::Classic];
+}
+
+/// The five spectral stops for iridescent Dichroic Prism edges & audio waveforms.
+pub const PRISM_SPECTRUM: [Color; 5] = [
+    rgb(0x67e8f9), // icy cyan
+    rgb(0xc4b5fd), // soft violet
+    rgb(0xf472b6), // dichroic rose
+    rgb(0xfde047), // prism gold
+    rgb(0x6ee7b7), // optical mint
+];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
+    pub finish: GlassFinish,
     pub text: Color,
     pub dim: Color,
     pub faint: Color,
@@ -195,8 +223,14 @@ pub struct Palette {
     /// The opaque fallback when Windows' transparency effects are off.
     pub solid: Color,
     pub rim: Color,
-    /// Specular top-edge catch-light for Liquid Glass (`a == 0` disables the sheen).
+    /// Multi-stop rim colours (used by Dichroic Prism diagonal gradient).
+    pub rim_stops: [Color; 5],
+    /// Specular top-edge catch-light (`a == 0` disables the sheen).
     pub specular: Color,
+    /// Signature secondary highlight (Acid Lime in Neo-Brutalist, warm prism gold otherwise).
+    pub highlight: Color,
+    /// High-contrast solid ink (used for 2px borders/badges in Neo-Brutalist).
+    pub ink: Color,
     pub good: Color,
     pub warn: Color,
     pub bad: Color,
@@ -204,17 +238,75 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
-        Self::with_glass(dark, accent, strength, true)
+        Self::with_finish(dark, accent, strength, GlassFinish::Prism)
     }
     pub fn with_glass(dark: bool, accent: Color, strength: f32, liquid_glass: bool) -> Self {
+        Self::with_finish(dark, accent, strength, if liquid_glass { GlassFinish::Liquid } else { GlassFinish::Classic })
+    }
+    pub fn with_finish(dark: bool, accent: Color, strength: f32, finish: GlassFinish) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.15, 0.95);
+        if finish == GlassFinish::Brutalist {
+            let cobalt = rgb(0x2563eb);
+            let lime = rgb(0xb8f244);
+            let ink = if dark { rgb(0xf4f4f0) } else { rgb(0x0b0d12) };
+            let body = if dark { (0.86 + (strength - 0.15) * 0.12).clamp(0.84, 0.97) } else { (0.82 + (strength - 0.15) * 0.16).clamp(0.80, 0.96) };
+            let surface = if dark { rgb(0x16181f) } else { rgb(0xfbfcfd) };
+            let deep = if dark { rgb(0x12141a) } else { rgb(0xf3f5f8) };
+            return Self {
+                dark,
+                finish,
+                text: ink,
+                dim: ink.alpha(0.72),
+                faint: ink.alpha(0.50),
+                card: if dark { Color::WHITE.alpha(0.08) } else { Color::BLACK.alpha(0.05) },
+                track: if dark { Color::WHITE.alpha(0.16) } else { Color::BLACK.alpha(0.10) },
+                well: if dark { Color::WHITE.alpha(0.10) } else { Color::BLACK.alpha(0.06) },
+                raised: if dark { rgb(0x232632) } else { Color::WHITE },
+                glow: if dark { lime.alpha(0.18) } else { lime.alpha(0.32) },
+                line: ink.alpha(0.24),
+                accent: cobalt,
+                on_accent: Color::WHITE,
+                tint: (surface.alpha(body), deep.alpha((body + 0.04).min(0.98))),
+                solid: surface,
+                rim: ink,
+                rim_stops: [ink; 5],
+                specular: Color::WHITE.alpha(0.0),
+                highlight: lime,
+                ink,
+                good: rgb(0x16a34a),
+                warn: rgb(0xeab308),
+                bad: rgb(0xef4444),
+            };
+        }
+
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
+        let prism_rim = |a: f32| {
+            [
+                rgb(0x7dd3fc).alpha(a),        // cyan
+                Color::WHITE.alpha(a * 0.96),  // pearl white
+                rgb(0xf0abfc).alpha(a * 0.92), // pastel magenta
+                rgb(0xfde68a).alpha(a * 0.88), // warm prism gold
+                rgb(0x6ee7b7).alpha(a * 0.95), // optical mint
+            ]
+        };
         if dark {
-            let base = Color::from_hsl(h, 0.22, 0.085);
-            let deep = Color::from_hsl(h, 0.26, 0.055);
+            let base = Color::from_hsl(h, if finish == GlassFinish::Prism { 0.18 } else { 0.22 }, 0.085);
+            let deep = Color::from_hsl(h, if finish == GlassFinish::Prism { 0.22 } else { 0.26 }, 0.055);
+            let rim_a = match finish {
+                GlassFinish::Prism => 0.72,
+                GlassFinish::Liquid => 0.50,
+                GlassFinish::Classic => 0.16,
+                GlassFinish::Brutalist => 1.0,
+            };
+            let spec_a = match finish {
+                GlassFinish::Prism => 0.18,
+                GlassFinish::Liquid => 0.16,
+                GlassFinish::Classic | GlassFinish::Brutalist => 0.0,
+            };
             Self {
                 dark,
+                finish,
                 text: rgb(0xf8f9fc),
                 dim: Color::WHITE.alpha(0.70),
                 faint: Color::WHITE.alpha(0.46),
@@ -228,26 +320,46 @@ impl Palette {
                 on_accent,
                 tint: (base.alpha(strength), deep.alpha((strength + 0.09).min(0.97))),
                 solid: Color::from_hsl(h, 0.10, 0.09),
-                rim: Color::WHITE.alpha(if liquid_glass { 0.50 } else { 0.16 }),
-                specular: Color::WHITE.alpha(if liquid_glass { 0.16 } else { 0.0 }),
+                rim: Color::WHITE.alpha(rim_a),
+                rim_stops: if finish == GlassFinish::Prism { prism_rim(0.78) } else { [Color::WHITE.alpha(rim_a); 5] },
+                specular: Color::WHITE.alpha(spec_a),
+                highlight: rgb(0xfbbf24),
+                ink: rgb(0xf8f9fc),
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
                 bad: rgb(0xf87171),
             }
         } else {
-            // Light Liquid Glass stays airy and crystalline while preserving dark-ink WCAG contrast.
-            let body = if liquid_glass { (0.28 + strength * 0.62).clamp(0.36, 0.94) } else { 1.0 - (1.0 - strength) * 0.62 };
-            let base = Color::from_hsl(h, 0.28, 0.97);
+            // Pearl crystalline light glass matching `04 — Iridescent Dichroic Prism Glass` and iOS Liquid Glass.
+            let body = match finish {
+                GlassFinish::Prism => (0.38 + strength * 0.48).clamp(0.42, 0.92),
+                GlassFinish::Liquid => (0.28 + strength * 0.62).clamp(0.36, 0.94),
+                GlassFinish::Classic => 1.0 - (1.0 - strength) * 0.62,
+                GlassFinish::Brutalist => 0.88,
+            };
+            let base = if finish == GlassFinish::Prism { Color::from_hsl(h, 0.12, 0.97) } else { Color::from_hsl(h, 0.28, 0.97) };
             let mut accent = accent;
             while accent.contrast(Color::WHITE) < 4.5 {
                 accent = accent.mix(Color::BLACK, 0.06);
             }
+            let rim_a = match finish {
+                GlassFinish::Prism => 0.94,
+                GlassFinish::Liquid => 0.92,
+                GlassFinish::Classic => 0.70,
+                GlassFinish::Brutalist => 1.0,
+            };
+            let spec_a = match finish {
+                GlassFinish::Prism => 0.36,
+                GlassFinish::Liquid => 0.32,
+                GlassFinish::Classic | GlassFinish::Brutalist => 0.0,
+            };
             Self {
                 dark,
+                finish,
                 text: rgb(0x12141a),
                 dim: Color::BLACK.alpha(0.66),
                 faint: Color::BLACK.alpha(0.46),
-                card: Color::WHITE.alpha(0.48),
+                card: Color::WHITE.alpha(0.50),
                 track: Color::BLACK.alpha(0.09),
                 well: Color::BLACK.alpha(0.065),
                 raised: Color::WHITE.alpha(0.88),
@@ -255,10 +367,13 @@ impl Palette {
                 line: Color::BLACK.alpha(0.10),
                 accent,
                 on_accent: Color::WHITE,
-                tint: (base.alpha(body), base.mix(Color::from_hsl(h, 0.32, 0.90), 0.55).alpha((body + 0.07).min(0.97))),
-                solid: Color::from_hsl(h, 0.16, 0.95),
-                rim: Color::WHITE.alpha(if liquid_glass { 0.92 } else { 0.70 }),
-                specular: Color::WHITE.alpha(if liquid_glass { 0.32 } else { 0.0 }),
+                tint: (base.alpha(body), base.mix(Color::from_hsl(h, 0.18, 0.91), 0.45).alpha((body + 0.07).min(0.97))),
+                solid: Color::from_hsl(h, 0.14, 0.95),
+                rim: Color::WHITE.alpha(rim_a),
+                rim_stops: if finish == GlassFinish::Prism { prism_rim(0.95) } else { [Color::WHITE.alpha(rim_a); 5] },
+                specular: Color::WHITE.alpha(spec_a),
+                highlight: rgb(0xb45309),
+                ink: rgb(0x12141a),
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
                 bad: rgb(0xdc2626),
