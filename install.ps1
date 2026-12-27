@@ -51,7 +51,10 @@ try {
     Write-Host "SHA-256 verified ($actual)." -ForegroundColor Green
 
     Write-Host "Installing cleanly (replacing previous executable, keeping settings)..." -ForegroundColor Cyan
-    $proc = Start-Process -FilePath $exePath -ArgumentList '--install' -Wait -PassThru
+    $proc = Start-Process -FilePath $exePath -ArgumentList '--install' -PassThru
+    if (-not $proc.WaitForExit(30000)) {
+        throw "Installer timed out after 30 seconds."
+    }
     if ($proc.ExitCode -ne 0) {
         throw "Installer exited with code $($proc.ExitCode)."
     }
