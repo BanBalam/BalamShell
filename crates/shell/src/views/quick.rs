@@ -163,16 +163,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         Some(on) if n.wireless || n.name.is_empty() => {
             wide(ui, row[0], if on { net_glyph(st) } else { g::WIFI[0] }, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(Act::Open(What::Quick(Quick::Wifi))))
         }
-        w => wide(
-            ui,
-            row[0],
-            net_glyph(st),
-            tr("Network"),
-            name,
-            n.online,
-            if w.is_some() { Act::Open(What::Quick(Quick::Wifi)) } else { Act::Url("ms-settings:network".into()) },
-            w.map(|_| Act::Open(What::Quick(Quick::Wifi))),
-        ),
+        _ => wide(ui, row[0], net_glyph(st), tr("Network"), name, n.online, Act::Open(What::Quick(Quick::Wifi)), Some(Act::Open(What::Quick(Quick::Wifi)))),
     }
     let bt = n.bluetooth.unwrap_or(false);
     let sub = match n.devices.iter().find(|d| d.connected) {
@@ -281,9 +272,11 @@ fn shortcuts(ui: &mut Ui, mut a: Rect) {
 }
 
 fn wifi(ui: &mut Ui, mut a: Rect) {
-    let st = ui.st;
+    let (st, c) = (ui.st, ui.c);
     let on = st.net.wifi.unwrap_or(false);
-    head(ui, &mut a, "Wi-Fi", st.net.wifi.map(|on| (on, Act::Wifi(!on))));
+    let wired = !st.net.wireless && st.net.online;
+    let title = if wired || st.net.wifi.is_none() { tr("Network") } else { "Wi-Fi" };
+    head(ui, &mut a, title, st.net.wifi.map(|on| (on, Act::Wifi(!on))));
     let mut foot = a.cut_bottom(36.0);
     if on {
         let refresh = foot.cut_left(132.0);
@@ -294,9 +287,23 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
             ui.button(refresh, Some(g::REFRESH), tr("Refresh"), Kind::Normal, Act::RefreshWifi);
         }
     }
-    ui.button(foot, None, tr("Network settings"), Kind::Normal, Act::Url("ms-settings:network-wifi".into()));
+    let settings_url = if on && !wired { "ms-settings:network-wifi" } else { "ms-settings:network" };
+    ui.button(foot, None, tr("Network settings"), Kind::Normal, Act::Url(settings_url.into()));
     a.cut_bottom(10.0);
-    if !on {
+    if wired {
+        let card = a.cut_top(54.0);
+        a.cut_top(10.0);
+        ui.p.fill(card, 13.0, c.accent.alpha(0.16));
+        let mut r = card.inset(12.0, 0.0);
+        ui.p.icon(g::ETHERNET, r.cut_left(22.0), 17.0, c.accent);
+        r.cut_left(12.0);
+        let name = if st.net.name.is_empty() { "Ethernet" } else { &st.net.name };
+        ui.text(name, rect(r.x, r.y + 7.0, r.w, 20.0), 13.5, 600, c.text);
+        ui.text(tr("Connected"), rect(r.x, r.y + 27.0, r.w, 16.0), 11.5, 400, c.dim);
+    }
+    if st.net.wifi.is_none() {
+        ui.empty(a, g::WIFI[0], "Wi-Fi", tr("Not available"));
+    } else if !on {
         ui.empty(a, g::WIFI[0], tr("Wi-Fi is off"), "");
     } else if st.net.blocked {
         ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
