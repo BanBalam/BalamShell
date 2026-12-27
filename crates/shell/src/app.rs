@@ -930,9 +930,14 @@ impl App {
                 // While a slider is being dragged it knows better.
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
                 if !mine && st.sound != s {
+                    let endpoints_changed = st.sound.devices != s.devices;
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
                     st.sound = s;
                     self.dirty |= topic::SOUND;
+                    if endpoints_changed && st.net.bluetooth == Some(true) {
+                        // Event-driven Bluetooth state sync via IMMNotificationClient (zero polling).
+                        let _ = self.to.net.send(net::Cmd::Devices);
+                    }
                     if turned && self.bubble.1.volume(Instant::now()) {
                         self.instead_of_bubble();
                     }
