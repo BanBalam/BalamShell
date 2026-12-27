@@ -45,6 +45,8 @@ pub enum Msg {
     Apps(Vec<os::apps::App>),
     /// Installed apps changed on this computer.
     AppsChanged,
+    /// Windows taskbar pins changed on this computer.
+    PinsChanged,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
@@ -222,6 +224,12 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
     tx
 }
 
+pub fn pins(link: &Link) {
+    let link = link.clone();
+    thread("pins", move || {
+        link.send(Msg::Pins(os::apps::taskbar_pins()));
+    });
+}
 static APPS: AtomicU64 = AtomicU64::new(0);
 pub fn apps(link: &Link) {
     let link = link.clone();

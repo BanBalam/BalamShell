@@ -63,6 +63,7 @@ pub enum Tick {
     Hop,
     Switcher,
     Apps,
+    Pins,
     Files,
     Towns,
     Rescan,
@@ -232,6 +233,8 @@ pub struct App {
     memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
+    /// Whether the initial snapshot of Windows taskbar pins has arrived.
+    pins_loaded: bool,
     quit: bool,
 }
 
@@ -328,6 +331,7 @@ impl App {
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
+            pins_loaded: false,
             quit: false,
         };
         a.tidy();
@@ -344,7 +348,10 @@ impl App {
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
-        os::apps::watch(a.link.post(|()| Msg::AppsChanged));
+        os::apps::watch(a.link.post(|e| match e {
+            os::apps::WatchEvent::Apps => Msg::AppsChanged,
+            os::apps::WatchEvent::Pins => Msg::PinsChanged,
+        }));
         a.refresh_apps();
         a.wallpaper();
         a.power();
@@ -622,6 +629,7 @@ impl App {
                     self.after(Tick::Apps, ms);
                 }
             }
+            Tick::Pins => jobs::pins(&self.link),
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 if self.st.cfg.search.files && q.chars().count() >= 2 {
@@ -1039,6 +1047,10 @@ impl App {
             Msg::AppsChanged => {
                 self.apps_changed(1200);
             }
+            Msg::PinsChanged => {
+                // Coalesce shortcut creation + Taskband registry flush into one fast read.
+                self.after(Tick::Pins, 300);
+            }
             Msg::Uninstalled(_, name, Err(e)) => self.say(&format!("{}: {name}", tr("That did not work")), &e),
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
@@ -1061,10 +1073,30 @@ impl App {
                 self.say(&tr("{} is uninstalled").replace("{}", &name), "");
             }
             Msg::Pins(v) => {
+                let old_taskbar = st.taskbar_pins.clone();
+                let had_loaded = self.pins_loaded;
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
                 st.shortcuts = v;
                 self.mend_pins();
+                if had_loaded {
+                    if let Some(mut custom) = self.st.cfg.bar.pins.clone() {
+                        let before = custom.clone();
+                        smooth_core::tasks::sync_custom_pins(&mut custom, &old_taskbar, &self.st.taskbar_pins);
+                        if custom != before {
+                            self.set(|c| c.bar.pins = Some(custom));
+                        }
+                    }
+                }
+                self.pins_loaded = true;
+                for id in self.st.pins().to_vec() {
+                    if id.contains(":\\") && !self.st.apps.iter().any(|a| a.id == id) && !self.st.names.contains_key(&id) {
+                        self.st.names.insert(id.clone(), util::file_stem(&id));
+                        jobs::describe(&self.link, id);
+                    }
+                }
                 self.windows();
+                crate::search::pins_changed(&mut self.st);
+                self.dirty |= topic::APPS | topic::SEARCH;
             }
             Msg::Name(exe, name) => {
                 st.names.insert(exe, name);

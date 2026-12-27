@@ -9,11 +9,15 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::EnhancedStorage::*;
-use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
+use windows::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_FILTER,
+};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
@@ -458,16 +462,23 @@ pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchEvent {
+    Apps,
+    Pins,
+}
+
 enum Source {
-    Dir(HANDLE),
-    Reg(HKEY, HANDLE),
+    Dir(HANDLE, WatchEvent),
+    Reg(HKEY, HANDLE, REG_NOTIFY_FILTER, WatchEvent),
 }
 impl Source {
-    fn dir(path: &Path, subtree: bool) -> Option<Source> {
-        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME) }.ok()?;
-        (!h.is_invalid()).then_some(Source::Dir(h))
+    fn dir(path: &Path, subtree: bool, event: WatchEvent) -> Option<Source> {
+        let mask = if event == WatchEvent::Pins { FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE } else { FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME };
+        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(path.as_os_str()), subtree, mask) }.ok()?;
+        (!h.is_invalid()).then_some(Source::Dir(h, event))
     }
-    fn reg(root: HKEY, path: &str) -> Option<Source> {
+    fn reg(root: HKEY, path: &str, filter: REG_NOTIFY_FILTER, kind: WatchEvent) -> Option<Source> {
         unsafe {
             let mut key = HKEY::default();
             RegOpenKeyExW(root, &HSTRING::from(path), None, KEY_NOTIFY | KEY_READ, &mut key).ok().ok()?;
@@ -475,20 +486,25 @@ impl Source {
                 let _ = RegCloseKey(key);
                 return None;
             };
-            let s = Source::Reg(key, event);
+            let s = Source::Reg(key, event, filter, kind);
             s.arm().then_some(s)
         }
     }
     fn handle(&self) -> HANDLE {
         match *self {
-            Source::Dir(h) | Source::Reg(_, h) => h,
+            Source::Dir(h, _) | Source::Reg(_, h, _, _) => h,
+        }
+    }
+    fn event(&self) -> WatchEvent {
+        match *self {
+            Source::Dir(_, e) | Source::Reg(_, _, _, e) => e,
         }
     }
     fn arm(&self) -> bool {
         unsafe {
             match *self {
-                Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
-                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME, Some(event), true).is_ok(),
+                Source::Dir(h, _) => FindNextChangeNotification(h).is_ok(),
+                Source::Reg(key, event, filter, _) => RegNotifyChangeKeyValue(key, false, filter, Some(event), true).is_ok(),
             }
         }
     }
@@ -497,10 +513,10 @@ impl Drop for Source {
     fn drop(&mut self) {
         unsafe {
             match *self {
-                Source::Dir(h) => {
+                Source::Dir(h, _) => {
                     let _ = FindCloseChangeNotification(h);
                 }
-                Source::Reg(key, event) => {
+                Source::Reg(key, event, _, _) => {
                     // Cancel any pending notification on the key before closing its event handle.
                     let _ = RegCloseKey(key);
                     let _ = CloseHandle(event);
@@ -516,8 +532,12 @@ fn known_dir(id: &GUID) -> Option<PathBuf> {
 fn steam_dirs() -> Vec<PathBuf> {
     steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()
 }
+fn taskbar_pins_dir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    dir.is_dir().then_some(dir)
+}
 
-fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
+fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<WatchEvent>) {
     while !sources.is_empty() {
         let mut handles: Vec<HANDLE> = sources.iter().map(Source::handle).collect();
         if let Some(s) = stop {
@@ -528,28 +548,34 @@ fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
         if i >= sources.len() {
             break;
         }
+        let event = sources[i].event();
         if !sources[i].arm() {
             sources.remove(i);
         }
-        post(());
+        post(event);
     }
 }
 
-/// Reports whenever apps are installed or removed; sleeps in between.
-pub fn watch(post: Post<()>) {
+/// Reports whenever apps are installed/removed or Windows taskbar pins change; sleeps in between.
+pub fn watch(post: Post<WatchEvent>) {
     crate::util::thread("apps-watch", move || {
         let mut sources = vec![];
         for id in [&FOLDERID_StartMenu, &FOLDERID_CommonStartMenu] {
             if let Some(dir) = known_dir(id) {
-                sources.extend(Source::dir(&dir, true));
+                sources.extend(Source::dir(&dir, true, WatchEvent::Apps));
             }
         }
         for dir in steam_dirs() {
-            sources.extend(Source::dir(&dir, false));
+            sources.extend(Source::dir(&dir, false, WatchEvent::Apps));
         }
         const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
         for (root, path) in [(HKEY_CURRENT_USER, PACKAGES)].into_iter().chain(LISTS) {
-            sources.extend(Source::reg(root, path));
+            sources.extend(Source::reg(root, path, REG_NOTIFY_CHANGE_NAME, WatchEvent::Apps));
+        }
+        // Watch both the Taskband Favorites registry value and the User Pinned\TaskBar shortcut folder.
+        sources.extend(Source::reg(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband", REG_NOTIFY_CHANGE_LAST_SET, WatchEvent::Pins));
+        if let Some(dir) = taskbar_pins_dir() {
+            sources.extend(Source::dir(&dir, false, WatchEvent::Pins));
         }
         wait_loop(sources, None, post);
     });
@@ -584,23 +610,23 @@ mod tests {
         let (ready_tx, ready_rx) = channel();
         let watch_dir = dir.clone();
         let handle = std::thread::spawn(move || {
-            let src = Source::dir(&watch_dir, true).unwrap();
+            let src = Source::dir(&watch_dir, true, WatchEvent::Pins).unwrap();
             let _ = ready_tx.send(());
             wait_loop(
                 vec![src],
                 Some(HANDLE(stop_raw as _)),
-                std::sync::Arc::new(move |()| {
-                    let _ = tx.send(());
+                std::sync::Arc::new(move |e| {
+                    let _ = tx.send(e);
                 }),
             );
         });
         ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let file = dir.join("demo.lnk");
         std::fs::write(&file, b"x").unwrap();
-        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "adding a shortcut notifies");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).ok(), Some(WatchEvent::Pins), "adding a shortcut notifies");
         while rx.try_recv().is_ok() {}
         std::fs::remove_file(&file).unwrap();
-        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok(), "removing a shortcut notifies");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).ok(), Some(WatchEvent::Pins), "removing a shortcut notifies");
         unsafe {
             let _ = SetEvent(stop);
         }

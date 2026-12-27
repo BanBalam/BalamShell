@@ -170,6 +170,16 @@ pub fn mend(pins: &[String], shortcuts: &[Shortcut], apps: &[(&str, &str)]) -> V
     out
 }
 
+/// Applies additions and removals made on the Windows taskbar to a customised pin list while keeping custom order.
+pub fn sync_custom_pins(custom: &mut Vec<String>, old_taskbar: &[String], new_taskbar: &[String]) {
+    custom.retain(|id| !(old_taskbar.contains(id) && !new_taskbar.contains(id)));
+    for id in new_taskbar {
+        if !old_taskbar.contains(id) && !custom.contains(id) {
+            custom.push(id.clone());
+        }
+    }
+}
+
 /// A window that names itself like a shortcut on the taskbar belongs to that one: it is how the profiles of a browser
 /// stay apart. Apps in the list keep their own names.
 pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &str)]) -> Option<&'a str> {
@@ -326,5 +336,18 @@ mod tests {
         assert_eq!(match_app("", r"C:\L\Discord\app-1.0\Tool.exe", &apps), None);
         assert_eq!(match_app("Unknown", r"C:\L\tool.exe", &apps), None);
         assert_eq!(match_app("", "", &[("a", "")]), None);
+    }
+
+    #[test]
+    fn sync_custom_pins_applies_windows_additions_and_removals_preserving_custom_order() {
+        let mut custom = s(&["Custom", "B", "A"]);
+        let old = s(&["A", "B", "Removed"]);
+        let new = s(&["A", "Added", "B"]);
+        sync_custom_pins(&mut custom, &old, &new);
+        assert_eq!(custom, s(&["Custom", "B", "A", "Added"]));
+        // Removing something that existed in Windows Taskband removes it from custom too, while keeping custom-only pins.
+        let newer = s(&["A", "Added"]);
+        sync_custom_pins(&mut custom, &new, &newer);
+        assert_eq!(custom, s(&["Custom", "A", "Added"]));
     }
 }
