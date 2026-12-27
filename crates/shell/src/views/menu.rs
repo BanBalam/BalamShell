@@ -102,6 +102,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Clock => vec![i(g::CLOCK, tr("Date and time"), Act::Url("ms-settings:dateandtime".into())), i(g::BELL, tr("Notifications"), Act::Url("ms-settings:notifications".into()))],
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {

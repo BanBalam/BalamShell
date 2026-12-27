@@ -65,6 +65,7 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    Clock,
     Power,
     /// The languages to choose from.
     Language,

@@ -275,7 +275,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
-            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
+            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, alt: Act, draw: &mut dyn FnMut(&mut Flow)| {
                 let from = f.x;
                 // The clickable area goes under what is drawn, so reserve it first.
                 f.gap(7.0);
@@ -284,26 +284,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let r = rect(from, 4.0, f.x - from, f.h - 8.0);
                 if let Some(ui) = &mut f.ui {
                     let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.alt = alt;
                     s.detail = detail;
                 }
             };
+            let bar_menu = || Act::Open(What::Menu(Menu::Bar));
+            let clock_menu = || Act::Open(What::Menu(Menu::Clock));
             if st.cfg.bar.classic_tray {
                 // Classic Windows tray inside a Liquid Glass capsule:
                 // [ ^ ]  [ ESP / INTL ]  [ Net ] [ Vol ]  [ 4:14 p.m. / 26/12/2026 ]
-                chunk(f, tr("In the background"), String::new(), Act::Toggle(What::Quick(Quick::Tray)), &mut |f| {
+                chunk(f, tr("In the background"), String::new(), Act::Toggle(What::Quick(Quick::Tray)), bar_menu(), &mut |f| {
                     f.icon(g::UP, 12.0, c.dim);
                 });
                 let (kl_top, kl_sub) = &st.keyboard_layout;
                 let kl_w = f.sh.measure(kl_top, 11.0, 600, None).0.max(f.sh.measure(kl_sub, 10.5, 400, None).0).max(28.0).ceil() + 2.0;
-                chunk(f, tr("Language"), format!("{kl_top} {kl_sub}"), Act::CycleKeyboardLayout, &mut |f| {
+                chunk(f, tr("Language"), format!("{kl_top} {kl_sub}"), Act::CycleKeyboardLayout, bar_menu(), &mut |f| {
                     f.add(kl_w, |ui, r| {
                         ui.center(kl_top, rect(r.x, r.y + 6.0, r.w, 15.0), 11.0, 600, c.text);
                         ui.center(kl_sub, rect(r.x, r.y + 21.0, r.w, 15.0), 10.5, 400, c.dim);
                     });
                 });
                 let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-                chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+                chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), bar_menu(), &mut |f| {
                     if !st.in_use.microphone.is_empty() {
                         f.icon(g::MIC, 13.0, c.warn);
                         f.gap(6.0);
@@ -322,9 +324,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 });
                 let time_str = st.clock(minutes(st.now));
                 let date_str = short_date(day);
-                let dt_w = f.sh.measure(&time_str, 12.0, 600, None).0.max(f.sh.measure(&date_str, 11.0, 400, None).0).max(66.0).ceil() + 2.0;
+                let dt_w = f.sh.measure(&time_str, 12.0, 600, None).0.max(f.sh.measure(&date_str, 11.0, 400, None).0).max(66.0).ceil() + 6.0;
                 let detail = smooth_core::i18n::long_date(day) + ", " + &time_str;
-                chunk(f, tr("Quick settings"), detail, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+                chunk(f, tr("Quick settings"), detail, Act::Toggle(What::Quick(Quick::Main)), clock_menu(), &mut |f| {
                     f.add(dt_w, |ui, r| {
                         ui.right(&time_str, rect(r.x, r.y + 6.0, r.w, 15.0), 12.0, 600, c.text);
                         ui.right(&date_str, rect(r.x, r.y + 22.0, r.w, 15.0), 11.0, 400, c.dim);
@@ -334,14 +336,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 return;
             }
             if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
+                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), bar_menu(), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
                     f.gap(5.0);
                     f.text(&degrees(st, w.temp), 13.0, 600, c.text);
                 });
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
+            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), bar_menu(), &mut |f| {
                 if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
                     f.gap(7.0);
@@ -361,7 +363,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             });
             let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
+            chunk(f, tr("Home"), now, Act::Toggle(What::Home), clock_menu(), &mut |f| {
                 f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
                 f.gap(7.0);
                 f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
