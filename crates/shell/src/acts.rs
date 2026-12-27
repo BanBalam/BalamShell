@@ -358,6 +358,36 @@ impl App {
                 let _ = self.to.power.send(power::Pick::Plan(id));
                 self.dirty |= topic::POWER;
             }
+            Act::NightLight => {
+                let next = !self.st.night_light.unwrap_or(false);
+                if util::set_night_light(next) {
+                    self.st.night_light = Some(next);
+                } else {
+                    // Only fall back to Settings when Windows has never initialized a CloudStore Night Light record.
+                    util::thread("open", || {
+                        util::open("ms-settings:nightlight");
+                    });
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::DisplayMode(m) => {
+                self.st.display_mode = Some(m);
+                util::thread("display-mode", move || {
+                    util::set_display_mode(m);
+                });
+                self.dirty |= topic::VIEW;
+            }
+            Act::Access(tool) => {
+                match tool {
+                    util::AccessTool::Magnifier => self.st.access.magnifier ^= true,
+                    util::AccessTool::Narrator => self.st.access.narrator ^= true,
+                    util::AccessTool::Keyboard => self.st.access.keyboard ^= true,
+                    util::AccessTool::HighContrast => self.st.access.high_contrast ^= true,
+                    util::AccessTool::ColorFilters => self.st.access.color_filters ^= true,
+                }
+                util::thread("accessibility", move || util::toggle_accessibility(tool));
+                self.dirty |= topic::VIEW;
+            }
 
             Act::Tray(i) => {
                 let again = self.tray_click.take().is_some_and(|(k, t)| k == i && t.elapsed() < tray::double_click_time());

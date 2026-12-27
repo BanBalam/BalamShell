@@ -61,6 +61,8 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
+        Quick::Project => PAD * 2.0 + 48.0 + 4.0 * 44.0 + 12.0 + 36.0,
+        Quick::Accessibility => PAD * 2.0 + 48.0 + 5.0 * 46.0 + 12.0 + 36.0,
     };
     (W, h.min(ctx.h - 24.0))
 }
@@ -88,6 +90,8 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
         }
         Quick::Power => power(ui, a),
+        Quick::Project => project(ui, a),
+        Quick::Accessibility => accessibility(ui, a),
     }
 }
 
@@ -261,9 +265,9 @@ fn shortcuts(ui: &mut Ui, mut a: Rect) {
         }),
         (g::PICTURE, tr("Screenshot"), None, Act::Url("ms-screenclip:".into())),
         (g::PICKER, tr("Colour picker"), None, Act::ColorPicker),
-        (g::NIGHT, tr("Night light"), None, Act::Url("ms-settings:nightlight".into())),
-        (g::CAST, tr("Cast"), None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
-        (g::ACCESS, tr("Accessibility"), None, Act::Url("ms-settings:easeofaccess".into())),
+        (g::NIGHT, tr("Night light"), st.night_light, Act::NightLight),
+        (g::CAST, tr("Cast"), None, Act::Open(What::Quick(Quick::Project))),
+        (g::ACCESS, tr("Accessibility"), Some(st.access.any()), Act::Open(What::Quick(Quick::Accessibility))),
     ];
     let mut it = tiles.into_iter();
     for _ in 0..2 {
@@ -356,6 +360,44 @@ fn power(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+}
+
+fn project(ui: &mut Ui, mut a: Rect) {
+    use smooth_platform::util::DisplayMode;
+    let st = ui.st;
+    head(ui, &mut a, tr("Cast"), None);
+    let modes = [(DisplayMode::Internal, tr("PC screen only")), (DisplayMode::Clone, tr("Duplicate")), (DisplayMode::Extend, tr("Extend")), (DisplayMode::External, tr("Second screen only"))];
+    for (m, label) in modes {
+        let r = a.cut_top(44.0).inset(0.0, 2.0);
+        choice(ui, r, label, st.display_mode == Some(m), Act::DisplayMode(m));
+    }
+    a.cut_top(12.0);
+    ui.button(a.cut_top(36.0), Some(g::CAST), tr("Cast"), Kind::Normal, Act::Url("ms-settings-connectabledevices:devicediscovery".into()));
+}
+
+fn accessibility(ui: &mut Ui, mut a: Rect) {
+    use smooth_platform::util::AccessTool;
+    let (st, c) = (ui.st, ui.c);
+    head(ui, &mut a, tr("Accessibility"), None);
+    let rows = [
+        (g::SEARCH, tr("Magnifier"), st.access.magnifier, AccessTool::Magnifier),
+        (g::SPEAKER, tr("Narrator"), st.access.narrator, AccessTool::Narrator),
+        (g::KEYBOARD, tr("On-screen keyboard"), st.access.keyboard, AccessTool::Keyboard),
+        (g::BRUSH, tr("High contrast"), st.access.high_contrast, AccessTool::HighContrast),
+        (g::PICKER, tr("Color filters"), st.access.color_filters, AccessTool::ColorFilters),
+    ];
+    for (glyph, label, on, tool) in rows {
+        let r = a.cut_top(46.0).inset(0.0, 2.0);
+        ui.p.fill(r, 13.0, if on { c.accent.alpha(0.18) } else { c.card });
+        ui.toggle(r, 12.0, 13.0, on, label, Act::Access(tool));
+        let mut row = r.inset(12.0, 0.0);
+        ui.p.icon(glyph, row.cut_left(20.0), 15.0, if on { c.accent } else { c.dim });
+        row.cut_left(10.0);
+        row.cut_right(54.0);
+        ui.text(label, row, 13.0, if on { 600 } else { 400 }, c.text);
+    }
+    a.cut_top(12.0);
+    ui.button(a.cut_top(36.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:easeofaccess".into()));
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {

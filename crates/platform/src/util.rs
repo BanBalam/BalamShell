@@ -111,6 +111,9 @@ pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<(
 pub fn reg_set_u32(root: HKEY, path: &str, name: &str, value: u32) -> Result<()> {
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_DWORD.0, Some(&value as *const _ as _), 4).ok() }
 }
+pub fn reg_set_bytes(root: HKEY, path: &str, name: &str, value: &[u8]) -> Result<()> {
+    unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_BINARY.0, Some(value.as_ptr() as _), value.len() as u32).ok() }
+}
 pub fn reg_delete(root: HKEY, path: &str, name: &str) {
     unsafe {
         let _ = RegDeleteKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name));
@@ -454,6 +457,227 @@ pub fn give_back() {
     }
 }
 
+const NIGHT_LIGHT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+
+fn inner_bond_header(data: &[u8]) -> Option<usize> {
+    if data.len() < 26 {
+        return None;
+    }
+    data[15..].windows(4).position(|w| w == [0x43, 0x42, 0x01, 0x00]).map(|i| i + 15)
+}
+
+fn parse_night_light(data: &[u8]) -> Option<bool> {
+    let hdr = inner_bond_header(data)?;
+    let body = data.get(hdr + 4..hdr + 6)?;
+    Some(body == [0x10, 0x00])
+}
+
+fn toggle_night_light_blob(data: &[u8], on: bool) -> Option<Vec<u8>> {
+    let hdr = inner_bond_header(data)?;
+    let was_on = parse_night_light(data)?;
+    let mut out = data.to_vec();
+    if on != was_on {
+        let len_at = hdr.checked_sub(1)?;
+        if on {
+            out[len_at] = out[len_at].checked_add(2)?;
+            out.splice(hdr + 4..hdr + 4, [0x10, 0x00]);
+        } else {
+            out[len_at] = out[len_at].checked_sub(2)?;
+            out.drain(hdr + 4..hdr + 6);
+        }
+    }
+    // Bump the CloudStore LEB128 timestamp varint at bytes 10..15 so Windows applies the new state immediately.
+    if out.len() > 15 && out[8] == 0x2A && out[9] == 0x06 {
+        let mut ts = 0u64;
+        let mut shift = 0u32;
+        let mut i = 10usize;
+        while i < 15 {
+            let b = out[i];
+            ts |= ((b & 0x7F) as u64) << shift;
+            i += 1;
+            if b & 0x80 == 0 {
+                break;
+            }
+            shift += 7;
+        }
+        let next = ts.wrapping_add(1);
+        let mut cur = next;
+        for slot in &mut out[10..i] {
+            let low = (cur & 0x7F) as u8;
+            cur >>= 7;
+            *slot = if cur != 0 { low | 0x80 } else { low };
+        }
+    }
+    Some(out)
+}
+
+/// Whether Windows Night Light is currently active (`None` when the CloudStore record does not exist yet).
+pub fn night_light() -> Option<bool> {
+    let data = reg_bytes(HKEY_CURRENT_USER, NIGHT_LIGHT_KEY, "Data")?;
+    parse_night_light(&data)
+}
+
+/// Switches Windows Night Light directly via its CloudStore state record without opening Settings.
+pub fn set_night_light(on: bool) -> bool {
+    let Some(data) = reg_bytes(HKEY_CURRENT_USER, NIGHT_LIGHT_KEY, "Data") else { return false };
+    let Some(next) = toggle_night_light_blob(&data, on) else { return false };
+    reg_set_bytes(HKEY_CURRENT_USER, NIGHT_LIGHT_KEY, "Data", &next).is_ok()
+}
+
+/// Multi-display projection topology (`Win+P`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    Internal,
+    Clone,
+    Extend,
+    External,
+}
+
+pub fn display_mode() -> Option<DisplayMode> {
+    use windows::Win32::Devices::Display::*;
+    unsafe {
+        let (mut paths, mut modes) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut paths, &mut modes) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut p = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+        let mut m = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        let mut topo = DISPLAYCONFIG_TOPOLOGY_ID::default();
+        if QueryDisplayConfig(QDC_DATABASE_CURRENT, &mut paths, p.as_mut_ptr(), &mut modes, m.as_mut_ptr(), Some(&mut topo)) != ERROR_SUCCESS {
+            return None;
+        }
+        match topo {
+            DISPLAYCONFIG_TOPOLOGY_INTERNAL => Some(self::DisplayMode::Internal),
+            DISPLAYCONFIG_TOPOLOGY_CLONE => Some(self::DisplayMode::Clone),
+            DISPLAYCONFIG_TOPOLOGY_EXTEND => Some(self::DisplayMode::Extend),
+            DISPLAYCONFIG_TOPOLOGY_EXTERNAL => Some(self::DisplayMode::External),
+            _ => None,
+        }
+    }
+}
+
+pub fn set_display_mode(mode: DisplayMode) -> bool {
+    use windows::Win32::Devices::Display::*;
+    let flag = match mode {
+        self::DisplayMode::Internal => SDC_TOPOLOGY_INTERNAL,
+        self::DisplayMode::Clone => SDC_TOPOLOGY_CLONE,
+        self::DisplayMode::Extend => SDC_TOPOLOGY_EXTEND,
+        self::DisplayMode::External => SDC_TOPOLOGY_EXTERNAL,
+    };
+    unsafe { SetDisplayConfig(None, None, SDC_APPLY | flag) == ERROR_SUCCESS.0 as i32 }
+}
+
+/// Live state of the Windows Accessibility quick toggles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Accessibility {
+    pub magnifier: bool,
+    pub narrator: bool,
+    pub keyboard: bool,
+    pub high_contrast: bool,
+    pub color_filters: bool,
+}
+impl Accessibility {
+    pub fn any(self) -> bool {
+        self.magnifier || self.narrator || self.keyboard || self.high_contrast || self.color_filters
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessTool {
+    Magnifier,
+    Narrator,
+    Keyboard,
+    HighContrast,
+    ColorFilters,
+}
+
+fn find_class(class: PCWSTR) -> Option<HWND> {
+    unsafe { FindWindowW(class, PCWSTR::null()).ok().filter(|h| !h.is_invalid()) }
+}
+
+fn high_contrast() -> bool {
+    use windows::Win32::UI::Accessibility::*;
+    let mut hc = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, Some(&mut hc as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() && (hc.dwFlags & HCF_HIGHCONTRASTON).0 != 0 }
+}
+
+pub fn accessibility() -> Accessibility {
+    Accessibility {
+        magnifier: find_class(w!("MagUIClass")).is_some(),
+        narrator: find_class(w!("NarratorHelperWindow")).is_some(),
+        keyboard: find_class(w!("OSKMainClass")).is_some(),
+        high_contrast: high_contrast(),
+        color_filters: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\ColorFiltering", "Active").unwrap_or(0) != 0,
+    }
+}
+
+fn send_hotkey(keys: &[VIRTUAL_KEY]) {
+    let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+    };
+    let mut seq = Vec::with_capacity(keys.len() * 2);
+    for &vk in keys {
+        seq.push(key(vk, false));
+    }
+    for &vk in keys.iter().rev() {
+        seq.push(key(vk, true));
+    }
+    unsafe {
+        SendInput(&seq, size_of::<INPUT>() as i32);
+    }
+}
+
+pub fn toggle_accessibility(tool: AccessTool) {
+    match tool {
+        AccessTool::Magnifier => {
+            if let Some(h) = find_class(w!("MagUIClass")) {
+                unsafe {
+                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            } else {
+                open("Magnify.exe");
+            }
+        }
+        AccessTool::Narrator => {
+            if let Some(h) = find_class(w!("NarratorHelperWindow")) {
+                unsafe {
+                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            } else {
+                open("Narrator.exe");
+            }
+        }
+        AccessTool::Keyboard => {
+            if let Some(h) = find_class(w!("OSKMainClass")) {
+                unsafe {
+                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            } else {
+                open("osk.exe");
+            }
+        }
+        AccessTool::HighContrast => {
+            use windows::Win32::UI::Accessibility::*;
+            let mut hc = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+            unsafe {
+                if SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, Some(&mut hc as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() {
+                    if (hc.dwFlags & HCF_HIGHCONTRASTON).0 != 0 {
+                        hc.dwFlags &= !HCF_HIGHCONTRASTON;
+                    } else {
+                        hc.dwFlags |= HCF_HIGHCONTRASTON;
+                    }
+                    let _ = SystemParametersInfoW(SPI_SETHIGHCONTRAST, hc.cbSize, Some(&mut hc as *mut _ as _), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+                }
+            }
+        }
+        AccessTool::ColorFilters => {
+            let _ = reg_set_u32(HKEY_CURRENT_USER, r"Software\Microsoft\ColorFiltering", "HotkeyEnabled", 1);
+            send_hotkey(&[VK_LWIN, VK_LCONTROL, VK_C]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -464,5 +688,21 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn night_light_blob_round_trips_on_and_off() {
+        let off: [u8; 41] = [
+            0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0xEE, 0xB5, 0xC2, 0xD9, 0x06, 0x2A, 0x2B, 0x0E, 0x13, 0x43, 0x42, 0x01, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0xB9, 0xA5, 0xDD,
+            0xA7, 0xEE, 0xB7, 0xE5, 0xEE, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(super::parse_night_light(&off), Some(false));
+        let on = super::toggle_night_light_blob(&off, true).unwrap();
+        assert_eq!(on.len(), 43);
+        assert_eq!(on[18], 0x15);
+        assert_eq!(super::parse_night_light(&on), Some(true));
+        let back = super::toggle_night_light_blob(&on, false).unwrap();
+        assert_eq!(back.len(), 41);
+        assert_eq!(back[18], 0x13);
+        assert_eq!(super::parse_night_light(&back), Some(false));
     }
 }

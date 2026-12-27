@@ -55,6 +55,8 @@ pub enum Quick {
     Bluetooth,
     Sound,
     Power,
+    Project,
+    Accessibility,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -221,6 +223,9 @@ pub enum Act {
     MuteApp(String, bool),
     Mode(os::power::Mode),
     Plan(u128),
+    NightLight,
+    DisplayMode(os::util::DisplayMode),
+    Access(os::util::AccessTool),
     Tray(usize),
     TrayMenu(usize),
     Wallpaper(String),
@@ -420,6 +425,9 @@ pub struct State {
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
+    pub night_light: Option<bool>,
+    pub display_mode: Option<os::util::DisplayMode>,
+    pub access: os::util::Accessibility,
     pub in_use: os::privacy::InUse,
 
     pub stats: os::stats::Stats,
@@ -513,6 +521,9 @@ impl State {
             screens: vec![],
             mode: None,
             plans: vec![],
+            night_light: None,
+            display_mode: None,
+            access: Default::default(),
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),

@@ -1777,7 +1777,15 @@ impl App {
                         self.after(Tick::Rescan, 0);
                     }
                     Quick::Main => {
+                        self.st.night_light = util::night_light();
+                        self.st.access = util::accessibility();
                         let _ = self.to.net.send(net::Cmd::Refresh);
+                    }
+                    Quick::Project => {
+                        self.st.display_mode = util::display_mode();
+                    }
+                    Quick::Accessibility => {
+                        self.st.access = util::accessibility();
                     }
                     _ => {}
                 }
