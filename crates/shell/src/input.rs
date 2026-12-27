@@ -38,6 +38,8 @@ pub enum Grab {
     Text(Field, Slot),
     /// An app being moved along the bar.
     App(String, isize),
+    /// Pressed on an empty area of an island; starts dragging once travel exceeds `ISLAND_DRAG`.
+    IslandWait(Island, f32, f32),
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
@@ -48,7 +50,7 @@ const APP_DRAG: f32 = 5.0;
 const ISLAND_DRAG: f32 = 9.0;
 const TAKE_DRAG: f32 = 6.0;
 /// A click on a preview may be a hurried one.
-const WINDOW_DRAG: f32 = 14.0;
+const WINDOW_DRAG: f32 = 10.0;
 /// How far one notch of the wheel scrolls.
 const NOTCH: f32 = 92.0;
 
@@ -94,7 +96,8 @@ impl App {
             return;
         }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
-        self.screens[n].touched(&self.st, self.motion, x);
+        let top = (self.last.1 - self.screens[n].m.y) < self.screens[n].m.h / 2;
+        self.screens[n].touched(top, self.motion, x);
         self.after(Tick::Reveal, 30);
     }
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
@@ -138,14 +141,14 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
                         self.squeeze(n, Slot::Bar(i), false);
                         self.feel(n, Slot::Bar(i), place, None);
                         self.grab = Grab::Island(i);
-                        self.drag_island(n, i, x);
+                        self.drag_island(n, i, x, y);
                     }
                     (Slot::Pop, None) if far > WINDOW_DRAG && matches!(self.panel(), Some(What::Windows(_))) => {
                         let (place, px, py) = (*place, *px, *py);
@@ -172,9 +175,17 @@ impl App {
                 self.place_caret(n, slot, f, x, true);
             }
             Grab::App(..) => self.drag_app(n, x),
+            Grab::IslandWait(i, px, py) => {
+                if (x - px).hypot(y - py) > ISLAND_DRAG {
+                    let i = *i;
+                    self.hide_tip();
+                    self.grab = Grab::Island(i);
+                    self.drag_island(n, i, x, y);
+                }
+            }
             Grab::Island(i) => {
                 let i = *i;
-                self.drag_island(n, i, x);
+                self.drag_island(n, i, x, y);
             }
             Grab::Window => {}
         }
@@ -292,7 +303,7 @@ impl App {
                 // From one app to the next without waiting.
                 (Some(_), Some(What::Windows(_))) => {
                     self.cancel(Tick::Unhover);
-                    self.after(Tick::Tip, 60);
+                    self.after(Tick::Tip, 50);
                 }
                 _ if over_it => self.cancel(Tick::Unhover),
                 _ => self.after(Tick::Unhover, 260),
@@ -303,7 +314,10 @@ impl App {
         } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
             // Long enough for a pointer that only passes by.
             self.after(Tick::Tip, 140);
-        } else if windows.is_some() && self.shown.panel.is_none() || windows.is_none() && spot.is_some_and(|s| s.1.is_some()) {
+        } else if windows.is_some() && self.shown.panel.is_none() {
+            // Live window preview opens snappily on hover so dragging between monitors feels immediate.
+            self.after(Tick::Tip, if calling { 600 } else { 220 });
+        } else if windows.is_none() && spot.is_some_and(|s| s.1.is_some()) {
             self.after(Tick::Tip, rest);
         }
     }
@@ -361,9 +375,12 @@ impl App {
         }
         let Some((slot, place)) = hit else { return };
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
-            // On an empty part of the bar the right button still means the bar's menu.
+            // On an empty part of the bar: right-click opens bar menu; left-drag moves the island.
             if self.is_island(n, slot) && button == Button::Right {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
+            } else if let (Slot::Bar(i), Button::Left, true) = (slot, button, self.is_island(n, slot) && self.shown.panel.is_none()) {
+                win::capture(Some(h));
+                self.grab = Grab::IslandWait(i, x, y);
             } else {
                 self.set_field(self.home_field());
             }
@@ -481,8 +498,16 @@ impl App {
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
             Grab::App(id, _) => self.drop_app(n, &id),
-            Grab::Island(..) => {
-                self.shown.held = None;
+            Grab::Island(i) => {
+                if let Some((_, x, edge)) = self.shown.held.take() {
+                    if self.st.cfg.bar.layout == smooth_core::config::BarLayout::Hybrid {
+                        let w = self.screens[n].ctx.w.max(1.0);
+                        let ratio = (x / w).clamp(0.0, 1.0);
+                        self.set(|c| {
+                            c.bar.places.insert(i, smooth_core::config::IslandPlace { edge, x: ratio });
+                        });
+                    }
+                }
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
@@ -517,7 +542,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
-            Grab::Text(..) => {}
+            Grab::Text(..) | Grab::IslandWait(..) => {}
         }
     }
 
@@ -595,10 +620,26 @@ impl App {
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
-    fn drag_island(&mut self, n: usize, i: Island, x: f32) {
-        self.shown.held = Some((i, x));
+    fn drag_island(&mut self, n: usize, i: Island, x: f32, y: f32) {
+        use smooth_core::config::{BarLayout, Edge};
+        if self.st.cfg.bar.layout == BarLayout::Hybrid {
+            let h = self.screens[n].ctx.h.max(1.0);
+            let cur = self.shown.held.filter(|h| h.0 == i).map(|h| h.2).unwrap_or_else(|| crate::layout::island_edge(&self.st, i));
+            // Hysteresis band in the middle prevents edge flickering while dragging horizontally.
+            let edge = if y < h * 0.42 {
+                Edge::Top
+            } else if y > h * 0.58 {
+                Edge::Bottom
+            } else {
+                cur
+            };
+            self.shown.held = Some((i, x, edge));
+            self.dirty |= topic::VIEW;
+            return;
+        }
+        self.shown.held = Some((i, x, self.st.cfg.bar.edge));
         self.dirty |= topic::VIEW;
-        // The first island to the right of the pointer comes after it.
+        // Classic single-edge bar: reorder islands horizontally.
         let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();
         order.retain(|o| *o != i);

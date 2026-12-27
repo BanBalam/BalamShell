@@ -13,17 +13,11 @@ pub const MARGIN: f32 = tokens::EDGE_MARGIN;
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 
-/// Which screen edge an island belongs to: in `Hybrid` mode the Dynamic Island sits at the top
-/// while the Apps dock, System Tray, and optional widgets sit at the bottom.
+/// Which screen edge an island belongs to: in `Hybrid` mode each island respects any custom
+/// drag placement in `bar.places`, defaulting to top for the Dynamic Island and bottom for the rest.
 pub fn island_edge(st: &State, i: Island) -> Edge {
     match st.cfg.bar.layout {
-        BarLayout::Hybrid => {
-            if i == Island::Pill {
-                Edge::Top
-            } else {
-                Edge::Bottom
-            }
-        }
+        BarLayout::Hybrid => st.cfg.bar.places.get(&i).map(|p| p.edge).unwrap_or(if i == Island::Pill { Edge::Top } else { Edge::Bottom }),
         BarLayout::Classic => st.cfg.bar.edge,
     }
 }
@@ -51,20 +45,30 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     islands_classic(st, sh, ctx, grown)
 }
 
+fn placed_rect(ctx: Ctx, edge: Edge, x_ratio: f32, w: f32, h: f32) -> Rect {
+    let w = w.min((ctx.w - 2.0 * MARGIN).max(1.0));
+    let h = h.min((ctx.h - 2.0 * MARGIN).max(1.0));
+    let x = (x_ratio * ctx.w - w / 2.0).round().clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
+    let y = if edge == Edge::Top { MARGIN + 2.0 } else { (ctx.h - MARGIN - h).max(MARGIN) };
+    rect(x, y, w, h)
+}
+
 fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let mut out = Vec::new();
+    let places = &st.cfg.bar.places;
 
-    // 1. Top center: Dynamic Island (Pill), expands downward when grown.
+    // 1. Dynamic Island (Pill): defaults to top center, or uses custom drag placement.
     let (pill_w, pill_h) = match grown {
         Some((Island::Pill, s)) => s,
         _ => bar::size(st, sh, *ctx, Island::Pill),
     };
-    let pill_w = pill_w.min((ctx.w - 2.0 * MARGIN).max(1.0));
-    let pill_h = pill_h.min((ctx.h - 2.0 * MARGIN).max(1.0));
-    let pill_x = ((ctx.w - pill_w) / 2.0).round().clamp(MARGIN, (ctx.w - pill_w - MARGIN).max(MARGIN));
-    out.push((Island::Pill, rect(pill_x, MARGIN + 2.0, pill_w, pill_h)));
+    let pill_r = match places.get(&Island::Pill) {
+        Some(p) => placed_rect(*ctx, p.edge, p.x, pill_w, pill_h),
+        None => placed_rect(*ctx, Edge::Top, 0.5, pill_w, pill_h),
+    };
+    out.push((Island::Pill, pill_r));
 
-    // 2. Bottom right: System Tray (Status) + optional ShowDesktop corner button.
+    // 2. System Tray (Status) + optional ShowDesktop corner button.
     let order = &st.cfg.bar.order;
     let has_desktop = order.contains(&Island::ShowDesktop);
     let desktop_w = if has_desktop { bar::size(st, sh, *ctx, Island::ShowDesktop).0 } else { 0.0 };
@@ -72,15 +76,25 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
         Some((Island::Status, s)) => s,
         _ => bar::size(st, sh, *ctx, Island::Status),
     };
-    let right_edge = if has_desktop { ctx.w - MARGIN - desktop_w - GAP } else { ctx.w - MARGIN };
-    let status_x = (right_edge - status_w).floor().max(MARGIN);
-    let status_y = (ctx.h - MARGIN - status_h).max(MARGIN);
-    out.push((Island::Status, rect(status_x, status_y, status_w, status_h)));
+    let right_edge = if has_desktop && !places.contains_key(&Island::ShowDesktop) { ctx.w - MARGIN - desktop_w - GAP } else { ctx.w - MARGIN };
+    let status_r = match places.get(&Island::Status) {
+        Some(p) => placed_rect(*ctx, p.edge, p.x, status_w, status_h),
+        None => {
+            let status_x = (right_edge - status_w).floor().max(MARGIN);
+            let status_y = (ctx.h - MARGIN - status_h).max(MARGIN);
+            rect(status_x, status_y, status_w, status_h)
+        }
+    };
+    out.push((Island::Status, status_r));
     if has_desktop {
-        out.push((Island::ShowDesktop, rect((ctx.w - MARGIN - desktop_w).floor(), ctx.h - MARGIN - bar::H, desktop_w, bar::H)));
+        let desk_r = match places.get(&Island::ShowDesktop) {
+            Some(p) => placed_rect(*ctx, p.edge, p.x, desktop_w, bar::H),
+            None => rect((ctx.w - MARGIN - desktop_w).floor(), ctx.h - MARGIN - bar::H, desktop_w, bar::H),
+        };
+        out.push((Island::ShowDesktop, desk_r));
     }
 
-    // 3. Bottom center: Apps dock + optional widgets to the left.
+    // 3. Apps dock + optional widgets.
     let mut widgets: Vec<Item<Island>> = order
         .iter()
         .copied()
@@ -90,9 +104,10 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
         .collect();
 
     let n = st.tasks_on(ctx.monitor).len();
-    let max_right = (status_x - GAP).max(MARGIN + 10.0 + bar::SLOT);
+    let status_blocks_dock = !places.contains_key(&Island::Status) && !places.contains_key(&Island::Apps);
+    let max_right = if status_blocks_dock { (status_r.x - GAP).max(MARGIN + 10.0 + bar::SLOT) } else { ctx.w - MARGIN };
     loop {
-        let widgets_w: f32 = widgets.iter().map(|i| i.w + GAP).sum();
+        let widgets_w: f32 = widgets.iter().filter(|i| !places.contains_key(&i.kind)).map(|i| i.w + GAP).sum();
         let room = (max_right - MARGIN - widgets_w).max(0.0);
         let least = 10.0 + bar::SLOT;
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
@@ -105,13 +120,18 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
     }
     let apps_w = bar::size(st, sh, *ctx, Island::Apps).0;
     let apps_h = bar::DOCK_H;
-    // Ideal centered dock; shifts left cleanly only if needed to avoid colliding with Status tray.
-    let ideal_x = ((ctx.w - apps_w) / 2.0).round();
-    let widgets_w: f32 = widgets.iter().map(|i| i.w + GAP).sum();
-    let apps_x = ideal_x.min(max_right - apps_w).max(MARGIN + widgets_w);
-    out.push((Island::Apps, rect(apps_x, ctx.h - MARGIN - apps_h, apps_w, apps_h)));
+    let apps_r = match places.get(&Island::Apps) {
+        Some(p) => placed_rect(*ctx, p.edge, p.x, apps_w, apps_h),
+        None => {
+            let ideal_x = ((ctx.w - apps_w) / 2.0).round();
+            let widgets_w: f32 = widgets.iter().filter(|i| !places.contains_key(&i.kind)).map(|i| i.w + GAP).sum();
+            let apps_x = ideal_x.min(max_right - apps_w).max(MARGIN + widgets_w);
+            rect(apps_x, ctx.h - MARGIN - apps_h, apps_w, apps_h)
+        }
+    };
+    out.push((Island::Apps, apps_r));
 
-    // Place optional widgets neatly along the bottom-left / left of the dock.
+    // Place optional widgets either at their custom dragged position or along bottom-left.
     let mut wx = MARGIN;
     for w in widgets {
         let h = match grown {
@@ -122,7 +142,9 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
             Some((i, s)) if i == w.kind => s.0,
             _ => w.w,
         };
-        if wx + rw + GAP <= apps_x {
+        if let Some(p) = places.get(&w.kind) {
+            out.push((w.kind, placed_rect(*ctx, p.edge, p.x, rw, h)));
+        } else if !places.contains_key(&Island::Apps) && wx + rw + GAP <= apps_r.x || places.contains_key(&Island::Apps) && wx + rw <= ctx.w - MARGIN {
             out.push((w.kind, rect(wx, ctx.h - MARGIN - h, rw, h)));
             wx += rw + GAP;
         }
@@ -334,6 +356,20 @@ mod tests {
         assert!((apps.cx() - 960.0).abs() <= 2.0, "apps centered: {apps:?}");
         assert!(status.right() >= 1920.0 - MARGIN - 2.0 && status.bottom() > 1050.0, "status bottom-right: {status:?}");
         assert!(apps.right() < status.x, "dock clears status tray");
+    }
+    #[test]
+    fn custom_island_places_override_hybrid_positions() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.layout = BarLayout::Hybrid;
+        st.cfg.bar.places.insert(Island::Pill, smooth_core::config::IslandPlace { edge: Edge::Top, x: 0.20 });
+        st.cfg.bar.places.insert(Island::Status, smooth_core::config::IslandPlace { edge: Edge::Top, x: 0.85 });
+        let v = islands(&st, &sh, &mut ctx, None);
+        let pill = v.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+        let status = v.iter().find(|(i, _)| *i == Island::Status).unwrap().1;
+        assert!(pill.y < 30.0 && (pill.cx() - 384.0).abs() <= 2.0, "{pill:?}");
+        assert!(status.y < 30.0 && (status.cx() - 1632.0).abs() <= 2.0, "{status:?}");
+        assert_eq!(island_edge(&st, Island::Status), Edge::Top);
     }
     #[test]
     fn the_button_for_the_desktop_goes_to_the_corner() {

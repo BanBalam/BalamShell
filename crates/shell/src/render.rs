@@ -5,7 +5,7 @@ use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
-use smooth_core::color::{rgb, Color, GlassFinish, Palette, PRISM_SPECTRUM};
+use smooth_core::color::{rgb, Color, GlassFinish, Palette};
 use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
@@ -473,11 +473,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
-                let bar_col = match st.pal.finish {
-                    GlassFinish::Prism => PRISM_SPECTRUM[i],
-                    GlassFinish::Brutalist => st.pal.ink,
-                    _ => c,
-                };
+                let bar_col = if st.pal.finish == GlassFinish::Brutalist { st.pal.accent } else { c };
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, bar_col);
             }
         }

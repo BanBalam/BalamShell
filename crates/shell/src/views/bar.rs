@@ -785,8 +785,7 @@ fn pill(f: &mut Flow, st: &State) {
                     let b = rect(r.x, r.cy() - 4.0, r.w, 8.0);
                     ui.p.fill(b, 4.0, c.track);
                     let fw = (b.w * v).max(if v > 0.0 { 8.0 } else { 0.0 });
-                    let fill = if c.dark { Color::WHITE.alpha(0.92) } else { c.accent };
-                    ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0, fill);
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0, c.accent);
                     let kx = (b.x + fw).clamp(b.x + 5.0, b.right() - 5.0);
                     ui.p.circle(kx, b.cy(), 5.5, Color::WHITE);
                 }

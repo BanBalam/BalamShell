@@ -114,8 +114,8 @@ pub struct Shown {
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
     pub picker: Option<Panel>,
-    /// An island under the pointer while it is being dragged, and the pointer's place.
-    pub held: Option<(Island, f32)>,
+    /// An island under the pointer while it is being dragged: `(island, pointer_x, target_edge)`.
+    pub held: Option<(Island, f32, Edge)>,
     pub cargo: Option<Cargo>,
 }
 
@@ -339,9 +339,12 @@ impl Overlay {
                 p.1.x = ((self.ctx.w - p.1.w) / 2.0).round();
             }
         }
-        if let Some((i, x)) = shown.held {
+        if let Some((i, x, edge)) = shown.held {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
-                p.1.x = x - p.1.w / 2.0;
+                p.1.x = (x - p.1.w / 2.0).clamp(layout::MARGIN, (self.ctx.w - p.1.w - layout::MARGIN).max(layout::MARGIN));
+                if st.cfg.bar.layout == smooth_core::config::BarLayout::Hybrid {
+                    p.1.y = if edge == Edge::Top { layout::MARGIN + 2.0 } else { (self.ctx.h - layout::MARGIN - p.1.h).max(layout::MARGIN) };
+                }
             }
         }
         let anchor_for = |e: Edge| if e == Edge::Bottom { (0.5, 1.0) } else { (0.5, 0.0) };
@@ -352,7 +355,8 @@ impl Overlay {
 
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
-            let i_edge = anchor_for(layout::island_edge(st, *i));
+            let live_edge = shown.held.filter(|h| h.0 == *i && st.cfg.bar.layout == smooth_core::config::BarLayout::Hybrid).map(|h| h.2).unwrap_or_else(|| layout::island_edge(st, *i));
+            let i_edge = anchor_for(live_edge);
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
@@ -604,10 +608,11 @@ impl Overlay {
             let strip = (2.0 * k).round().max(2.0) as i32;
             match st.cfg.bar.layout {
                 smooth_core::config::BarLayout::Hybrid => {
-                    // Bottom edge (dock/tray) + top-center (Dynamic Island), never blocking window close buttons.
+                    // Bottom edge (dock/tray) + top edge (Dynamic Island & any top-placed islands, leaving top-right window buttons free).
                     v.push((0, self.m.h - strip, self.m.w, self.m.h, 0));
-                    let left = (self.m.w as f32 * 0.28) as i32;
-                    let right = (self.m.w as f32 * 0.72) as i32;
+                    let custom_top = st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
+                    let left = (self.m.w as f32 * if custom_top { 0.04 } else { 0.28 }) as i32;
+                    let right = (self.m.w as f32 * if custom_top { 0.86 } else { 0.72 }) as i32;
                     v.push((left, 0, right, strip, 0));
                 }
                 smooth_core::config::BarLayout::Classic => {
@@ -805,7 +810,7 @@ impl Overlay {
         }
     }
     /// The pointer touches the edge where the bar is hidden: answer at once.
-    pub fn touched(&mut self, st: &State, motion: Motion, x: f32) {
+    pub fn touched(&mut self, top: bool, motion: Motion, x: f32) {
         let time = motion.bloom();
         if time.is_zero() || self.side == Side::Here {
             return;
@@ -814,12 +819,12 @@ impl Overlay {
             self.wake();
             self.hide_at = Some(Instant::now() + time);
         }
-        let _ = self.touch.at(x * self.scale, if st.cfg.bar.edge == Edge::Bottom { self.m.h as f32 } else { 0.0 }, time);
+        let _ = self.touch.at(x * self.scale, if top { 0.0 } else { self.m.h as f32 }, time);
     }
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
-        let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
+        let dy = if layout::island_edge(st, i) == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
     }
     /// Would something of this size show here, with the pointer there on the desktop?

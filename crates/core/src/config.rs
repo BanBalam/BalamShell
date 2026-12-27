@@ -188,12 +188,21 @@ pub struct Look {
     pub album_colour: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IslandPlace {
+    pub edge: Edge,
+    /// Horizontal centre position as a fraction of screen width (`0.0`..=`1.0`).
+    pub x: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
     pub layout: BarLayout,
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// Custom per-island placement set by dragging islands in Hybrid mode.
+    pub places: BTreeMap<Island, IslandPlace>,
     /// Render `Status` as a classic Windows Liquid Glass tray (`^`, keyboard layout, net, vol, 2-line clock/date).
     pub classic_tray: bool,
     pub all_screens: bool,
@@ -343,7 +352,7 @@ impl Default for Look {
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
-            album_colour: true,
+            album_colour: false,
         }
     }
 }
@@ -354,6 +363,7 @@ impl Default for Bar {
             layout: BarLayout::Hybrid,
             edge: Edge::Bottom,
             order: vec![Status, Pill, Apps],
+            places: BTreeMap::new(),
             classic_tray: true,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
@@ -470,6 +480,9 @@ impl Config {
             }
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.05, 0.95) } else { 0.24 };
+        for p in self.bar.places.values_mut() {
+            p.x = if p.x.is_finite() { p.x.clamp(0.0, 1.0) } else { 0.5 };
+        }
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
@@ -577,5 +590,7 @@ mod tests {
         assert_eq!(Config::parse("[look]\ntint = 0.18\nliquid_glass = false\n[bar]\nlayout = \"classic\"\n").look.tint, 0.18);
         assert_eq!(Config::parse("[bar]\nlayout = \"classic\"\n").bar.layout, BarLayout::Classic);
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
+        let p = Config::parse("[bar.places.pill]\nedge = \"bottom\"\nx = 2.5\n");
+        assert_eq!(p.bar.places.get(&Island::Pill), Some(&IslandPlace { edge: Edge::Bottom, x: 1.0 }));
     }
 }

@@ -283,6 +283,9 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
+            if !cfg.bar.places.is_empty() {
+                l.button("Custom island positions", "Restore default top/bottom placement", "Reset", Act::Set(Rc::new(|c| c.bar.places.clear())));
+            }
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);

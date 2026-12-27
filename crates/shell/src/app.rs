@@ -493,7 +493,7 @@ impl App {
 
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
-        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        let bar = self.visible && self.screens.iter().any(|s| s.side == Side::Here && !self.covered.contains(&s.m.id));
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
@@ -533,7 +533,7 @@ impl App {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
         }
-        let dance = self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
+        let dance = self.visible && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave() && !self.covered.contains(&s.m.id));
         let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
         if player != self.listening {
             self.listening = player.clone();
@@ -570,7 +570,7 @@ impl App {
                     Some(What::Widget(i)) => Some(*i),
                     _ => None,
                 };
-                let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+                let bar = self.visible && self.screens.iter().any(|s| s.side == Side::Here && !self.covered.contains(&s.m.id));
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar,
@@ -1499,13 +1499,13 @@ impl App {
         if game != self.game {
             self.game = game;
             if game {
-                self.close(false);
+                // Only close a panel if it lives on a monitor covered by the fullscreen game.
+                if self.shown.panel.as_ref().is_some_and(|p| covered.contains(&p.monitor)) {
+                    self.close(false);
+                }
                 self.take_keys();
             } else {
                 self.take_over();
-            }
-            for s in &self.screens {
-                s.vanish(game);
             }
             self.dirty |= topic::CLOCK;
         }
@@ -1530,7 +1530,11 @@ impl App {
     pub fn aside(&mut self) {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
-            let full = self.covered.contains(&id) || self.game && self.covered.is_empty();
+            // Fullscreen isolation is strictly per monitor: a fullscreen game on monitor A never hides
+            // the desktop bar on monitor B, and never wakes on monitor A even when the pointer hits the edge.
+            let full = self.covered.contains(&id);
+            let modal_here = self.shown.panel.as_ref().is_some_and(|p| p.monitor == id && matches!(p.what, What::Start | What::Switcher));
+            self.screens[n].vanish(self.game && full && !modal_here);
             self.screens[n].keep_off(&self.st, full);
             let s = &self.screens[n];
             let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
@@ -1549,7 +1553,7 @@ impl App {
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
             let side = Side::of(Scene {
                 away,
-                revealed: self.revealed == Some(id),
+                revealed: !full && self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full),
@@ -1593,9 +1597,11 @@ impl App {
         match self.st.cfg.bar.layout {
             smooth_core::config::BarLayout::Hybrid => {
                 let bottom = s.m.y + s.m.h - y;
-                // Only wake from the top edge near the centre (Dynamic Island), leaving window buttons untouched.
+                // Wake from top edge over top-placed islands while leaving top-right window close buttons free.
                 let rel_x = (x - s.m.x) as f32 / s.m.w.max(1) as f32;
-                let top = if (0.25..=0.75).contains(&rel_x) { y - s.m.y } else { i32::MAX };
+                let custom_top = self.st.cfg.bar.places.values().any(|p| p.edge == Edge::Top);
+                let top_zone = if custom_top { 0.04..=0.86 } else { 0.25..=0.75 };
+                let top = if top_zone.contains(&rel_x) { y - s.m.y } else { i32::MAX };
                 Some(bottom.min(top))
             }
             smooth_core::config::BarLayout::Classic => Some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y }),
@@ -1826,11 +1832,7 @@ impl App {
             }
         }
         self.before = 0;
-        if self.game {
-            if let Some(screen) = self.screen(p.monitor) {
-                screen.vanish(true);
-            }
-        }
+        self.aside();
     }
     pub fn forget_password(&mut self) {
         self.st.wifi_ask = None;
@@ -2321,6 +2323,19 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_monitor_fullscreen_keeps_desktop_monitor_active() {
+        // Monitor 1 has a fullscreen game (covered = true) while Monitor 2 shows only the desktop.
+        let m1 = Side::of(Scene { away: true, revealed: false, used: false, middle: false, news: false });
+        let m2 = Side::of(Scene { away: false, revealed: false, used: false, middle: false, news: false });
+        assert_eq!(m1, Side::Gone);
+        assert_eq!(m2, Side::Here);
+        // Monitor 1 has a maximized app (reached) while Monitor 2 has only the desktop.
+        let m1_app = Side::of(Scene { away: true, revealed: false, used: false, middle: false, news: false });
+        let m2_desk = Side::of(Scene { away: false, revealed: false, used: false, middle: false, news: false });
+        assert_eq!((m1_app, m2_desk), (Side::Gone, Side::Here));
+    }
 
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {
