@@ -210,6 +210,8 @@ pub enum TrayStyle {
 pub struct Bar {
     pub layout: BarLayout,
     pub edge: Edge,
+    /// Attach the top pill flush to the top edge as a hover-expanding notch.
+    pub notch: bool,
     pub order: Vec<Island>,
     /// Custom per-island placement set by dragging islands in Hybrid mode.
     pub places: BTreeMap<Island, IslandPlace>,
@@ -374,6 +376,7 @@ impl Default for Bar {
         Self {
             layout: BarLayout::Hybrid,
             edge: Edge::Bottom,
+            notch: true,
             order: vec![Status, Pill, Apps],
             places: BTreeMap::new(),
             classic_tray: true,
@@ -537,6 +540,8 @@ mod tests {
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
+        assert!(Config::parse("[bar]\nall_screens = false").bar.notch);
+        c.bar.notch = false;
         c.bar.floating_panels = true;
         c.bar.tray_style = TrayStyle::Inline;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));

@@ -257,6 +257,7 @@ fn rows(l: &mut List, p: Page) {
             if cfg.bar.layout == BarLayout::Classic {
                 l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             }
+            l.toggle(tr("Top notch"), tr("Attach the pill to the top edge and expand on hover"), cfg.bar.notch, |c| c.bar.notch ^= true);
             l.toggle(tr("Classic Windows tray"), "", cfg.bar.classic_tray, |c| c.bar.classic_tray ^= true);
             if cfg.bar.classic_tray {
                 l.pick(tr("Tray icons"), "", picks!(cfg.bar.tray_style, bar.tray_style; tr("Popup (^)") => TrayStyle::Chevron, tr("Inline") => TrayStyle::Inline));

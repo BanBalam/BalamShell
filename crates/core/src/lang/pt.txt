@@ -574,3 +574,6 @@ Popup (^) = Menu (^)
 Inline = Na barra
 Custom island positions = Posição personalizada das ilhas
 Reset = Redefinir
+Top notch = Notch superior
+Attach the pill to the top edge and expand on hover = Fixa a pílula na borda superior e expande ao passar o cursor
+Nothing playing = Nada tocando

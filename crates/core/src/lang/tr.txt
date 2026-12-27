@@ -573,3 +573,6 @@ Popup (^) = Menü (^)
 Inline = Çubukta
 Custom island positions = Özel ada konumları
 Reset = Sıfırla
+Top notch = Üst çentik
+Attach the pill to the top edge and expand on hover = Hapı üst kenara sabitler ve üzerine gelince genişletir
+Nothing playing = Hiçbir şey çalmıyor

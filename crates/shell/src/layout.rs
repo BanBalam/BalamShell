@@ -22,6 +22,11 @@ pub fn island_edge(st: &State, i: Island) -> Edge {
     }
 }
 
+/// True when the Dynamic Island is configured as a top-edge screen notch.
+pub fn notch_active(st: &State) -> bool {
+    st.cfg.bar.notch && island_edge(st, Island::Pill) == Edge::Top
+}
+
 /// Which edge a point `from` is closer to when placing popovers/menus.
 pub fn edge_for(st: &State, ctx: Ctx, from: Rect) -> Edge {
     match st.cfg.bar.layout {
@@ -57,15 +62,18 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
     let mut out = Vec::new();
     let places = &st.cfg.bar.places;
 
-    // 1. Dynamic Island (Pill): defaults to top center, or uses custom drag placement.
+    // 1. Dynamic Island / Top Notch (Pill): defaults to top center, or uses custom drag placement.
     let (pill_w, pill_h) = match grown {
         Some((Island::Pill, s)) => s,
         _ => bar::size(st, sh, *ctx, Island::Pill),
     };
-    let pill_r = match places.get(&Island::Pill) {
+    let mut pill_r = match places.get(&Island::Pill) {
         Some(p) => placed_rect(*ctx, p.edge, p.x, pill_w, pill_h),
         None => placed_rect(*ctx, Edge::Top, 0.5, pill_w, pill_h),
     };
+    if notch_active(st) {
+        pill_r.y = 0.0;
+    }
     out.push((Island::Pill, pill_r));
 
     // 2. System Tray (Status) + optional ShowDesktop corner button.
@@ -208,7 +216,14 @@ fn islands_classic(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island
             _ => bar::H,
         };
         // Panels grow away from the edge.
-        (p.kind, rect(p.x, if bottom { line + rest / 2.0 - h } else { line - rest / 2.0 }, p.w, h))
+        let y = if p.kind == Island::Pill && notch_active(st) {
+            0.0
+        } else if bottom {
+            line + rest / 2.0 - h
+        } else {
+            line - rest / 2.0
+        };
+        (p.kind, rect(p.x, y, p.w, h))
     };
     placed.into_iter().map(place).collect()
 }
@@ -350,12 +365,18 @@ mod tests {
         let pill = v.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
         let apps = v.iter().find(|(i, _)| *i == Island::Apps).unwrap().1;
         let status = v.iter().find(|(i, _)| *i == Island::Status).unwrap().1;
-        assert!(pill.y < 30.0, "pill at top: {pill:?}");
+        assert_eq!(pill.y, 0.0, "notch flush at top edge: {pill:?}");
         assert!((pill.cx() - 960.0).abs() <= 2.0, "pill centered: {pill:?}");
         assert!(apps.bottom() > 1050.0, "apps at bottom: {apps:?}");
         assert!((apps.cx() - 960.0).abs() <= 2.0, "apps centered: {apps:?}");
         assert!(status.right() >= 1920.0 - MARGIN - 2.0 && status.bottom() > 1050.0, "status bottom-right: {status:?}");
         assert!(apps.right() < status.x, "dock clears status tray");
+        let grown = islands(&st, &sh, &mut ctx, Some((Island::Pill, (548.0, 248.0))));
+        let notch_open = grown.iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+        assert_eq!(notch_open.y, 0.0, "expanded notch stays flush at top: {notch_open:?}");
+        st.cfg.bar.notch = false;
+        let floating = islands(&st, &sh, &mut ctx, None).into_iter().find(|(i, _)| *i == Island::Pill).unwrap().1;
+        assert!(floating.y > 0.0 && floating.y < 30.0, "classic floating pill keeps top margin: {floating:?}");
     }
     #[test]
     fn custom_island_places_override_hybrid_positions() {

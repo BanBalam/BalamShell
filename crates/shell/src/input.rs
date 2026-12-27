@@ -306,7 +306,7 @@ impl App {
                     self.after(Tick::Tip, 50);
                 }
                 _ if over_it => self.cancel(Tick::Unhover),
-                _ => self.after(Tick::Unhover, 260),
+                _ => self.after(Tick::Unhover, 240),
             }
             if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
                 self.after(Tick::Tip, rest);
@@ -314,6 +314,9 @@ impl App {
         } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
             // Long enough for a pointer that only passes by.
             self.after(Tick::Tip, 140);
+        } else if self.shown.panel.is_none() && crate::layout::notch_active(&self.st) && matches!(hit, Some((_, Slot::Bar(Island::Pill), _))) {
+            // Top notch expands smoothly when pointed at, after a brief intentional dwell.
+            self.after(Tick::Tip, if calling { 320 } else { 180 });
         } else if windows.is_some() && self.shown.panel.is_none() {
             // Live window preview opens snappily on hover so dragging between monitors feels immediate.
             self.after(Tick::Tip, if calling { 600 } else { 220 });
@@ -346,6 +349,10 @@ impl App {
         }
         if matches!(s.act, Act::Open(What::Shot)) && self.shown.panel.is_none() {
             return self.open_soft(What::Shot, mon, r);
+        }
+        if crate::layout::notch_active(&self.st) && slot == Slot::Bar(Island::Pill) && self.shown.panel.is_none() {
+            self.prepare_notch_home();
+            return self.open_soft(What::Home, mon, r);
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
             if self.soft {

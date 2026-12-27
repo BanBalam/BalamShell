@@ -571,3 +571,6 @@ Popup (^) = Nabídka (^)
 Inline = Na liště
 Custom island positions = Vlastní poloha ostrůvků
 Reset = Obnovit
+Top notch = Horní výřez
+Attach the pill to the top edge and expand on hover = Připne pilulku k hornímu okraji a rozbalí ji po najetí
+Nothing playing = Nic nehraje

@@ -573,3 +573,6 @@ Popup (^) = ポップアップ (^)
 Inline = バーに表示
 Custom island positions = アイランド位置のカスタム設定
 Reset = リセット
+Top notch = トップノッチ
+Attach the pill to the top edge and expand on hover = ピルを上端に固定し、ポインターを重ねると展開します
+Nothing playing = 再生中のメディアはありません

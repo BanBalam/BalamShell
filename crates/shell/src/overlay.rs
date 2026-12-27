@@ -46,7 +46,7 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
-    if st.cfg.bar.floating_panels {
+    if st.cfg.bar.floating_panels && !(layout::notch_active(st) && panel_owner(w) == Some(Island::Pill)) {
         None
     } else {
         panel_owner(w)
@@ -343,7 +343,15 @@ impl Overlay {
             if let Some(p) = places.iter_mut().find(|p| p.0 == i) {
                 p.1.x = (x - p.1.w / 2.0).clamp(layout::MARGIN, (self.ctx.w - p.1.w - layout::MARGIN).max(layout::MARGIN));
                 if st.cfg.bar.layout == smooth_core::config::BarLayout::Hybrid {
-                    p.1.y = if edge == Edge::Top { layout::MARGIN + 2.0 } else { (self.ctx.h - layout::MARGIN - p.1.h).max(layout::MARGIN) };
+                    p.1.y = if edge == Edge::Top {
+                        if i == Island::Pill && st.cfg.bar.notch {
+                            0.0
+                        } else {
+                            layout::MARGIN + 2.0
+                        }
+                    } else {
+                        (self.ctx.h - layout::MARGIN - p.1.h).max(layout::MARGIN)
+                    };
                 }
             }
         }
@@ -356,11 +364,13 @@ impl Overlay {
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let live_edge = shown.held.filter(|h| h.0 == *i && st.cfg.bar.layout == smooth_core::config::BarLayout::Hybrid).map(|h| h.2).unwrap_or_else(|| layout::island_edge(st, *i));
+            let top_attached = *i == Island::Pill && st.cfg.bar.notch && live_edge == Edge::Top;
             let i_edge = anchor_for(live_edge);
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
+                    s.glass.set_top_attached(top_attached)?;
                     s.glass.set_anchor(i_edge.0, i_edge.1)?;
                     let held = shown.held.is_some_and(|h| h.0 == *i);
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
@@ -386,6 +396,7 @@ impl Overlay {
                 }
                 None => {
                     let s = Surface::new(&cx, &self.style, size, &what, *r, i_edge)?;
+                    s.glass.set_top_attached(top_attached)?;
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
                     if first || !self.side.shows(*i) {
@@ -628,6 +639,10 @@ impl Overlay {
         }
         for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
             let r = px(s.rect, k);
+            if s.rect.y <= 0.5 {
+                // Keep the flat upper half of a top-attached notch clickable right up to `y = 0`.
+                v.push((r.x as i32, 0, r.right() as i32, r.cy() as i32, 0));
+            }
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
         if v != self.region {
@@ -814,6 +829,9 @@ impl Overlay {
     }
     /// An island rises to meet the pointer.
     pub fn lift(&self, st: &State, i: Island, up: bool, motion: Motion) {
+        if i == Island::Pill && layout::notch_active(st) {
+            return;
+        }
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
         let dy = if layout::island_edge(st, i) == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
@@ -1004,6 +1022,7 @@ mod tests {
     fn floating_panels_leave_their_islands_in_place() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
+        st.cfg.bar.notch = false;
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
             for what in [What::Start, What::Home, What::Clips, What::Code, What::Shot, What::Update] {
@@ -1012,6 +1031,10 @@ mod tests {
             assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), (!floating).then_some(Island::Status));
             assert_eq!(grows_from(&st, &What::Widget(Island::Github)), None);
         }
+        st.cfg.bar.notch = true;
+        st.cfg.bar.floating_panels = true;
+        assert_eq!(grows_from(&st, &What::Home), Some(Island::Pill));
+        assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), None);
     }
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {

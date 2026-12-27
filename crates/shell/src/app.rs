@@ -610,7 +610,7 @@ impl App {
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
-                if self.soft {
+                if self.soft && self.shown.menu.is_none() && matches!(self.grab, crate::input::Grab::None) {
                     self.close(false);
                 }
             }
@@ -1558,16 +1558,18 @@ impl App {
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
-            // A screenshot preview can float above the pill while the other islands stay hidden.
+            // A screenshot preview or the top notch can open above apps without pulling up the dock.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
+            let notch_open = crate::layout::notch_active(&self.st) && panel.is_some() && self.panel() == Some(&What::Home);
+            let notch_idle = crate::layout::notch_active(&self.st) && !full && self.st.cfg.bar.hide != Hide::Always;
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
             let side = Side::of(Scene {
                 away,
                 revealed: !full && self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                used: panel == Some(false) && !shot && !notch_open || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(full),
+                news: pointed || shot || notch_open || notch_idle || self.news(full),
             });
             if s.side != side {
                 let from = self.along(&self.screens[n]);
@@ -1742,6 +1744,19 @@ impl App {
             }
         }
     }
+    /// Refresh clock/date and choose a smart default tab when opening the top notch.
+    pub fn prepare_notch_home(&mut self) {
+        self.st.day = self.st.today();
+        self.st.now = util::local_now();
+        if crate::layout::notch_active(&self.st) {
+            let h = &self.st.cfg.home;
+            if h.timer && (self.st.timer.is_some() || self.st.stopwatch.is_some()) {
+                self.st.tab = Tab::Timer;
+            } else if h.media && self.st.track.is_some() {
+                self.st.tab = Tab::Media;
+            }
+        }
+    }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
         self.shown.panel = Some(Panel { what, monitor, from });
@@ -1765,10 +1780,7 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
-            What::Home => {
-                self.st.day = self.st.today();
-                self.st.now = util::local_now();
-            }
+            What::Home => self.prepare_notch_home(),
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);
                 let _ = self.to.light.send(power::Cmd::Refresh);

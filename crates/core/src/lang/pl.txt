@@ -570,3 +570,6 @@ Popup (^) = Menu (^)
 Inline = Na pasku
 Custom island positions = Własne położenie wysp
 Reset = Przywróć
+Top notch = Górny notch
+Attach the pill to the top edge and expand on hover = Przypina pigułkę do górnej krawędzi i rozwija po najechaniu
+Nothing playing = Nic nie gra

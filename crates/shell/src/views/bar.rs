@@ -14,6 +14,8 @@ use smooth_core::{rect, tokens, Rect};
 pub const H: f32 = tokens::BAR_H;
 pub const DOCK_H: f32 = tokens::DOCK_H;
 pub const PILL_H: f32 = tokens::PILL_H;
+pub const NOTCH_H: f32 = 34.0;
+pub const NOTCH_TOAST_H: f32 = 54.0;
 pub const SLOT: f32 = tokens::DOCK_SLOT;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -66,9 +68,16 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     (f.x.ceil(), h)
 }
 pub fn pill_height(st: &State) -> f32 {
-    match st.pill() {
-        Pill::Toast => tokens::PILL_TOAST_H,
-        _ => PILL_H,
+    if crate::layout::notch_active(st) {
+        match st.pill() {
+            Pill::Toast => NOTCH_TOAST_H,
+            _ => NOTCH_H,
+        }
+    } else {
+        match st.pill() {
+            Pill::Toast => tokens::PILL_TOAST_H,
+            _ => PILL_H,
+        }
     }
 }
 pub fn draw(ui: &mut Ui, i: Island) {
@@ -618,11 +627,16 @@ pub fn music_color(st: &State) -> Color {
 /// Where the picture of a screenshot sits in the pill.
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
-    let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
+    let ph = pill_height(st);
+    let sh = (ph - 10.0).clamp(20.0, SHOT_H);
+    let w = (sh * p.w as f32 / p.h.max(1) as f32).clamp(sh, 64.0).round();
+    Some(rect(SHOT_GAP, (ph - sh) / 2.0, w, sh))
 }
 
 fn pill(f: &mut Flow, st: &State) {
+    if crate::layout::notch_active(st) {
+        return notch_pill(f, st);
+    }
     let c = f.c;
     match st.pill() {
         Pill::Idle => {
@@ -826,6 +840,198 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(18.0);
         }
     }
+}
+
+/// Sleek top-edge De-Bland-style compact notch (`34px` resting height).
+fn notch_pill(f: &mut Flow, st: &State) {
+    let c = f.c;
+    match st.pill() {
+        Pill::Idle => {
+            f.gap(14.0);
+            if let Some(w) = &st.weather {
+                f.text(sky_glyph(w.sky, w.day), 12.5, 400, c.text);
+                f.gap(4.0);
+                f.text(&degrees(st, w.temp), 12.5, 600, c.text);
+                f.gap(10.0);
+                f.add(1.0, |ui, r| ui.p.fill(rect(r.x, r.y + 10.0, 1.0, r.h - 20.0), 0.5, c.line));
+                f.gap(10.0);
+            } else {
+                f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.accent));
+                f.gap(8.0);
+            }
+            f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 12.5, 600, c.text);
+            if st.unread() > 0 {
+                f.gap(8.0);
+                f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, c.accent));
+            }
+            f.gap(14.0);
+        }
+        Pill::Media => {
+            let Some(t) = &st.track else { return };
+            f.gap(8.0);
+            f.add(22.0, |ui, r| {
+                let r = r.center(22.0, 22.0);
+                match &st.cover {
+                    Some(k) => ui.p.image(&k.1, r, 11.0, 1.0),
+                    None => ui.picture(&IconRef::App(t.app.clone()), r),
+                }
+            });
+            f.gap(9.0);
+            let w = f.sh.measure(&t.title, 12.5, 600, None).0.ceil() + 2.0;
+            f.add(w.clamp(56.0, 156.0), |ui, r| {
+                let full = ui.p.measure(&t.title, 12.5, 600);
+                let style = Ui::style(12.5, 600, c.text, Align::Left);
+                if full > r.w && st.cfg.look.marquee && st.look.animations {
+                    ui.out.marquee = Some((r, t.title.clone(), style));
+                } else {
+                    ui.p.text(&t.title, r, style);
+                }
+            });
+            f.gap(10.0);
+            f.add(24.0, |ui, r| ui.out.wave = Some((r.center(24.0, 16.0), music_color(st))));
+            f.gap(10.0);
+        }
+        Pill::Volume => {
+            let v = if st.sound.muted { 0.0 } else { st.sound.volume };
+            f.gap(14.0);
+            f.icon(volume_glyph(st), 14.0, c.text);
+            f.gap(10.0);
+            f.add(132.0, |ui, r| {
+                if c.finish == GlassFinish::Brutalist {
+                    let b = rect(r.x, r.cy() - 4.0, r.w, 8.0);
+                    ui.p.fill(b, 4.0, c.raised);
+                    let fw = (b.w * v).max(if v > 0.0 { 8.0 } else { 0.0 });
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 4.0, c.highlight);
+                    ui.p.stroke(b, 4.0, 1.5, c.ink);
+                } else {
+                    let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
+                    ui.p.fill(b, 3.0, c.track);
+                    let fw = (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 });
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), 3.0, c.accent);
+                    let kx = (b.x + fw).clamp(b.x + 4.0, b.right() - 4.0);
+                    ui.p.circle(kx, b.cy(), 4.5, Color::WHITE);
+                }
+            });
+            f.gap(10.0);
+            f.sized(&percent(v), "100%", 12.0, if c.finish == GlassFinish::Brutalist { 700 } else { 600 }, c.text);
+            f.gap(14.0);
+        }
+        Pill::Timer => {
+            let Some(t) = &st.timer else { return };
+            let left = t.left().as_secs_f32();
+            notch_counter(f, &stopwatch(left.ceil() as i64), &stopwatch(t.total), left / t.total.max(1) as f32, t.paused.is_none(), Act::TimerPause, Act::TimerStop);
+        }
+        Pill::Stopwatch => {
+            let Some(sw) = &st.stopwatch else { return };
+            let secs = sw.elapsed().as_secs() as i64;
+            let ring_v = ((sw.elapsed().as_secs_f32() % 60.0) / 60.0).max(0.03);
+            notch_counter(f, &stopwatch(secs), if secs >= 3600 { "00:00:00" } else { "00:00" }, ring_v, sw.running, Act::StopwatchToggle, Act::StopwatchReset);
+        }
+        Pill::Toast => {
+            let Some(Toast { note: n, .. }) = &st.toast else { return };
+            f.gap(14.0);
+            f.add(28.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(28.0, 28.0)),
+                Some(picked) => ui.p.fill(r.center(26.0, 26.0), 8.0, picked),
+                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(22.0, 22.0)),
+                None => ui.p.icon(g::BELL, r, 17.0, c.dim),
+            });
+            f.gap(10.0);
+            let body = n.body.replace('\n', " · ");
+            let w = f.sh.measure(&n.title, 13.0, 600, None).0.max(f.sh.measure(&body, 12.0, 400, None).0).clamp(140.0, 310.0).ceil() + 2.0;
+            f.add(w, |ui, r| {
+                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 8.0, r.w, 19.0), 13.0, 600, c.text);
+                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 27.0, r.w, 17.0), 12.0, 400, c.dim);
+            });
+            f.gap(6.0);
+            f.add(26.0, |ui, r| {
+                ui.icon_button(r.center(24.0, 24.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+            });
+            f.gap(10.0);
+        }
+        Pill::Agents => {
+            let list = st.busy_agents();
+            let Some(a) = list.first() else { return };
+            let waits = a.phase.waits();
+            f.gap(10.0);
+            f.add(20.0, |ui, r| match st.t3() {
+                Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(20.0, 20.0)),
+                None => ui.p.icon(g::CODE, r, 14.0, c.dim),
+            });
+            f.gap(8.0);
+            let n = list.len() as u64;
+            let title = match n {
+                1 => format!("{} · {}", a.title, doing(a.phase)),
+                _ if waits => plural(n, "agent waits for you", "agents wait for you"),
+                _ => plural(n, "agent at work", "agents at work"),
+            };
+            let w = f.sh.measure(&title, 12.5, 600, None).0.ceil() + 2.0;
+            f.add(w.clamp(60.0, 220.0), |ui, r| ui.text(&title, r, 12.5, 600, if waits { c.warn } else { c.text }));
+            f.gap(12.0);
+        }
+        Pill::Shot => {
+            let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
+            f.gap(SHOT_GAP);
+            f.add(place.w, |ui, r| {
+                let r = r.center(place.w, place.h);
+                match item.face().and_then(|p| st.icon(&format!("{}{p}", crate::icons::BIG))) {
+                    Some(b) if !shot.away => {
+                        ui.p.image(&b, r, 6.0, 1.0);
+                        ui.p.stroke(r, 6.0, 1.0, c.line);
+                    }
+                    _ => ui.p.fill(r, 6.0, c.track),
+                }
+            });
+            f.gap(9.0);
+            let title = tr("Screenshot");
+            let w = f.sh.measure(title, 12.5, 600, None).0.ceil() + 2.0;
+            f.add(w, |ui, r| ui.text(title, r, 12.5, 600, c.text));
+            f.gap(14.0);
+        }
+        Pill::Code => {
+            let Some(k) = &st.code else { return };
+            f.gap(14.0);
+            f.icon(g::KEY, 13.0, c.dim);
+            f.gap(7.0);
+            f.text(&spaced(&k.digits), 14.0, 600, c.text);
+            f.gap(8.0);
+            f.icon(if k.copied { g::CHECK } else { g::COPY }, 13.0, if k.copied { c.good } else { c.dim });
+            f.gap(14.0);
+        }
+        Pill::Next(start, title) => {
+            let min = (start - st.now + 59) / 60;
+            f.gap(12.0);
+            f.icon(g::CALENDAR, 13.0, c.accent);
+            f.gap(8.0);
+            let w = f.sh.measure(&title, 12.5, 600, None).0.min(180.0).ceil() + 1.0;
+            f.add(w, |ui, r| ui.text(&title, r, 12.5, 600, c.text));
+            f.gap(7.0);
+            f.text(&if min > 0 { tr("in {}").replace("{}", &format!("{min} {}", tr("min"))) } else { tr("now").to_string() }, 12.0, 400, c.dim);
+            f.gap(14.0);
+        }
+    }
+}
+
+fn notch_counter(f: &mut Flow, text: &str, like: &str, ring_v: f32, running: bool, toggle: Act, stop: Act) {
+    let c = f.c;
+    f.gap(10.0);
+    f.add(20.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 8.5, 2.4, ring_v, c.warn, c.track));
+    f.gap(8.0);
+    f.sized(text, like, 13.5, 600, c.text);
+    f.gap(8.0);
+    let btn = |f: &mut Flow, gl: char, label: &str, col: Color, act: Act| {
+        f.add(24.0, |ui, r| {
+            let r = r.center(22.0, 22.0);
+            ui.p.fill(r, 11.0, c.track);
+            ui.p.icon(gl, r, 10.0, col);
+            ui.spot(r, label, 11.0, act);
+        });
+    };
+    let (gl, label) = if running { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Resume")) };
+    btn(f, gl, label, c.text, toggle);
+    f.gap(4.0);
+    btn(f, g::CLOSE, tr("End"), c.dim, stop);
+    f.gap(8.0);
 }
 
 /// Shared Dynamic Island counter layout for both Timer and Stopwatch.

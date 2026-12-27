@@ -572,3 +572,6 @@ Popup (^) = 팝업 (^)
 Inline = 표시줄에 표시
 Custom island positions = 사용자 지정 아일랜드 위치
 Reset = 초기화
+Top notch = 상단 노치
+Attach the pill to the top edge and expand on hover = 필을 화면 상단에 고정하고 마우스를 올리면 펼칩니다
+Nothing playing = 재생 중인 항목 없음

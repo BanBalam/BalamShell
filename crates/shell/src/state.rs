@@ -97,10 +97,13 @@ impl Page {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
+    Media,
+    Timer,
     #[default]
     Stash,
     Todo,
     Notes,
+    Calendar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

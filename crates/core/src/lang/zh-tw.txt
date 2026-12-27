@@ -573,3 +573,6 @@ Popup (^) = 彈出選單 (^)
 Inline = 顯示在列上
 Custom island positions = 自訂島嶼位置
 Reset = 重設
+Top notch = 頂部瀏海
+Attach the pill to the top edge and expand on hover = 將膠囊吸附到頂部邊緣並在懸停時展開
+Nothing playing = 目前未播放

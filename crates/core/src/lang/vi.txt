@@ -574,3 +574,6 @@ Popup (^) = Menu (^)
 Inline = Trên thanh
 Custom island positions = Vị trí đảo tùy chỉnh
 Reset = Đặt lại
+Top notch = Tai thỏ trên cùng
+Attach the pill to the top edge and expand on hover = Gắn viên thuốc vào cạnh trên và mở rộng khi di chuột
+Nothing playing = Không có gì đang phát

@@ -571,3 +571,6 @@ Popup (^) = Menü (^)
 Inline = A sávon
 Custom island positions = Egyéni szigetpozíciók
 Reset = Visszaállítás
+Top notch = Felső notch
+Attach the pill to the top edge and expand on hover = A felső élhez rögzíti a kapszulát, és rámutatáskor kinyitja
+Nothing playing = Semmi sem szól
