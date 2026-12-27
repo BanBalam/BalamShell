@@ -1375,9 +1375,10 @@ impl App {
             taskbar::finish(Duration::from_millis(300));
             tray::start(self.link.post(Msg::Tray));
         } else if on {
-            tray::stop();
             taskbar::give_back(Duration::ZERO);
-            self.st.tray.clear();
+            // Keep our pass-through tray proxy active so background apps (Discord, Steam, etc.)
+            // appear in Balam Shell even while running alongside the Windows taskbar.
+            tray::start(self.link.post(Msg::Tray));
         }
         self.reserve();
     }

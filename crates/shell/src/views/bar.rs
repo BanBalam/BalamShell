@@ -292,10 +292,28 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let clock_menu = || Act::Open(What::Menu(Menu::Clock));
             if st.cfg.bar.classic_tray {
                 // Classic Windows tray inside a Liquid Glass capsule:
-                // [ ^ ]  [ ESP / INTL ]  [ Net ] [ Vol ]  [ 4:14 p.m. / 26/12/2026 ]
-                chunk(f, tr("In the background"), String::new(), Act::Toggle(What::Quick(Quick::Tray)), bar_menu(), &mut |f| {
-                    f.icon(g::UP, 12.0, c.dim);
-                });
+                // [ ^ or inline icons ]  [ ESP / INTL ]  [ Net ] [ Vol ]  [ 4:14 p.m. / 26/12/2026 ]
+                match st.cfg.bar.tray_style {
+                    smooth_core::config::TrayStyle::Chevron => {
+                        chunk(f, tr("In the background"), String::new(), Act::Toggle(What::Quick(Quick::TrayPopup)), bar_menu(), &mut |f| {
+                            f.icon(g::UP, 12.0, c.dim);
+                        });
+                    }
+                    smooth_core::config::TrayStyle::Inline => {
+                        let active: Vec<usize> = st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect();
+                        const MAX_INLINE: usize = 6;
+                        for i in active.iter().copied().take(MAX_INLINE) {
+                            f.add(28.0, |ui, r| super::quick::tray_icon(ui, i, r.center(28.0, 30.0)));
+                        }
+                        if active.len() > MAX_INLINE {
+                            chunk(f, tr("In the background"), String::new(), Act::Toggle(What::Quick(Quick::TrayPopup)), bar_menu(), &mut |f| {
+                                f.icon(g::UP, 12.0, c.dim);
+                            });
+                        } else if !active.is_empty() {
+                            f.gap(4.0);
+                        }
+                    }
+                }
                 let (kl_top, kl_sub) = &st.keyboard_layout;
                 let kl_w = f.sh.measure(kl_top, 11.0, 600, None).0.max(f.sh.measure(kl_sub, 10.5, 400, None).0).max(28.0).ceil() + 2.0;
                 chunk(f, tr("Language"), format!("{kl_top} {kl_sub}"), Act::CycleKeyboardLayout, bar_menu(), &mut |f| {

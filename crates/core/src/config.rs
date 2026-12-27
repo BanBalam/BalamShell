@@ -195,6 +195,16 @@ pub struct IslandPlace {
     pub x: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayStyle {
+    /// Compact `^` chevron that opens the interactive tray overflow popup.
+    #[default]
+    Chevron,
+    /// Replaces the `^` chevron directly with active background tray icons on the bar.
+    Inline,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
@@ -205,6 +215,8 @@ pub struct Bar {
     pub places: BTreeMap<Island, IslandPlace>,
     /// Render `Status` as a classic Windows Liquid Glass tray (`^`, keyboard layout, net, vol, 2-line clock/date).
     pub classic_tray: bool,
+    /// Show background tray icons behind the `^` popup or inline on the bar.
+    pub tray_style: TrayStyle,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -365,6 +377,7 @@ impl Default for Bar {
             order: vec![Status, Pill, Apps],
             places: BTreeMap::new(),
             classic_tray: true,
+            tray_style: TrayStyle::Chevron,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -525,6 +538,7 @@ mod tests {
         c.bar.pins = Some(vec!["a".into()]);
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
+        c.bar.tray_style = TrayStyle::Inline;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);

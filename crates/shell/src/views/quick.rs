@@ -59,6 +59,11 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
+        Quick::TrayPopup => {
+            let rows = tray(st).len().div_ceil(5).max(1) as f32;
+            let h = (PAD * 2.0 + 36.0 + rows * 44.0).min(360.0);
+            return (252.0, h.min(ctx.h - 24.0));
+        }
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
         Quick::Project => PAD * 2.0 + 48.0 + 4.0 * 44.0 + 12.0 + 36.0,
@@ -81,6 +86,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
                 ui.out.body = Some((a, n as f32 * 46.0));
             }
         }
+        Quick::TrayPopup => tray_popup(ui, a),
         Quick::Wifi => wifi(ui, a),
         Quick::Bluetooth => bluetooth(ui, a),
         Quick::Sound => {
@@ -92,6 +98,23 @@ pub fn draw(ui: &mut Ui, q: Quick) {
         Quick::Power => power(ui, a),
         Quick::Project => project(ui, a),
         Quick::Accessibility => accessibility(ui, a),
+    }
+}
+
+fn tray_popup(ui: &mut Ui, mut a: Rect) {
+    let mut head = a.cut_top(28.0);
+    a.cut_top(8.0);
+    ui.icon_button(head.cut_right(28.0).center(26.0, 26.0), g::CLOSE, tr("Close"), Act::Close);
+    ui.text(tr("In the background"), head, 13.0, 600, ui.c.dim);
+    let icons = tray(ui.st);
+    if icons.is_empty() {
+        ui.center(tr("No tray icons"), a, 13.0, 400, ui.c.dim);
+        return;
+    }
+    for row in icons.chunks(5) {
+        for (i, r) in row.iter().zip(a.cut_top(44.0).columns(5, 0.0)) {
+            tray_icon(ui, *i, r.center(40.0, 40.0));
+        }
     }
 }
 

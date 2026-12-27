@@ -262,6 +262,13 @@ fn rows(l: &mut List, p: Page) {
                 l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             }
             l.toggle("Classic Windows tray", "Show ^ tray chevron, keyboard layout, and 2-line clock/date", cfg.bar.classic_tray, |c| c.bar.classic_tray ^= true);
+            if cfg.bar.classic_tray {
+                l.pick(
+                    tr("Tray icons"),
+                    "Show background app icons inside the ^ popup or directly on the bar",
+                    picks!(cfg.bar.tray_style, bar.tray_style; "Popup (^)" => TrayStyle::Chevron, "Inline" => TrayStyle::Inline),
+                );
+            }
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
                 l.pick(
