@@ -708,7 +708,7 @@ impl App {
             Tick::TrayClick => {
                 self.tray_click = None;
                 let ours = self.screens.iter().any(|s| s.input == wins::foreground());
-                if !ours && !self.soft && self.tray_menu.is_none() && self.panel().is_some_and(|p| matches!(p, What::Quick(_))) {
+                if !ours && !self.soft && !self.in_tray_menu() && self.panel().is_some_and(|p| matches!(p, What::Quick(_))) {
                     self.close(false);
                 }
             }
@@ -1999,7 +1999,7 @@ impl App {
     }
     /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
     fn tray_in_panel(&self) -> bool {
-        self.panel() == Some(&What::Quick(Quick::Main))
+        matches!(self.panel(), Some(What::Quick(Quick::Main | Quick::TrayPopup)))
     }
     /// A tray app can only take focus for its menu if the foreground app grants it. Until the menu is gone the bar stays
     /// below it.
@@ -2013,7 +2013,7 @@ impl App {
         }
         self.tray_menu = Some(TrayMenu { window, pid, input, focus: MenuFocus::Waiting });
         // On the bar nothing waits to be closed, so a slow program may take its time.
-        self.later(Tick::TrayMenu, if panel { 500 } else { 3000 });
+        self.later(Tick::TrayMenu, if panel { 800 } else { 3000 });
     }
 
     pub fn resume_tray_input(&mut self, input: isize) {

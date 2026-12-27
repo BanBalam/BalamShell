@@ -11,7 +11,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, SendInput, INPUT, INPUT_MOUSE};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -158,8 +158,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
             true
         }),
         SETVERSION => at.map(|i| {
+            let changed = list[i].version != r.version;
             list[i].version = r.version;
-            false
+            changed
         }),
         ADD | MODIFY => {
             if r.what == MODIFY && at.is_none() {
@@ -538,6 +539,25 @@ pub enum Click {
     Middle,
 }
 
+fn click_params(version: u32, uid: u32, x: i32, y: i32, msg: u32) -> (usize, isize) {
+    if version >= 4 {
+        ((((y as u16) as usize) << 16) | (x as u16) as usize, ((uid << 16) | (msg & 0xFFFF)) as isize)
+    } else {
+        (uid as usize, msg as isize)
+    }
+}
+
+fn click_messages(version: u32, c: Click) -> &'static [u32] {
+    match (c, version >= 3) {
+        (Click::Left, true) => &[WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT],
+        (Click::Left, false) => &[WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP],
+        (Click::Double, _) => &[WM_MOUSEMOVE, WM_LBUTTONDBLCLK, WM_LBUTTONUP],
+        (Click::Right, true) => &[WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU],
+        (Click::Right, false) => &[WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP],
+        (Click::Middle, _) => &[WM_MOUSEMOVE, WM_MBUTTONDOWN, WM_MBUTTONUP],
+    }
+}
+
 /// Tell the icon's owner it was clicked at a point on screen. `place`: where the icon itself is.
 pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
     unsafe {
@@ -547,36 +567,16 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
         *CLICKED.lock().unwrap() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd(i.hwnd), Some(&mut pid));
-        let _ = AllowSetForegroundWindow(pid);
-        let modern = i.version >= 4;
-        let send = |msg: u32| {
-            let (w, l) = if modern { (((y as u16 as usize) << 16) | x as u16 as usize, ((i.uid << 16) | msg) as isize) } else { (i.uid as usize, msg as isize) };
-            let _ = SendNotifyMessageW(hwnd(i.hwnd), i.callback, WPARAM(w), LPARAM(l));
-        };
-        send(WM_MOUSEMOVE);
-        match c {
-            Click::Left => {
-                send(WM_LBUTTONDOWN);
-                send(WM_LBUTTONUP);
-                if i.version >= 3 {
-                    send(NIN_SELECT);
-                }
-            }
-            Click::Double => {
-                send(WM_LBUTTONDBLCLK);
-                send(WM_LBUTTONUP);
-            }
-            Click::Right => {
-                send(WM_RBUTTONDOWN);
-                send(WM_RBUTTONUP);
-                if i.version >= 3 {
-                    send(WM_CONTEXTMENU);
-                }
-            }
-            Click::Middle => {
-                send(WM_MBUTTONDOWN);
-                send(WM_MBUTTONUP);
-            }
+        let grant = if pid != 0 { pid } else { ASFW_ANY };
+        // Inline bar clicks come from a WS_EX_NOACTIVATE window, so acquire foreground-grant permission if needed.
+        if AllowSetForegroundWindow(grant).is_err() {
+            let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
+            let _ = SendInput(&nothing, size_of::<INPUT>() as i32);
+            let _ = AllowSetForegroundWindow(grant);
+        }
+        for &msg in click_messages(i.version, c) {
+            let (w, l) = click_params(i.version, i.uid, x, y, msg);
+            let _ = PostMessageW(Some(hwnd(i.hwnd)), i.callback, WPARAM(w), LPARAM(l));
         }
     }
 }
@@ -617,6 +617,23 @@ mod tests {
         assert_eq!(go(&mut l, wire(MODIFY, 7, 4, "Zażółć")), Some(false), "same tip, nothing to redraw");
         assert_eq!(go(&mut l, wire(DELETE, 7, 0, "")), Some(true));
         assert!(l.is_empty());
+    }
+    #[test]
+    fn setversion_notifies_and_click_payload_matches_protocol() {
+        let mut l = vec![];
+        let go = |l: &mut Vec<Icon>, b: Vec<u8>| apply(l, &parse(&b).unwrap(), |_| None, drop);
+        assert_eq!(go(&mut l, wire(ADD, 7, 5, "Tailscale")), Some(true));
+        assert_eq!(l[0].version, 0);
+        let mut v4 = wire(SETVERSION, 7, 0, "");
+        v4[8 + 800..8 + 804].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(go(&mut l, v4.clone()), Some(true), "version update must propagate to shell state");
+        assert_eq!(l[0].version, 4);
+        assert_eq!(go(&mut l, v4), Some(false), "unchanged version emits no duplicate event");
+        assert_eq!(click_params(0, 7, -10, 500, WM_RBUTTONUP), (7, WM_RBUTTONUP as isize));
+        assert_eq!(click_params(4, 7, -10, 500, WM_CONTEXTMENU), (((500u16 as usize) << 16) | ((-10i16 as u16) as usize), ((7u32 << 16) | WM_CONTEXTMENU) as isize));
+        assert_eq!(click_messages(0, Click::Right), &[WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP]);
+        assert_eq!(click_messages(4, Click::Right), &[WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
+        assert_eq!(click_messages(4, Click::Left), &[WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, NIN_SELECT]);
     }
     /// As Proton VPN does it: the window comes with the icon and is left out afterwards.
     #[test]

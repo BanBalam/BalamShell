@@ -557,8 +557,8 @@ impl App {
             let point = |x: f32, y: f32| (screen.m.x + (x * screen.scale).round() as i32, screen.m.y + (y * screen.scale).round() as i32);
             let (x, y) = point(at.x, at.y);
             let ((left, top), (right, bottom)) = (point(at.from.x, at.from.y), point(at.from.right(), at.from.bottom()));
-            // Some programs open their menu with the left button too.
-            if c == tray::Click::Right || self.shown.panel.is_none() {
+            // Programs like Tailscale open their options menu on left-click as well as right-click.
+            if matches!(c, tray::Click::Left | tray::Click::Right) {
                 self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
             }
             tray::click(&t, c, x, y, RECT { left, top, right, bottom });
