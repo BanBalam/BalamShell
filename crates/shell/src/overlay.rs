@@ -172,6 +172,7 @@ pub struct Overlay {
     thumbs_at: Option<Instant>,
     thumbs_for: Vec<ThumbItem>,
     thumbs_animate: Option<Duration>,
+    flight: Option<ThumbItem>,
     strip: Option<Strip>,
     strip_at: Option<Instant>,
     pub bar: Vec<(Island, Surface)>,
@@ -244,6 +245,7 @@ impl Overlay {
             thumbs_at: None,
             thumbs_for: vec![],
             thumbs_animate: None,
+            flight: None,
             strip: None,
             strip_at: None,
             bar: vec![],
@@ -707,13 +709,35 @@ impl Overlay {
             }
         }
     }
+    /// Sets or clears a temporary dock window-flight DWM thumbnail on this screen's overlay.
+    pub fn set_flight(&mut self, item: Option<ThumbItem>) {
+        self.flight = item;
+        self.thumbs_at = None;
+        self.thumbs_for.clear();
+        let list = self.wanted_pictures();
+        if list.is_empty() {
+            self.thumbs.clear();
+        } else {
+            self.thumbs.show_styled(&list, 11.0 * self.scale, None);
+        }
+    }
+    /// Finds the physical-pixel bounding box of an app's dock icon on this overlay.
+    pub fn dock_icon_rect(&self, app_id: &str) -> Option<Rect> {
+        let bar = self.surface(Slot::Bar(Island::Apps))?;
+        let spot = bar.page.out.spots.iter().find(|s| matches!(&s.act, Act::App(id) if id == app_id))?;
+        Some(px(spot.r.offset(bar.rect.x, bar.rect.y), self.scale))
+    }
     fn wanted_pictures(&self) -> Vec<ThumbItem> {
         let k = self.scale;
-        [&self.sheet, &self.pop, &self.cargo]
+        let mut out: Vec<ThumbItem> = [&self.sheet, &self.pop, &self.cargo]
             .into_iter()
             .flatten()
             .flat_map(|s| s.page.out.thumbs.iter().map(move |t| ThumbItem::with_opacity(t.source, px(t.rect.offset(s.rect.x, s.rect.y), k), t.opacity)))
-            .collect()
+            .collect();
+        if let Some(f) = self.flight {
+            out.push(f);
+        }
+        out
     }
 
     /// Take clicks exactly where there is glass.

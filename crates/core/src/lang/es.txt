@@ -591,3 +591,5 @@ Carousel = Carrusel
 Grid = Cuadrícula
 Scroll dock icons for app volume = Rueda en el dock para volumen por app
 Use the mouse wheel over an open app icon to adjust its volume = Usa la rueda del ratón sobre un icono abierto para ajustar su volumen
+Animate windows from dock icons = Animar ventanas desde el icono del dock
+Minimise and restore windows smoothly into their dock icon = Minimiza y restaura ventanas suavemente hacia y desde su icono en el dock

@@ -61,6 +61,8 @@ pub enum Tick {
     Haul,
     /// Icons of what is being started hop again.
     Hop,
+    /// Temporary DWM thumbnail flight animation when minimizing/restoring from the dock.
+    WinAnim,
     Switcher,
     Apps,
     Pins,
@@ -215,6 +217,7 @@ pub struct App {
     pub tray_click: Option<(usize, Instant)>,
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
+    pub win_anim: Option<crate::win_anim::Flight>,
     pub switch_all: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
@@ -346,6 +349,7 @@ impl App {
             failed: 0,
             tray_click: None,
             starting: vec![],
+            win_anim: None,
             switch_all: vec![],
             pasting: None,
             flight: None,
@@ -664,6 +668,7 @@ impl App {
                 }
             }
             Tick::Hop => self.hop(),
+            Tick::WinAnim => self.step_window_anim(),
             Tick::Switcher => self.open_switcher(),
             Tick::Apps => {
                 self.apps_at = None;
@@ -1522,7 +1527,78 @@ impl App {
             // appear in Balam Shell even while running alongside the Windows taskbar.
             tray::start(self.link.post(Msg::Tray));
         }
+        if on && self.st.cfg.look.dock_window_anim && !self.motion.reduced {
+            wins::suppress_min_animate();
+        } else {
+            wins::restore_min_animate();
+        }
         self.reserve();
+    }
+
+    /// Launches a temporary DWM thumbnail flight between a window and its dock icon.
+    /// Returns `true` if a `Restore` flight took ownership of activating `hwnd` upon landing.
+    pub fn start_window_anim(&mut self, hwnd: isize, id: &str, monitor: isize, dir: crate::win_anim::Dir) -> bool {
+        self.clear_window_anim();
+        if !wins::exists(hwnd) {
+            return false;
+        }
+        let pid = wins::pid(util::hwnd(hwnd));
+        let fullscreen = wins::fullscreen(hwnd).is_some() || wins::game_running();
+        if !crate::win_anim::should_animate(self.st.cfg.look.dock_window_anim, self.motion.reduced, wins::elevated(pid), fullscreen, self.game) {
+            return false;
+        }
+        let Some(screen_idx) = self.screens.iter().position(|s| s.m.id == monitor) else { return false };
+        let Some(icon_rect) = self.screens[screen_idx].dock_icon_rect(id) else { return false };
+        let Some(desk_rect) = wins::window_rect(hwnd) else { return false };
+        let m = &self.screens[screen_idx].m;
+        let win_rect = desk_rect.offset(-m.x as f32, -m.y as f32);
+        let (from, to, spring) = match dir {
+            crate::win_anim::Dir::Minimize => (win_rect, icon_rect, self.motion.retreat().unwrap_or(smooth_motion::Spring::new(22.0, 1.0))),
+            crate::win_anim::Dir::Restore => {
+                if !wins::is_minimized(hwnd) {
+                    return false;
+                }
+                (icon_rect, win_rect, self.motion.panel().unwrap_or(smooth_motion::Spring::new(19.0, 0.85)))
+            }
+        };
+        let flight = crate::win_anim::Flight::new(hwnd, dir, from, to, monitor, spring);
+        let (r0, op0, _) = flight.sample(flight.start);
+        self.screens[screen_idx].set_flight(Some(smooth_compose::ThumbItem::with_opacity(hwnd, r0, op0)));
+        self.win_anim = Some(flight);
+        self.later(Tick::WinAnim, 8);
+        dir == crate::win_anim::Dir::Restore
+    }
+
+    fn step_window_anim(&mut self) {
+        let Some(flight) = self.win_anim else { return };
+        let (r, op, done) = flight.sample(Instant::now());
+        if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == flight.monitor) {
+            if done {
+                s.set_flight(None);
+            } else {
+                s.set_flight(Some(smooth_compose::ThumbItem::with_opacity(flight.hwnd, r, op)));
+            }
+        }
+        if done {
+            self.win_anim = None;
+            if flight.dir == crate::win_anim::Dir::Restore && wins::exists(flight.hwnd) {
+                wins::activate(flight.hwnd);
+            }
+        } else {
+            self.later(Tick::WinAnim, 8);
+        }
+    }
+
+    fn clear_window_anim(&mut self) {
+        self.cancel(Tick::WinAnim);
+        if let Some(flight) = self.win_anim.take() {
+            if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == flight.monitor) {
+                s.set_flight(None);
+            }
+            if flight.dir == crate::win_anim::Dir::Restore && wins::exists(flight.hwnd) {
+                wins::activate(flight.hwnd);
+            }
+        }
     }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
@@ -2402,7 +2478,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.look.dock_window_anim)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2489,11 +2565,13 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.clear_window_anim();
         self.screen_time();
         self.save();
         keys::stop();
         tray::stop();
         self.screens.clear();
+        wins::restore_min_animate();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
         }

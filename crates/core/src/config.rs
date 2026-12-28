@@ -193,6 +193,8 @@ pub struct Look {
     pub album_colour: bool,
     /// Circular "Iris Reveal" open/close animation on context menus.
     pub menu_iris: bool,
+    /// Animate windows smoothly from and into their dock icon on minimize/restore.
+    pub dock_window_anim: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -396,6 +398,7 @@ impl Default for Look {
             marquee: true,
             album_colour: false,
             menu_iris: true,
+            dock_window_anim: true,
         }
     }
 }
@@ -582,6 +585,10 @@ mod tests {
         c.bar.pill_scale = 0.85;
         c.bar.floating_panels = true;
         c.bar.tray_style = TrayStyle::Inline;
+        c.general.switcher_style = SwitcherStyle::Grid;
+        c.look.menu_iris = false;
+        c.look.dock_window_anim = false;
+        c.bar.dock_scroll_volume = false;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);

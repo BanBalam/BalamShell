@@ -249,6 +249,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
             l.toggle(tr("Iris reveal menus"), tr("Open context menus from a circular dot at the pointer"), cfg.look.menu_iris, |c| c.look.menu_iris ^= true);
+            l.toggle(tr("Animate windows from dock icons"), tr("Minimise and restore windows smoothly into their dock icon"), cfg.look.dock_window_anim, |c| c.look.dock_window_anim ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }

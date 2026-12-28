@@ -520,18 +520,24 @@ impl App {
             Some(i) if w.len() == 1 => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
+                self.start_window_anim(w[i], id, monitor, crate::win_anim::Dir::Minimize);
                 wins::minimize(w[i]);
             }
             Some(_) => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                let next = *w.last().unwrap();
+                if !self.start_window_anim(next, id, monitor, crate::win_anim::Dir::Restore) {
+                    wins::activate(next);
+                }
             }
             None => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                if !self.start_window_anim(first, id, monitor, crate::win_anim::Dir::Restore) {
+                    wins::activate(first);
+                }
             }
         }
     }
