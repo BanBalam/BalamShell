@@ -1,0 +1,405 @@
+//! Transactional backup snapshot (`balam-backup.json`), native Windows Restore Point
+//! (`SRSetRestorePointW`), standalone rescue script (`BalamRescue.cmd`), HKCU-only
+//! `Winlogon\Shell` management, and Startup Manager enumeration (`startup.toml`).
+//!
+//! Security invariant: NEVER touches `HKLM\...\Winlogon\Shell` or any `System32` file.
+use crate::util;
+use smooth_core::boot::{is_self_startup, parse_startup_toml, render_rescue_cmd, render_startup_toml, BackupSnapshot, RestorePointRecord, StartupConfig, StartupEntry, StartupSource};
+use std::path::{Path, PathBuf};
+use windows::core::{s, w, Error, BOOL, HSTRING, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, ERROR_ACCESS_DENIED, ERROR_BAD_ENVIRONMENT, ERROR_NO_MORE_ITEMS, ERROR_SERVICE_DISABLED, ERROR_SUCCESS, E_FAIL};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE};
+use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, ANIMATIONINFO, SPI_GETANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+
+pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+pub const SHELL_VALUE: &str = "Shell";
+pub const READY_EVENT_NAME: &str = r"Local\BalamShellReady";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestorePointResult {
+    Created,
+    NeedsElevation,
+    Disabled,
+    Unavailable,
+    Failed(u32),
+}
+
+impl RestorePointResult {
+    pub fn code(&self) -> &'static str {
+        match self {
+            RestorePointResult::Created => "created",
+            RestorePointResult::NeedsElevation => "needs_elevation",
+            RestorePointResult::Disabled => "disabled",
+            RestorePointResult::Unavailable => "unavailable",
+            RestorePointResult::Failed(_) => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnableReport {
+    pub backup_path: PathBuf,
+    pub rescue_path: PathBuf,
+    pub restore_point: RestorePointResult,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemStatus {
+    pub true_shell: bool,
+    pub boot_exe_present: bool,
+    pub windows_build: String,
+    pub backup_exists: bool,
+    pub rescue_exists: bool,
+    pub restore_point_status: Option<String>,
+}
+
+/// Returns the true Windows OS version (`major.minor.build.ubr`) via `RtlGetVersion` + registry `UBR`.
+pub fn windows_build() -> String {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        os_version_info_size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform_id: u32,
+        csd_version: [u16; 128],
+    }
+    type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoW) -> i32;
+
+    let mut info = OsVersionInfoW { os_version_info_size: size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform_id: 0, csd_version: [0; 128] };
+    let ok = unsafe {
+        GetModuleHandleW(w!("ntdll.dll")).ok().and_then(|m| GetProcAddress(m, s!("RtlGetVersion"))).is_some_and(|proc| {
+            let f: RtlGetVersionFn = std::mem::transmute(proc);
+            f(&mut info) == 0
+        })
+    };
+    let ubr = util::reg_u32(HKEY_LOCAL_MACHINE, CURRENT_VERSION_KEY, "UBR").unwrap_or(0);
+    if ok {
+        format!("{}.{}.{}.{}", info.major, info.minor, info.build, ubr)
+    } else {
+        format!("unknown.{ubr}")
+    }
+}
+
+/// Calls `SRSetRestorePointW` (`srclient.dll`) to create a native Windows System Restore Point.
+/// Returns a structured status without failing silently if elevation is needed or System Restore is off.
+pub fn create_restore_point(description: &str) -> RestorePointResult {
+    const BEGIN_SYSTEM_CHANGE: u32 = 100;
+    const APPLICATION_INSTALL: u32 = 0;
+    const MAX_DESC_W: usize = 256;
+
+    // Microsoft <srrestoreptapi.h> uses 1-byte struct packing (`#pragma pack(push, ..., 1)`).
+    #[repr(C, packed(1))]
+    struct RestorePointInfoW {
+        event_type: u32,
+        restore_pt_type: u32,
+        sequence_number: i64,
+        description: [u16; MAX_DESC_W],
+    }
+    #[repr(C, packed(1))]
+    struct StateMgrStatus {
+        status: u32,
+        sequence_number: i64,
+    }
+    type SrSetRestorePointW = unsafe extern "system" fn(*const RestorePointInfoW, *mut StateMgrStatus) -> BOOL;
+
+    unsafe {
+        let Ok(lib) = LoadLibraryW(w!("srclient.dll")) else {
+            return RestorePointResult::Unavailable;
+        };
+        let result = match GetProcAddress(lib, s!("SRSetRestorePointW")) {
+            Some(proc) => {
+                let f: SrSetRestorePointW = std::mem::transmute(proc);
+                let mut desc = [0u16; MAX_DESC_W];
+                for (i, ch) in description.encode_utf16().take(MAX_DESC_W - 1).enumerate() {
+                    desc[i] = ch;
+                }
+                let info = RestorePointInfoW { event_type: BEGIN_SYSTEM_CHANGE, restore_pt_type: APPLICATION_INSTALL, sequence_number: 0, description: desc };
+                let mut sm = StateMgrStatus { status: 0, sequence_number: 0 };
+                let ok = f(&info, &mut sm).as_bool();
+                let code = sm.status;
+                if ok {
+                    RestorePointResult::Created
+                } else if code == ERROR_ACCESS_DENIED.0 {
+                    RestorePointResult::NeedsElevation
+                } else if code == ERROR_SERVICE_DISABLED.0 || code == ERROR_BAD_ENVIRONMENT.0 {
+                    RestorePointResult::Disabled
+                } else {
+                    RestorePointResult::Failed(code)
+                }
+            }
+            None => RestorePointResult::Unavailable,
+        };
+        let _ = FreeLibrary(lib);
+        result
+    }
+}
+
+pub fn backup_path() -> PathBuf {
+    util::data_dir().join("backups").join("balam-backup.json")
+}
+
+pub fn rescue_script_path() -> PathBuf {
+    if std::env::var_os("BALAM_HOME").is_some() || std::env::var_os("SMOOTH_HOME").is_some() {
+        return util::data_dir().join("BalamRescue.cmd");
+    }
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\BalamShell\BalamRescue.cmd")
+}
+
+pub fn startup_config_path() -> PathBuf {
+    util::data_dir().join("startup.toml")
+}
+
+/// Locates `balam-boot.exe` beside the running executable or in `%LOCALAPPDATA%\Programs\BalamShell`.
+pub fn boot_exe_path() -> Option<PathBuf> {
+    if let Ok(cur) = std::env::current_exe() {
+        let sibling = cur.with_file_name("balam-boot.exe");
+        if sibling.exists() {
+            return Some(sibling);
+        }
+    }
+    let installed = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\BalamShell\balam-boot.exe");
+    installed.exists().then_some(installed)
+}
+
+/// Reads the current user's `HKCU\...\Winlogon\Shell` value (never touches `HKLM`).
+pub fn winlogon_shell() -> Option<String> {
+    util::reg_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE).filter(|s| !s.trim().is_empty())
+}
+
+pub fn is_true_shell_enabled() -> bool {
+    winlogon_shell().is_some_and(|s| s.to_ascii_lowercase().contains("balam-boot.exe"))
+}
+
+fn current_min_animate() -> Option<i32> {
+    let mut anim = ANIMATIONINFO { cbSize: size_of::<ANIMATIONINFO>() as u32, iMinAnimate: 0 };
+    unsafe { SystemParametersInfoW(SPI_GETANIMATION, anim.cbSize, Some((&mut anim as *mut ANIMATIONINFO).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.ok().map(|()| anim.iMinAnimate)
+}
+
+/// Captures or loads the immutable backup snapshot at `path`. Never overwrites an existing valid snapshot.
+pub fn ensure_snapshot_at(path: &Path) -> windows::core::Result<BackupSnapshot> {
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(existing) = BackupSnapshot::from_json(&raw) {
+            return Ok(existing);
+        }
+    }
+    let snap = BackupSnapshot::new(util::now(), windows_build(), winlogon_shell(), current_min_animate());
+    let json = snap.to_json_pretty().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    smooth_core::store::write_atomic(path, json.as_bytes()).map_err(Error::from)?;
+    Ok(snap)
+}
+
+pub fn ensure_snapshot() -> windows::core::Result<(PathBuf, BackupSnapshot)> {
+    let path = backup_path();
+    let snap = ensure_snapshot_at(&path)?;
+    Ok((path, snap))
+}
+
+fn record_restore_point(path: &Path, snap: &mut BackupSnapshot, record: RestorePointRecord) {
+    snap.restore_point = Some(record);
+    if let Ok(json) = snap.to_json_pretty() {
+        let _ = smooth_core::store::write_atomic(path, json.as_bytes());
+    }
+}
+
+pub fn write_rescue_script_at(path: &Path, snap: &BackupSnapshot) -> windows::core::Result<()> {
+    let script = render_rescue_cmd(snap);
+    smooth_core::store::write_atomic(path, script.as_bytes()).map_err(Error::from)
+}
+
+pub fn write_rescue_script(snap: &BackupSnapshot) -> windows::core::Result<PathBuf> {
+    let path = rescue_script_path();
+    write_rescue_script_at(&path, snap)?;
+    Ok(path)
+}
+
+/// Enables True Shell mode safely:
+/// 1. Captures immutable `balam-backup.json` (if not already present).
+/// 2. Writes standalone `BalamRescue.cmd`.
+/// 3. Attempts native `SRSetRestorePointW` on first enable.
+/// 4. Sets `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` (NEVER `HKLM`).
+pub fn enable_true_shell(boot_exe: &Path) -> windows::core::Result<EnableReport> {
+    if !boot_exe.exists() {
+        return Err(Error::new(E_FAIL, "balam-boot.exe not found"));
+    }
+    let (backup_file, mut snap) = ensure_snapshot()?;
+    let rescue_file = write_rescue_script(&snap)?;
+    let rp = if snap.restore_point.as_ref().is_some_and(|r| r.status == "created") {
+        RestorePointResult::Created
+    } else {
+        let res = create_restore_point("Balam Shell True Shell");
+        record_restore_point(&backup_file, &mut snap, RestorePointRecord { created_at_utc: util::now(), status: res.code().to_string(), description: "Balam Shell True Shell".into() });
+        res
+    };
+    let value = format!("\"{}\"", boot_exe.display());
+    util::reg_set_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE, &value)?;
+    Ok(EnableReport { backup_path: backup_file, rescue_path: rescue_file, restore_point: rp })
+}
+
+/// Reverts `HKCU\...\Winlogon\Shell` back to its pre-Balam state (or deletes the HKCU override).
+pub fn disable_true_shell() -> windows::core::Result<()> {
+    let original = std::fs::read_to_string(backup_path())
+        .ok()
+        .and_then(|raw| BackupSnapshot::from_json(&raw).ok())
+        .and_then(|s| s.winlogon_shell_original)
+        .filter(|v| !v.trim().is_empty() && !v.to_ascii_lowercase().contains("balam-boot"));
+    match original {
+        Some(orig) => util::reg_set_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE, &orig),
+        None => {
+            util::reg_delete(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE);
+            Ok(())
+        }
+    }
+}
+
+/// Full safety restore: disables True Shell (HKCU only), restores `iMinAnimate`, restores Explorer taskbar,
+/// and starts `explorer.exe` if no Explorer taskbar exists.
+pub fn restore_all() -> windows::core::Result<()> {
+    disable_true_shell()?;
+    crate::wins::restore_min_animate();
+    crate::taskbar::restore();
+    if crate::taskbar::explorer_bars().is_empty() {
+        let explorer = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe");
+        let _ = std::process::Command::new(explorer).spawn();
+    }
+    Ok(())
+}
+
+/// Signals `Local\BalamShellReady` so `balam-boot.exe` knows initial painting succeeded within 8 s.
+pub fn signal_shell_ready() -> bool {
+    unsafe {
+        let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(READY_EVENT_NAME)) else {
+            return false;
+        };
+        let ok = SetEvent(ev).is_ok();
+        let _ = CloseHandle(ev);
+        ok
+    }
+}
+
+pub fn system_status() -> SystemStatus {
+    let snap = std::fs::read_to_string(backup_path()).ok().and_then(|r| BackupSnapshot::from_json(&r).ok());
+    SystemStatus {
+        true_shell: is_true_shell_enabled(),
+        boot_exe_present: boot_exe_path().is_some(),
+        windows_build: windows_build(),
+        backup_exists: snap.is_some(),
+        rescue_exists: rescue_script_path().exists(),
+        restore_point_status: snap.and_then(|s| s.restore_point).map(|r| r.status),
+    }
+}
+
+fn enum_run_key(hive: HKEY, source: StartupSource, out: &mut Vec<StartupEntry>) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(hive, &HSTRING::from(RUN_KEY), Some(0), KEY_READ, &mut hkey) != ERROR_SUCCESS {
+            return;
+        }
+        let mut idx = 0u32;
+        let mut name_buf = [0u16; 260];
+        let mut data_buf = [0u8; 2048];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let mut data_len = data_buf.len() as u32;
+            let mut kind = 0u32;
+            let status = RegEnumValueW(hkey, idx, Some(PWSTR(name_buf.as_mut_ptr())), &mut name_len, None, Some(&mut kind), Some(data_buf.as_mut_ptr()), Some(&mut data_len));
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            idx += 1;
+            if status != ERROR_SUCCESS {
+                continue;
+            }
+            if REG_VALUE_TYPE(kind) != REG_SZ && REG_VALUE_TYPE(kind) != REG_EXPAND_SZ {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let wide: Vec<u16> = data_buf[..data_len as usize].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            let command = String::from_utf16_lossy(&wide).trim_end_matches('\0').to_string();
+            if !name.is_empty() && !command.is_empty() && !is_self_startup(&name, &command) {
+                out.push(StartupEntry { name, command, source });
+            }
+        }
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+fn enum_startup_folder(dir: PathBuf, source: StartupSource, out: &mut Vec<StartupEntry>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.is_empty() || name.eq_ignore_ascii_case("desktop") {
+            continue;
+        }
+        let command = path.to_string_lossy().into_owned();
+        if !is_self_startup(&name, &command) {
+            out.push(StartupEntry { name, command, source });
+        }
+    }
+}
+
+/// Enumerates Windows startup items across `HKCU\Run`, `HKLM\Run`, and both `Startup` folders.
+pub fn list_startup_entries() -> Vec<StartupEntry> {
+    let mut out = Vec::new();
+    enum_run_key(HKEY_CURRENT_USER, StartupSource::HkcuRun, &mut out);
+    enum_run_key(HKEY_LOCAL_MACHINE, StartupSource::HklmRun, &mut out);
+    if let Some(app_data) = std::env::var_os("APPDATA") {
+        enum_startup_folder(PathBuf::from(app_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup"), StartupSource::UserStartup, &mut out);
+    }
+    if let Some(prog_data) = std::env::var_os("ProgramData") {
+        enum_startup_folder(PathBuf::from(prog_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup"), StartupSource::CommonStartup, &mut out);
+    }
+    out.sort_by_key(|e| e.name.to_ascii_lowercase());
+    out
+}
+
+pub fn load_startup_config() -> StartupConfig {
+    std::fs::read_to_string(startup_config_path()).map(|s| parse_startup_toml(&s)).unwrap_or_default()
+}
+
+pub fn save_startup_config(cfg: &StartupConfig) -> windows::core::Result<()> {
+    let text = render_startup_toml(cfg);
+    smooth_core::store::write_atomic(&startup_config_path(), text.as_bytes()).map_err(Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_build_reads_real_version() {
+        let b = windows_build();
+        let parts: Vec<_> = b.split('.').collect();
+        assert_eq!(parts.len(), 4, "expected major.minor.build.ubr, got {b}");
+        assert!(parts[0].parse::<u32>().unwrap() >= 10);
+    }
+
+    #[test]
+    fn snapshot_is_immutable_and_rescue_cmd_writes_cleanly() {
+        let dir = std::env::temp_dir().join(format!("balam-backup-test-{}", std::process::id()));
+        let snap_path = dir.join("backups").join("balam-backup.json");
+        let rescue_path = dir.join("BalamRescue.cmd");
+
+        let first = ensure_snapshot_at(&snap_path).expect("initial snapshot");
+        assert!(snap_path.exists());
+        // Calling again must preserve the original snapshot verbatim (idempotent & immutable).
+        let second = ensure_snapshot_at(&snap_path).expect("second snapshot");
+        assert_eq!(first, second);
+
+        write_rescue_script_at(&rescue_path, &first).expect("write rescue cmd");
+        let cmd = std::fs::read_to_string(&rescue_path).expect("read rescue cmd");
+        assert!(cmd.contains("HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"));
+        assert!(!cmd.to_ascii_uppercase().contains("HKLM\\"));
+        assert!(cmd.contains("explorer.exe"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

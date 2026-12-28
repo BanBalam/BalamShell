@@ -89,10 +89,11 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
+    System,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::System, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -251,6 +252,10 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    TrueShell(bool),
+    RestoreAll,
+    StartupRule(String, smooth_core::boot::StartupRule),
+    StartupBlockEdge(bool),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -518,6 +523,9 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub system_status: os::backup::SystemStatus,
+    pub startup_entries: Vec<smooth_core::boot::StartupEntry>,
+    pub startup_cfg: smooth_core::boot::StartupConfig,
 }
 
 impl State {
@@ -609,6 +617,9 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            system_status: Default::default(),
+            startup_entries: vec![],
+            startup_cfg: Default::default(),
         }
     }
     pub fn today(&self) -> Date {

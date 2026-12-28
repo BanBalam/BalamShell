@@ -55,4 +55,4 @@ jobs:
             "--remap-path-prefix=$env:USERPROFILE=/u",
             "--remap-path-prefix=$pwd=/src"
           ) -join $sep
-          cargo build --release --locked -p smooth-shell
+          cargo build --release --locked -p balam-boot -p smooth-shell

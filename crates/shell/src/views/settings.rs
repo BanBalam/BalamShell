@@ -29,6 +29,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
+        Page::System => (g::SCREEN, tr("System")),
         Page::About => (g::INFO, tr("About")),
     }
 }
@@ -544,6 +545,44 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
+        }
+        Page::System => {
+            use smooth_core::boot::StartupRule;
+            let sys = &st.system_status;
+            l.section(tr("True Shell"));
+            let mode_label = if sys.true_shell { tr("True Shell (balam-boot)") } else { tr("Safe Mode (explorer.exe)") };
+            let build_sub = if sys.windows_build.is_empty() { String::new() } else { format!("Windows {}", sys.windows_build) };
+            l.row(mode_label, &build_sub, 0.0);
+            let toggle_sub =
+                if sys.boot_exe_present || sys.true_shell { tr("Uses HKCU Winlogon only; hold Shift at sign-in to boot Explorer") } else { tr("balam-boot.exe was not found next to Balam Shell") };
+            l.switch(tr("Replace Windows shell (True Shell)"), toggle_sub, sys.true_shell, Act::TrueShell(!sys.true_shell));
+            let backup_sub = match (sys.backup_exists, sys.rescue_exists, sys.restore_point_status.as_deref()) {
+                (true, true, Some("created")) => tr("Backup, BalamRescue.cmd and Restore Point ready"),
+                (true, true, Some("needs_elevation")) => tr("Backup and BalamRescue.cmd ready (run as admin for Restore Point)"),
+                (true, true, Some("disabled")) => tr("Backup and BalamRescue.cmd ready (System Restore disabled)"),
+                (true, _, _) => tr("Backup snapshot saved"),
+                _ => tr("Created automatically before enabling True Shell"),
+            };
+            l.row(tr("Safety backup"), backup_sub, 0.0);
+            l.button(tr("Restore everything to original Windows"), tr("Reverts HKCU shell, animations, taskbar, and starts Explorer"), tr("Restore all"), Act::RestoreAll);
+
+            l.section(tr("Startup apps"));
+            l.note(tr("In True Shell mode, balam-boot launches approved apps after Balam Shell is ready."));
+            let block_edge = st.startup_cfg.block_edge_autolaunch;
+            l.switch(tr("Block Microsoft Edge auto-launch"), tr("Recommended preset in startup.toml"), block_edge, Act::StartupBlockEdge(!block_edge));
+            if st.startup_entries.is_empty() {
+                l.note(tr("No startup apps found"));
+            } else {
+                for entry in &st.startup_entries {
+                    let cur = st.startup_cfg.effective_rule(&entry.name, &entry.command);
+                    let choices = [
+                        (tr("Allow").to_string(), cur == StartupRule::Allow, Act::StartupRule(entry.name.clone(), StartupRule::Allow)),
+                        (tr("Delay 10s").to_string(), matches!(cur, StartupRule::Delay(_)), Act::StartupRule(entry.name.clone(), StartupRule::Delay(10))),
+                        (tr("Block").to_string(), cur == StartupRule::Block, Act::StartupRule(entry.name.clone(), StartupRule::Block)),
+                    ];
+                    l.choose(&entry.name, entry.source.label(), &choices);
+                }
+            }
         }
         Page::About => {
             l.section(smooth_core::APP);

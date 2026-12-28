@@ -77,6 +77,10 @@ pub fn install() -> Done {
         crate::update::clean_beside(&to);
         std::fs::create_dir_all(home()).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
+        let boot_src = from.with_file_name("balam-boot.exe");
+        if boot_src.exists() {
+            let _ = std::fs::copy(&boot_src, home().join("balam-boot.exe"));
+        }
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;

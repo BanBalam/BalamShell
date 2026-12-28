@@ -153,6 +153,8 @@ impl Services {
 pub struct Run {
     /// Beside the Windows taskbar: no keys taken, nothing hidden.
     pub trial: bool,
+    /// Launched by `balam-boot.exe --shell-mode` as the active user shell.
+    pub shell_mode: bool,
     /// Never take the keyboard; for automatic checks.
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
@@ -436,8 +438,13 @@ impl App {
     }
 
     pub fn main_loop(&mut self) {
+        let mut ready_signaled = !self.run.shell_mode;
         while !self.quit {
             let next = self.settle();
+            if !ready_signaled {
+                ready_signaled = true;
+                os::backup::signal_shell_ready();
+            }
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
             // other way, however similar, leaves its changes lying around until something else happens.
             unsafe {
@@ -1552,7 +1559,10 @@ impl App {
         self.take_keys();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
-        if on && g.replace_taskbar {
+        if on && self.run.shell_mode {
+            // Running as the user shell via balam-boot.exe: no Explorer taskbar to hide.
+            tray::start(self.link.post(Msg::Tray));
+        } else if on && g.replace_taskbar {
             taskbar::hide();
             self.after(Tick::Cover, 500);
             // Better before there is a tray host of ours in between, but not at any price.
@@ -2120,6 +2130,11 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 if *page == Page::Ai {
                     self.after(Tick::Limits, 0);
+                }
+                if *page == Page::System {
+                    self.st.system_status = os::backup::system_status();
+                    self.st.startup_entries = os::backup::list_startup_entries();
+                    self.st.startup_cfg = os::backup::load_startup_config();
                 }
             }
             _ => {}

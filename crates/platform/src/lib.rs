@@ -5,6 +5,7 @@
 pub mod agents;
 pub mod apps;
 pub mod audio;
+pub mod backup;
 pub mod clipboard;
 pub mod discord_rpc;
 pub mod downloads;

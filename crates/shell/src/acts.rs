@@ -521,6 +521,49 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::TrueShell(on) => {
+                if on {
+                    match smooth_platform::backup::boot_exe_path() {
+                        Some(boot) => match smooth_platform::backup::enable_true_shell(&boot) {
+                            Ok(report) => {
+                                let detail = match report.restore_point {
+                                    smooth_platform::backup::RestorePointResult::Created => tr("Backup and Restore Point saved"),
+                                    smooth_platform::backup::RestorePointResult::NeedsElevation => tr("Backup saved (run as admin for Restore Point)"),
+                                    smooth_platform::backup::RestorePointResult::Disabled => tr("Backup saved (System Restore is disabled)"),
+                                    _ => tr("Backup and rescue script saved"),
+                                };
+                                self.say(tr("True Shell enabled"), detail);
+                            }
+                            Err(_) => self.say(tr("True Shell"), tr("That did not work")),
+                        },
+                        None => self.say(tr("True Shell"), tr("balam-boot.exe was not found next to Balam Shell")),
+                    }
+                } else {
+                    let _ = smooth_platform::backup::disable_true_shell();
+                    self.say(tr("Safe Mode active"), tr("Windows Explorer will start on next sign-in"));
+                }
+                self.st.system_status = smooth_platform::backup::system_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::RestoreAll => {
+                if smooth_platform::backup::restore_all().is_ok() {
+                    self.say(tr("Restored to Windows defaults"), tr("HKCU shell cleared and Explorer started"));
+                } else {
+                    self.say(tr("Restore all"), tr("That did not work"));
+                }
+                self.st.system_status = smooth_platform::backup::system_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartupRule(name, rule) => {
+                self.st.startup_cfg.set_rule(&name, rule);
+                let _ = smooth_platform::backup::save_startup_config(&self.st.startup_cfg);
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartupBlockEdge(on) => {
+                self.st.startup_cfg.block_edge_autolaunch = on;
+                let _ = smooth_platform::backup::save_startup_config(&self.st.startup_cfg);
+                self.dirty |= topic::VIEW;
+            }
             Act::Claude(to) => {
                 let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
                 match &done {
