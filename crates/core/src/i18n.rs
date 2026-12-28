@@ -294,9 +294,9 @@ pub fn decimal_comma() -> bool {
 pub fn tr(en: &'static str) -> &'static str {
     current().texts().one.get(en).copied().unwrap_or(en)
 }
-/// Whether every language other than English has this text.
+/// Whether Spanish (the active companion catalog) has this text.
 pub fn known(en: &str) -> bool {
-    LOCALES.iter().skip(1).all(|l| l.texts().one.contains_key(en))
+    find("es").is_some_and(|l| l.texts().one.contains_key(en))
 }
 
 /// What to understand: English, the language in use, and those the user has a keyboard for.
@@ -499,7 +499,11 @@ mod tests {
                 }
             }
             let (a, b): (HashSet<_>, HashSet<_>) = (c.one.keys().collect(), first.one.keys().collect());
-            assert_eq!(a, b, "{}: not the same texts as {}", l.code, "pl");
+            if l.code == "es" {
+                assert!(b.is_subset(&a), "es: missing base keys from pl: {:?}", b.difference(&a).collect::<Vec<_>>());
+            } else {
+                assert_eq!(a, b, "{}: not the same texts as {}", l.code, "pl");
+            }
             let (a, b): (HashSet<_>, HashSet<_>) = (c.forms.keys().collect(), first.forms.keys().collect());
             assert_eq!(a, b, "{}: not the same forms as {}", l.code, "pl");
         }

@@ -582,3 +582,7 @@ Dynamic Island size = Tamaño de la isla dinámica
 Lock position = Fijar posición
 Unlock position = Desbloquear posición
 Reset position = Restaurar posición inicial
+Cut = Cortar
+Rename = Renombrar
+Iris reveal menus = Animación circular en menús
+Open context menus from a circular dot at the pointer = Abre los menús contextuales expandiéndose desde un punto en el cursor

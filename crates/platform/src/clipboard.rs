@@ -236,6 +236,21 @@ pub fn write(owner: isize, c: &Clip) -> bool {
     }
 }
 
+/// Puts file paths on the clipboard marked with `DROPEFFECT_MOVE` (Windows Explorer Cut).
+pub fn cut_files(owner: isize, files: &[String]) -> bool {
+    unsafe {
+        let Some(_open) = Open::new(owner) else { return false };
+        let _ = EmptyClipboard();
+        let mut b = vec![0u8; 20];
+        b[0] = 20;
+        b[16] = 1;
+        b.extend(files.iter().flat_map(|f| f.encode_utf16().chain([0])).chain([0]).flat_map(u16::to_le_bytes));
+        let ok = put(CF_HDROP.0 as u32, &b);
+        let effect = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+        ok && put(effect, &2u32.to_le_bytes())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

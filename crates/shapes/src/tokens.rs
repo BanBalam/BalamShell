@@ -25,6 +25,7 @@ pub const RADIUS_XS: f32 = 8.0;
 pub const RADIUS_SM: f32 = 11.0;
 pub const RADIUS_MD: f32 = 15.0;
 pub const RADIUS_LG: f32 = 18.0;
+pub const RADIUS_MENU: f32 = RADIUS_LG;
 pub const RADIUS_XL: f32 = 24.0;
 pub const RADIUS_PANEL: f32 = 28.0;
 

@@ -186,6 +186,8 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    /// Circular "Iris Reveal" open/close animation on context menus.
+    pub menu_iris: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -386,6 +388,7 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: false,
+            menu_iris: true,
         }
     }
 }

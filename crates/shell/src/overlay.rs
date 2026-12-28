@@ -8,7 +8,7 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, tokens, Rect};
 use smooth_motion::Motion;
@@ -179,6 +179,7 @@ pub struct Overlay {
     pop: Option<Surface>,
     sheet: Option<Surface>,
     menu: Option<Surface>,
+    menu_origin: (f32, f32),
     tip: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
@@ -248,6 +249,7 @@ impl Overlay {
             pop: None,
             sheet: None,
             menu: None,
+            menu_origin: (0.0, 0.0),
             tip: None,
             cargo: None,
             target: None,
@@ -523,20 +525,31 @@ impl Overlay {
                     let r = rect_of(&p);
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
-                    let at = match &p.what {
-                        What::Menu(_) => (p.from.x, p.from.y),
-                        _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
-                        _ => (p.from.cx(), if anchor.1 > 0.5 { r.bottom() } else { r.y }),
-                    };
-                    // High-frequency keyboard actions (Alt+Tab) appear immediately with zero animation delay.
-                    let time = if p.what == What::Switcher { Duration::ZERO } else { motion.popover() };
-                    s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    if matches!(p.what, What::Menu(_)) && st.cfg.look.menu_iris {
+                        let origin = (p.from.x * self.scale, p.from.y * self.scale);
+                        self.menu_origin = origin;
+                        let target = Shape { rect: px(r, self.scale), radius: tokens::RADIUS_MENU * self.scale };
+                        s.glass.reveal_from_dot(origin, target, motion.panel())?;
+                    } else {
+                        let at = match &p.what {
+                            What::Menu(_) => (p.from.x, p.from.y),
+                            _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
+                            _ => (p.from.cx(), if anchor.1 > 0.5 { r.bottom() } else { r.y }),
+                        };
+                        // High-frequency keyboard actions (Alt+Tab) appear immediately with zero animation delay.
+                        let time = if p.what == What::Switcher { Duration::ZERO } else { motion.popover() };
+                        s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    }
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    let out = if s.what == What::Switcher { Duration::ZERO } else { motion.popover().mul_f32(tokens::POP_EXIT_FACTOR) };
-                    s.glass.pop_out(out)?;
+                    if matches!(s.what, What::Menu(_)) && st.cfg.look.menu_iris {
+                        s.glass.collapse_to_dot(self.menu_origin, motion.retreat())?;
+                    } else {
+                        let out = if s.what == What::Switcher { Duration::ZERO } else { motion.popover().mul_f32(tokens::POP_EXIT_FACTOR) };
+                        s.glass.pop_out(out)?;
+                    }
                     self.leaving.push((s, None));
                 }
                 (None, None) => {}

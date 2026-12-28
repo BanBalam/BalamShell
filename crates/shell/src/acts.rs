@@ -429,6 +429,27 @@ impl App {
                     self.say(tr("Copied"), &t);
                 }
             }
+            Act::FileCut(p) => {
+                if !self.run.hands_off {
+                    clipboard::cut_files(self.link_host(), &[p]);
+                }
+                self.close(true);
+            }
+            Act::FileCopy(p) => {
+                if !self.run.hands_off {
+                    clipboard::write(self.link_host(), &clipboard::Clip::Files(vec![p.clone()]));
+                }
+                self.close(true);
+                self.say(tr("Copied"), &util::file_stem(&p));
+            }
+            Act::FileDelete(p) => {
+                self.close(false);
+                if !self.run.hands_off {
+                    util::thread("recycle", move || {
+                        util::recycle(&p);
+                    });
+                }
+            }
             Act::Town(t) => {
                 self.st.drafts.insert(Field::Town, TextBox::default());
                 self.set_field(None);

@@ -189,7 +189,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
     use smooth_core::tokens::*;
     match w {
         What::Island(_) => (h / 2.0).min(RADIUS_XL),
-        What::Menu(_) => RADIUS_LG,
+        What::Menu(_) => RADIUS_MENU,
         What::Carried(_) => RADIUS_MD,
         What::Tip(_) => RADIUS_SM,
         What::Widget(_) | What::Weather | What::Windows(_) => RADIUS_XL,

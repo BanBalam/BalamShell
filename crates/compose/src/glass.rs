@@ -148,7 +148,7 @@ impl Glass {
         let pos3 = expr(&HSTRING::from("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?;
         let size = expr(h!("Vector2(g.w, g.h)"))?;
         let geo_size = expr(h!("Vector2(g.w, g.h + g.top * Min(g.r, g.h / 2))"))?;
-        let radius = expr(h!("Vector2(Min(g.r, g.h / 2), Min(g.r, g.h / 2))"))?;
+        let radius = expr(h!("Vector2(Min(g.r, Min(g.w / 2, g.h / 2)), Min(g.r, Min(g.w / 2, g.h / 2)))"))?;
 
         let geo = c.CreateRoundedRectangleGeometry()?;
         geo.StartAnimation(h!("Offset"), &pos2)?;
@@ -179,7 +179,7 @@ impl Glass {
         let line = c.CreateRoundedRectangleGeometry()?;
         line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay - g.top * Min(g.r, g.h / 2) + 0.5)"))?)?;
         line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h + g.top * Min(g.r, g.h / 2) - 1, 0))"))?)?;
-        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, g.h / 2) - 0.5, 0), Max(Min(g.r, g.h / 2) - 0.5, 0))"))?)?;
+        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, Min(g.w / 2, g.h / 2)) - 0.5, 0), Max(Min(g.r, Min(g.w / 2, g.h / 2)) - 0.5, 0))"))?)?;
         let shape = c.CreateSpriteShapeWithGeometry(&line)?;
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
@@ -480,6 +480,32 @@ impl Glass {
         self.fade_until.set(Some(Instant::now() + time));
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
         zoom(&self.root, None, tokens::POP_EXIT_SCALE, time)
+    }
+    /// Circular "Iris Reveal": starts as a `14×14` circular dot (`radius = 7.0`) at `origin`
+    /// and springs to the full rounded `target` shape using the 5-property `CompositionPropertySet`.
+    pub fn reveal_from_dot(&self, origin: (f32, f32), target: Shape, spring: Option<Spring>) -> Result<()> {
+        self.show()?;
+        let Some(s) = spring else {
+            return self.move_to(target, None);
+        };
+        let dot = Shape { rect: rect(origin.0 - 7.0, origin.1 - 7.0, 14.0, 14.0), radius: 7.0 };
+        self.move_to(dot, None)?;
+        fade(&self.root, Some(0.0), 1.0, Duration::from_millis(75), Duration::ZERO)?;
+        self.move_to(target, Some(s))
+    }
+    /// Collapses back into a `14×14` circular dot (`radius = 7.0`) at `origin` before hiding.
+    pub fn collapse_to_dot(&self, origin: (f32, f32), spring: Option<Spring>) -> Result<()> {
+        let Some(s) = spring.filter(|_| self.visible()) else {
+            return self.hide();
+        };
+        self.visible.set(false);
+        let dot = Shape { rect: rect(origin.0 - 7.0, origin.1 - 7.0, 14.0, 14.0), radius: 7.0 };
+        self.move_to(dot, Some(s))?;
+        let wait = self.left(Instant::now()).clamp(Duration::from_millis(120), Duration::from_millis(220));
+        let half = wait / 2;
+        fade(&self.root, None, 0.0, half, wait - half)?;
+        self.fade_until.set(Some(Instant::now() + wait));
+        Ok(())
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {

@@ -4,17 +4,27 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_core::i18n::tr;
-use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
 use smooth_core::stash::StashKind;
+use smooth_core::{rect, tokens};
 
 struct Item {
     glyph: char,
     label: String,
     act: Act,
     bad: bool,
+    submenu: bool,
 }
+
+struct QuickAction {
+    glyph: char,
+    label: String,
+    act: Act,
+    bad: bool,
+}
+
 const ROW: f32 = 34.0;
+const QUICK_ROW: f32 = 58.0;
 const GAP: f32 = 9.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
@@ -29,9 +39,23 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
+
+fn quick_actions(m: &Menu) -> Vec<QuickAction> {
+    match m {
+        Menu::File(path) => vec![
+            QuickAction { glyph: g::CUT, label: tr("Cut").into(), act: Act::FileCut(path.clone()), bad: false },
+            QuickAction { glyph: g::COPY, label: tr("Copy").into(), act: Act::FileCopy(path.clone()), bad: false },
+            QuickAction { glyph: g::EDIT, label: tr("Rename").into(), act: Act::Reveal(path.clone()), bad: false },
+            QuickAction { glyph: g::DELETE, label: tr("Delete").into(), act: Act::FileDelete(path.clone()), bad: true },
+        ],
+        _ => vec![],
+    }
+}
+
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, submenu: false });
+    let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, submenu: true });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, submenu: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -50,7 +74,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(search::place(st, id).map(|(glyph, label, act)| i(glyph, label, act)));
             if windows > 1 {
                 // The way to them without a mouse to hover with.
-                v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
+                v.push(sub(g::APPS, tr("All windows"), Act::Windows(id.clone())));
             }
             v.push(None);
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
@@ -80,7 +104,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, submenu: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
@@ -177,15 +201,46 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
+    let quick = quick_actions(m);
     let v = items(st, ctx.monitor, m);
-    let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
-    let w = w.fold(120.0, f32::max).min(320.0);
-    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
+    let text_w = v
+        .iter()
+        .flatten()
+        .map(|i| {
+            let base = sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0;
+            base - if i.glyph == QUESTION { 28.0 } else { 0.0 } + if i.submenu { 18.0 } else { 0.0 }
+        })
+        .fold(120.0, f32::max)
+        .min(320.0);
+    let quick_w = if quick.is_empty() {
+        0.0
+    } else {
+        let cell = quick.iter().map(|q| sh.measure(&q.label, 11.0, 500, None).0 + 14.0).fold(58.0, f32::max);
+        cell * quick.len() as f32 + (quick.len().saturating_sub(1) as f32) * tokens::SPACE_1 + 16.0
+    };
+    let w = (text_w.ceil() + 68.0).max(quick_w.ceil());
+    let quick_h = if quick.is_empty() { 0.0 } else { QUICK_ROW + GAP };
+    (w, quick_h + v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
     let c = ui.c;
     let mut a = ui.p.area().inset(7.0, 7.0);
+    let quick = quick_actions(m);
+    if !quick.is_empty() {
+        let row = a.cut_top(QUICK_ROW);
+        let cells = row.columns(quick.len(), tokens::SPACE_1);
+        for (q, cell) in quick.into_iter().zip(cells) {
+            ui.p.fill(cell, tokens::RADIUS_SM, c.card);
+            ui.spot(cell, &q.label, tokens::RADIUS_SM, q.act);
+            let icon_col = if q.bad { c.bad } else { c.text };
+            let text_col = if q.bad { c.bad } else { c.dim };
+            ui.p.icon(q.glyph, rect(cell.x, cell.y + 8.0, cell.w, 22.0), 16.0, icon_col);
+            ui.center(&q.label, rect(cell.x + 2.0, cell.y + 33.0, cell.w - 4.0, 18.0), 11.0, 500, text_col);
+        }
+        let div = a.cut_top(GAP);
+        ui.p.fill(rect(div.x + 8.0, div.cy() - 0.5, div.w - 16.0, 1.0), 0.0, c.line);
+    }
     for i in items(ui.st, ui.ctx.monitor, m) {
         let Some(i) = i else {
             let r = a.cut_top(GAP);
@@ -197,7 +252,7 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
-        ui.spot(r, &i.label, 11.0, i.act);
+        ui.spot(r, &i.label, tokens::RADIUS_SM, i.act);
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
@@ -205,6 +260,11 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);
+        if i.submenu {
+            let chev = q.cut_right(14.0);
+            ui.p.icon(g::RIGHT, chev, 11.0, c.faint);
+            q.cut_right(4.0);
+        }
         ui.text(&i.label, q, 13.0, 400, col);
     }
 }
