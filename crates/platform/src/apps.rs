@@ -244,7 +244,29 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
             return Some(image::trim(p));
         }
         let f: IShellItemImageFactory = it.cast().ok()?;
-        let b = f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY).ok()?;
+        let sz = SIZE { cx: px, cy: px };
+        // Mirror Explorer: try the warm Windows shell cache first, then full extraction,
+        // retrying briefly if the Shell is still generating the image (E_PENDING = 0x8000000A).
+        const PENDING: HRESULT = HRESULT(0x8000_000Au32 as i32);
+        let b = match f.GetImage(sz, SIIGBF_ICONONLY | SIIGBF_INCACHEONLY) {
+            Ok(b) => Some(b),
+            Err(_) => {
+                let mut got = None;
+                for attempt in 0..3 {
+                    match f.GetImage(sz, SIIGBF_ICONONLY) {
+                        Ok(b) => {
+                            got = Some(b);
+                            break;
+                        }
+                        Err(e) if e.code() == PENDING && attempt < 2 => {
+                            std::thread::sleep(std::time::Duration::from_millis(60));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                got
+            }
+        }?;
         let p = image::from_hbitmap(b);
         let _ = DeleteObject(b.into());
         p.map(image::trim)

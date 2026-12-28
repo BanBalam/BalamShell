@@ -527,6 +527,12 @@ impl App {
 
     /// Queue an icon load only when no entry exists yet, so already-loaded bitmaps are never overwritten with `None`.
     fn request_icon(&self, key: String) {
+        if !self.st.icons.borrow().contains_key(&key) {
+            if let Some(px) = crate::icons::cached(&key) {
+                self.st.icons.borrow_mut().insert(key, Some(Bitmap::new(px.w, px.h, px.bgra)));
+                return;
+            }
+        }
         if reserve_icon_slot(&mut self.st.icons.borrow_mut(), &mut self.st.icons_loading.borrow_mut(), &key) {
             let window = self.st.tasks.iter().find(|t| t.id == key).and_then(|t| t.windows.first().copied());
             self.to.loader.load(key, window);
