@@ -18,16 +18,16 @@
   <a href="#ecosystem-binaries"><strong>Ecosystem</strong></a> ·
   <a href="#features"><strong>Features</strong></a> ·
   <a href="#configuration"><strong>Configuration</strong></a> ·
-  <a href="https://github.com/BanBalam/BalamShell/releases/download/v0.6.3/balam-shell-promo.mp4"><strong>Watch 1080p 60fps Video</strong></a>
+  <a href="CHANGELOG.md"><strong>Changelog</strong></a>
 </p>
 
 <br>
 
-<a href="https://github.com/BanBalam/BalamShell/releases/download/v0.6.3/balam-shell-promo.mp4">
+<a href="#quick-install--update">
   <img src="docs/images/demo.webp" width="100%" alt="Balam Shell animated preview: Hybrid Liquid Glass desktop, top Dynamic Island notch, magnifying dock, multi-monitor window drag, and adaptive wallpapers">
 </a>
 
-<p><sub>Click the preview above to watch the <strong>1080p 60fps preview video</strong> (<a href="https://github.com/BanBalam/BalamShell/releases/download/v0.6.3/balam-shell-promo.mp4">balam-shell-promo.mp4</a>).</sub></p>
+<p><sub>Animated preview of the <strong>Hybrid Liquid Glass</strong> desktop, top Dynamic Island notch, magnifying dock, and multi-monitor workflows.</sub></p>
 
 </div>
 
