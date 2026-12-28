@@ -12,6 +12,7 @@ pub mod edit;
 pub mod emoji;
 pub mod feeds;
 pub mod file_index;
+pub mod files_model;
 pub mod i18n;
 pub mod ics;
 pub mod layout;
@@ -27,6 +28,7 @@ pub mod tasks;
 pub mod toast;
 pub mod tray_menu;
 pub mod usage;
+pub mod zip;
 
 pub use smooth_shapes::{color, geom, rect, tokens, Rect};
 

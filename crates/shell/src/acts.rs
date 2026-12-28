@@ -467,6 +467,15 @@ impl App {
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
+                if self.st.cfg.general.balam_files_key && std::path::Path::new(&u).is_dir() {
+                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                        let exe = exe.to_string_lossy().into_owned();
+                        util::thread("balam-files", move || {
+                            let _ = util::run(&exe, &format!("\"{u}\""), false);
+                        });
+                        return;
+                    }
+                }
                 let shot = u.starts_with("ms-screenclip:");
                 util::thread("open", move || {
                     if shot {
@@ -492,6 +501,16 @@ impl App {
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
+                if self.st.cfg.general.balam_files_key {
+                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                        let dir = std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or(p);
+                        let exe = exe.to_string_lossy().into_owned();
+                        util::thread("balam-files", move || {
+                            let _ = util::run(&exe, &format!("\"{dir}\""), false);
+                        });
+                        return;
+                    }
+                }
                 util::thread("open", move || util::reveal(&p));
             }
             Act::Copy(t) => {

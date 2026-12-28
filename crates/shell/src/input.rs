@@ -104,6 +104,15 @@ impl App {
             DesktopOutcome::None | DesktopOutcome::Repaint => {}
             DesktopOutcome::OpenMenu(what, monitor, x, y) => self.open_menu(what, monitor, x, y),
             DesktopOutcome::OpenPath(path) => {
+                if self.st.cfg.general.balam_files_key && std::path::Path::new(&path).is_dir() {
+                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                        let exe = exe.to_string_lossy().into_owned();
+                        util::thread("balam-files", move || {
+                            let _ = util::run(&exe, &format!("\"{path}\""), false);
+                        });
+                        return true;
+                    }
+                }
                 util::thread("open", move || {
                     util::open(&path);
                 });
@@ -1217,6 +1226,19 @@ impl App {
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
             Key::Emoji => toggle(self, What::Emoji, false),
+            Key::Files => {
+                self.close(false);
+                if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                    let exe = exe.to_string_lossy().into_owned();
+                    util::thread("balam-files", move || {
+                        let _ = util::run(&exe, "", false);
+                    });
+                } else {
+                    util::thread("explorer", || {
+                        let _ = util::run("explorer.exe", "", false);
+                    });
+                }
+            }
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Notifications => {
@@ -1280,7 +1302,18 @@ impl App {
             VK_G => "ms-gamebar:",
             VK_I => "ms-settings:",
             VK_P => "DisplaySwitch.exe",
-            VK_E => "explorer.exe",
+            VK_E => {
+                if self.st.cfg.general.balam_files_key {
+                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                        self.close(false);
+                        let exe = exe.to_string_lossy().into_owned();
+                        return util::thread("balam-files", move || {
+                            let _ = util::run(&exe, "", false);
+                        });
+                    }
+                }
+                "explorer.exe"
+            }
             VK_R => {
                 if !taskbar::explorer_bars().is_empty() {
                     self.close(false);

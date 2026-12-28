@@ -176,6 +176,8 @@ pub struct General {
     pub clips_key: bool,
     /// Win+. opens Balam's native Emoji & Symbol Picker (instead of TextInputHost.exe).
     pub emoji_key: bool,
+    /// Win+E opens Balam Files instead of Windows Explorer when `balam-files.exe` is present.
+    pub balam_files_key: bool,
     pub emoji_recents: Vec<String>,
     pub clock: Clock,
     pub week_starts_monday: bool,
@@ -396,6 +398,7 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             emoji_key: true,
+            balam_files_key: true,
             emoji_recents: vec![],
             clock: Clock::Auto,
             week_starts_monday: true,

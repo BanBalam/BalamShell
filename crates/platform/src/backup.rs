@@ -166,6 +166,18 @@ pub fn boot_exe_path() -> Option<PathBuf> {
     installed.exists().then_some(installed)
 }
 
+/// Locates `balam-files.exe` beside the running executable or in `%LOCALAPPDATA%\Programs\BalamShell`.
+pub fn files_exe_path() -> Option<PathBuf> {
+    if let Ok(cur) = std::env::current_exe() {
+        let sibling = cur.with_file_name("balam-files.exe");
+        if sibling.exists() {
+            return Some(sibling);
+        }
+    }
+    let installed = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\BalamShell\balam-files.exe");
+    installed.exists().then_some(installed)
+}
+
 /// Reads the current user's `HKCU\...\Winlogon\Shell` value (never touches `HKLM`).
 pub fn winlogon_shell() -> Option<String> {
     util::reg_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE).filter(|s| !s.trim().is_empty())

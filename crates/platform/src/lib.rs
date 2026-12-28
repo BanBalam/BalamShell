@@ -25,6 +25,7 @@ pub mod secrets;
 pub mod sqlite;
 pub mod stats;
 pub mod taskbar;
+pub mod transfers;
 pub mod tray;
 pub mod util;
 pub mod wallpaper;
