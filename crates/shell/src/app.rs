@@ -1387,8 +1387,20 @@ impl App {
                 self.desktop.set_entries(entries);
             }
             Msg::DesktopWallpapers(walls) => {
-                let bmps = walls.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
-                self.desktop.set_wallpapers(bmps);
+                let mut cache: HashMap<*const os::image::Pixels, Rc<Bitmap>> = HashMap::new();
+                let bmps: Vec<(isize, Rc<Bitmap>)> = walls
+                    .into_iter()
+                    .map(|(id, arc)| {
+                        let ptr = std::sync::Arc::as_ptr(&arc);
+                        let bmp = cache.entry(ptr).or_insert_with(|| Bitmap::new(arc.w, arc.h, arc.bgra.clone())).clone();
+                        (id, bmp)
+                    })
+                    .collect();
+                drop(cache);
+                self.desktop.upload_wallpapers(&self.st, bmps);
+                // Immediately release D2D WARP staging buffers and trim working set after wallpaper upload.
+                self.gfx.trim();
+                self.later(Tick::Trim, 400);
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());

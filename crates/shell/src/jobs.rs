@@ -73,7 +73,7 @@ pub enum Msg {
     Wallpapers(Vec<String>),
     DesktopChanged,
     DesktopEntries(Vec<smooth_core::desktop::DesktopEntry>),
-    DesktopWallpapers(Vec<(isize, Pixels)>),
+    DesktopWallpapers(Vec<(isize, Arc<Pixels>)>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -343,17 +343,29 @@ pub fn desktop_scan(link: &Link) {
     });
 }
 
-/// Loads full-resolution monitor wallpapers for the Balam Desktop surfaces.
+/// Loads monitor wallpapers for the Balam Desktop surfaces, deduplicating identical files and capping
+/// decode dimensions to logical DIPs (up to 1920px) so CPU staging stays tiny before upload+drop.
 pub fn desktop_wallpapers(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>) {
     let link = link.clone();
     thread("desktop-walls", move || {
-        let walls = screens
-            .into_iter()
-            .map(|(id, x, y, w, h)| {
-                let pic = os::wallpaper::current(x + w / 2, y + h / 2);
-                (id, os::wallpaper::pixels(&pic, w.max(1) as u32, h.max(1) as u32))
-            })
-            .collect();
+        let mut cache: std::collections::HashMap<(String, u32, u32), std::sync::Arc<Pixels>> = std::collections::HashMap::new();
+        let mut walls = Vec::with_capacity(screens.len());
+        for (id, x, y, w, h) in screens {
+            let tw = (w.max(1) as u32).min(1920);
+            let th = (h.max(1) as u32).min(1080);
+            let pic = os::wallpaper::current(x + w / 2, y + h / 2);
+            let px = match &pic {
+                os::wallpaper::Picture::File(path) => {
+                    let key = (path.clone(), tw, th);
+                    cache.entry(key).or_insert_with(|| std::sync::Arc::new(os::wallpaper::pixels(&pic, tw, th))).clone()
+                }
+                os::wallpaper::Picture::Colour(r, g, b) => {
+                    // 1x1 solid pixel stretched by the compositor = 4 bytes instead of 8 MB!
+                    std::sync::Arc::new(Pixels { w: 1, h: 1, bgra: vec![*b, *g, *r, 255] })
+                }
+            };
+            walls.push((id, px));
+        }
         link.send(Msg::DesktopWallpapers(walls));
     });
 }

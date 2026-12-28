@@ -26,8 +26,11 @@ pub struct DesktopSurface {
     pub monitor_key: String,
     _target: DesktopWindowTarget,
     _root: SpriteVisual,
-    layer: Layer,
-    wallpaper: Option<Rc<Bitmap>>,
+    /// Wallpaper surface painted once per wallpaper change; CPU pixel buffer is dropped right after upload.
+    wall_layer: Layer,
+    /// Tightly-bounded transparent icon overlay sized strictly to visible icons + active lasso/drag.
+    icon_layer: Layer,
+    wall_painted: bool,
 }
 
 impl DesktopSurface {
@@ -39,14 +42,24 @@ impl DesktopSurface {
         let root = gfx.compositor.CreateSpriteVisual()?;
         root.SetSize(windows_numerics::Vector2::new(m.w as f32, m.h as f32))?;
         target.SetRoot(&root)?;
-        let layer = gfx.layer()?;
-        root.Children()?.InsertAtTop(&layer.visual)?;
+        let wall_layer = gfx.layer()?;
+        let icon_layer = gfx.layer()?;
+        root.Children()?.InsertAtTop(&wall_layer.visual)?;
+        root.Children()?.InsertAtTop(&icon_layer.visual)?;
         let monitor_key = DesktopLayout::monitor_key(m.x, m.y, m.w, m.h);
-        Ok(Self { hwnd: h, m: m.clone(), scale, monitor_key, _target: target, _root: root, layer, wallpaper: None })
+        Ok(Self { hwnd: h, m: m.clone(), scale, monitor_key, _target: target, _root: root, wall_layer, icon_layer, wall_painted: false })
     }
 
-    pub fn set_wallpaper(&mut self, bmp: Option<Rc<Bitmap>>) {
-        self.wallpaper = bmp;
+    /// Uploads the wallpaper once to the compositor surface and immediately releases CPU `Vec<u8>`.
+    pub fn upload_wallpaper(&mut self, st: &State, fit: smooth_core::desktop::WallpaperFit, bmp: Option<Rc<Bitmap>>) -> windows::core::Result<()> {
+        let (w, h) = self.dip_size();
+        // Paint wallpaper at scale 1.0 (logical DIPs) and let DWM/Compositor stretch cleanly to physical pixels.
+        self.wall_layer.paint(w, h, 1.0, |p| view::draw_wallpaper_only(p, &st.pal, bmp.as_ref(), fit))?;
+        self.wall_layer.visual.SetSize(windows_numerics::Vector2::new(self.m.w as f32, self.m.h as f32))?;
+        self.wall_layer.visual.SetScale(windows_numerics::Vector3::new(self.scale, self.scale, 1.0))?;
+        self.wall_painted = true;
+        drop(bmp);
+        Ok(())
     }
 
     pub fn dip_size(&self) -> (f32, f32) {
@@ -59,24 +72,23 @@ impl DesktopSurface {
 
     pub fn paint(&mut self, st: &State, mgr: &DesktopManager) -> windows::core::Result<()> {
         let (w, h) = self.dip_size();
+        if !self.wall_painted {
+            let _ = self.upload_wallpaper(st, mgr.layout.wallpaper_fit, None);
+        }
         let area = icon_area(w, h);
         let lasso = mgr.lasso.filter(|(win_h, ..)| *win_h == self.hwnd).map(|(_, x0, y0, x1, y1)| normalize_rect(x0, y0, x1, y1));
         let drag_target = mgr.drag.as_ref().filter(|d| d.win == self.hwnd && d.active).map(|d| d.target);
         let hovered = mgr.hovered.filter(|(h, _)| *h == self.hwnd).map(|(_, i)| i);
         let renaming = mgr.renaming.as_ref().map(|(id, tb)| (id.as_str(), tb));
-        let args = PaintArgs {
-            wallpaper: self.wallpaper.as_ref(),
-            area,
-            layout: &mgr.layout,
-            monitor_key: &self.monitor_key,
-            entries: &mgr.entries,
-            selected: &mgr.selected,
-            hovered,
-            lasso,
-            drag_target,
-            renaming,
-        };
-        self.layer.paint(w, h, self.scale, |p| view::draw(p, st, &args))
+        let args = PaintArgs { wallpaper: None, area, layout: &mgr.layout, monitor_key: &self.monitor_key, entries: &mgr.entries, selected: &mgr.selected, hovered, lasso, drag_target, renaming };
+        if let Some(bounds) = view::icon_layer_bounds(&args, smooth_core::rect(0.0, 0.0, w, h)) {
+            self.icon_layer.visual.SetIsVisible(true)?;
+            self.icon_layer.visual.SetOffset(windows_numerics::Vector3::new((bounds.x * self.scale).round(), (bounds.y * self.scale).round(), 0.0))?;
+            self.icon_layer.paint(bounds.w, bounds.h, self.scale, |p| view::draw_icons_only(p, st, &args, (bounds.x, bounds.y)))?;
+        } else {
+            self.icon_layer.visual.SetIsVisible(false)?;
+        }
+        Ok(())
     }
 }
 
@@ -156,12 +168,14 @@ impl DesktopManager {
         self.dirty = true;
     }
 
-    pub fn set_wallpapers(&mut self, walls: Vec<(isize, Rc<Bitmap>)>) {
+    pub fn upload_wallpapers(&mut self, st: &State, walls: Vec<(isize, Rc<Bitmap>)>) {
+        let fit = self.layout.wallpaper_fit;
         for (mon_id, bmp) in walls {
             if let Some(s) = self.surfaces.iter_mut().find(|s| s.m.id == mon_id) {
-                s.set_wallpaper(Some(bmp));
+                let _ = s.upload_wallpaper(st, fit, Some(bmp));
             }
         }
+        // CPU pixel buffers are now dropped; trigger icon repaint only if needed.
         self.dirty = true;
     }
 

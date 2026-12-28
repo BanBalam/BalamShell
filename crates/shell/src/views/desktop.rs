@@ -39,33 +39,68 @@ pub fn entry_icon_key(entry: &DesktopEntry) -> Option<String> {
     }
 }
 
-pub fn draw(p: &mut Painter, st: &State, args: &PaintArgs<'_>) {
+pub fn draw_wallpaper_only(p: &mut Painter, pal: &Palette, bmp: Option<&Rc<Bitmap>>, fit: WallpaperFit) {
+    draw_wallpaper(p, pal, bmp, fit, p.area());
+}
+
+/// Computes the tight DIP bounding box needed to paint desktop icons (plus optional drag/lasso),
+/// avoiding a full-screen WARP surface for the icon overlay.
+pub fn icon_layer_bounds(args: &PaintArgs<'_>, full: Rect) -> Option<Rect> {
+    if !args.layout.show_icons {
+        return None;
+    }
+    let (cols, rows) = grid_bounds(args.area, args.layout.icon_size);
+    let saved: Option<&HashMap<String, GridPos>> = args.layout.monitors.get(args.monitor_key);
+    let placed = place_entries(args.entries, saved, cols, rows);
+    let mut min_x = f32::MAX;
+    let mut min_y = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut max_y = f32::MIN;
+    let mut include = |r: Rect| {
+        min_x = min_x.min(r.x);
+        min_y = min_y.min(r.y);
+        max_x = max_x.max(r.right());
+        max_y = max_y.max(r.bottom());
+    };
+    for (_, pos) in placed {
+        include(cell_rect(args.area, args.layout.icon_size, pos));
+    }
+    if let Some(target) = args.drag_target {
+        include(cell_rect(args.area, args.layout.icon_size, target));
+    }
+    if let Some(lasso) = args.lasso {
+        include(lasso.inset(-4.0, -4.0));
+    }
+    if min_x >= max_x || min_y >= max_y {
+        return None;
+    }
+    let x = min_x.floor().clamp(0.0, full.w);
+    let y = min_y.floor().clamp(0.0, full.h);
+    let r = max_x.ceil().clamp(x + 1.0, full.w);
+    let b = max_y.ceil().clamp(y + 1.0, full.h);
+    Some(rect(x, y, r - x, b - y))
+}
+
+pub fn draw_icons_only(p: &mut Painter, st: &State, args: &PaintArgs<'_>, origin: (f32, f32)) {
     let pal = &st.pal;
-    let full = p.area();
-
-    // 1. Native wallpaper background (Fill / Fit / Center) or subtle fallback gradient.
-    draw_wallpaper(p, pal, args.wallpaper, args.layout.wallpaper_fit, full);
-
     if !args.layout.show_icons {
         return;
     }
-
+    let area = args.area.offset(-origin.0, -origin.1);
     let (cols, rows) = grid_bounds(args.area, args.layout.icon_size);
     let saved: Option<&HashMap<String, GridPos>> = args.layout.monitors.get(args.monitor_key);
     let placed = place_entries(args.entries, saved, cols, rows);
 
-    // 2. Drag snap preview ghost cell.
     if let Some(target) = args.drag_target {
-        let cell = cell_rect(args.area, args.layout.icon_size, target).inset(4.0, 4.0);
+        let cell = cell_rect(area, args.layout.icon_size, target).inset(4.0, 4.0);
         p.fill(cell, tokens::RADIUS_MD, pal.accent.alpha(0.22));
         p.stroke(cell, tokens::RADIUS_MD, 1.5, pal.accent.alpha(0.75));
     }
 
-    // 3. Desktop icons in magnetic grid cells.
     let icon_px = args.layout.icon_size.icon_px();
     for (idx, pos) in placed {
         let entry = &args.entries[idx];
-        let cell = cell_rect(args.area, args.layout.icon_size, pos).inset(3.0, 3.0);
+        let cell = cell_rect(area, args.layout.icon_size, pos).inset(3.0, 3.0);
         let is_selected = args.selected.contains(&entry.id);
         let is_hovered = args.hovered == Some(idx);
 
@@ -80,7 +115,6 @@ pub fn draw(p: &mut Painter, st: &State, args: &PaintArgs<'_>) {
         let icon_r = rect(cell.cx() - icon_px * 0.5, cell.y + 8.0, icon_px, icon_px);
         draw_entry_icon(p, st, pal, entry, icon_r);
 
-        // OneDrive cloud-only badge in bottom-right of icon (never hydrates file).
         if entry.cloud_only {
             let b = rect(icon_r.right() - 15.0, icon_r.bottom() - 15.0, 16.0, 16.0);
             p.fill(b, 8.0, rgb(0x1e293b).alpha(0.92));
@@ -99,7 +133,6 @@ pub fn draw(p: &mut Painter, st: &State, args: &PaintArgs<'_>) {
                 continue;
             }
         }
-        // Contrast-adaptive desktop label so text stays sharp over both dark and light wallpapers.
         let (halo_col, label_col) = if pal.dark { (Color::BLACK.alpha(0.78), Color::WHITE) } else { (Color::WHITE.alpha(0.72), pal.text) };
         let shadow_style = TextStyle { size: 11.5, weight: 500, color: halo_col, align: Align::Center, wrap: true };
         let label_style = TextStyle { size: 11.5, weight: 500, color: label_col, align: Align::Center, wrap: true };
@@ -107,13 +140,18 @@ pub fn draw(p: &mut Painter, st: &State, args: &PaintArgs<'_>) {
         p.text(&entry.name, label_r, label_style);
     }
 
-    // 4. Rubber-band lasso selection box.
     if let Some(lasso) = args.lasso {
-        if lasso.w > 2.0 && lasso.h > 2.0 {
-            p.fill(lasso, 4.0, pal.accent.alpha(0.20));
-            p.stroke(lasso, 4.0, 1.25, pal.accent.alpha(0.85));
+        let l = lasso.offset(-origin.0, -origin.1);
+        if l.w > 2.0 && l.h > 2.0 {
+            p.fill(l, 4.0, pal.accent.alpha(0.20));
+            p.stroke(l, 4.0, 1.25, pal.accent.alpha(0.85));
         }
     }
+}
+
+pub fn draw(p: &mut Painter, st: &State, args: &PaintArgs<'_>) {
+    draw_wallpaper_only(p, &st.pal, args.wallpaper, args.layout.wallpaper_fit);
+    draw_icons_only(p, st, args, (0.0, 0.0));
 }
 
 fn draw_wallpaper(p: &mut Painter, pal: &Palette, bmp: Option<&Rc<Bitmap>>, fit: WallpaperFit, area: Rect) {
