@@ -29,6 +29,8 @@ pub enum What {
     Code,
     /// What was copied, to choose from.
     Clips,
+    /// Native Liquid Glass Emoji & Symbol Picker (`Win + .`).
+    Emoji,
     /// The screenshot that was just taken.
     Shot,
     /// A new version, and what is new in it.
@@ -95,11 +97,13 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
+    Performance,
     System,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::System, Page::About];
+    pub const ALL: [Page; 13] =
+        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::Performance, Page::System, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,6 +134,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// Search inside the Emoji & Symbol Picker.
+    Emoji,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -275,6 +281,15 @@ pub enum Act {
     RestoreAll,
     StartupRule(String, smooth_core::boot::StartupRule),
     StartupBlockEdge(bool),
+    EmojiCategory(smooth_core::emoji::Category),
+    EmojiPick(String),
+    MemEcoQos(String),
+    MemTrim(String),
+    MemEnd(String),
+    DietWSearch(bool),
+    DietWidgets(bool),
+    DietCrossDevice(bool),
+    DietEdge(bool),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -543,8 +558,10 @@ pub struct State {
     pub claude_ready: bool,
     pub autostart: bool,
     pub system_status: os::backup::SystemStatus,
+    pub diet_status: os::diet::DietStatus,
     pub startup_entries: Vec<smooth_core::boot::StartupEntry>,
     pub startup_cfg: smooth_core::boot::StartupConfig,
+    pub emoji_cat: smooth_core::emoji::Category,
     pub desktop_show_icons: bool,
     pub desktop_icon_size: smooth_core::desktop::IconSize,
 }
@@ -639,8 +656,10 @@ impl State {
             claude_ready: false,
             autostart: false,
             system_status: Default::default(),
+            diet_status: Default::default(),
             startup_entries: vec![],
             startup_cfg: Default::default(),
+            emoji_cat: smooth_core::emoji::Category::Recent,
             desktop_show_icons: true,
             desktop_icon_size: smooth_core::desktop::IconSize::Medium,
         }

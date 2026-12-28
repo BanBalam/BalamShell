@@ -139,6 +139,7 @@ pub struct Services {
     pub stats: Option<Sender<StatsAsk>>,
     pub clips: Sender<()>,
     pub loader: Loader,
+    pub indexer: Option<os::indexer::Indexer>,
 }
 impl Services {
     pub fn notes(&self, c: notify::Cmd) {
@@ -247,6 +248,8 @@ pub struct App {
     pins_were: Vec<String>,
     /// Whether the initial snapshot of Windows taskbar pins has arrived.
     pins_loaded: bool,
+    /// Tracks when each minimized window was first seen minimized and whether Memory Guard trimmed it.
+    minimized_since: HashMap<isize, (Instant, bool)>,
     quit: bool,
 }
 
@@ -302,6 +305,7 @@ impl App {
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
+        let indexer = (!run.hands_off && st.cfg.search.local_index).then(|| os::indexer::Indexer::start(st.cfg.search.extra_paths.clone()));
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             discord: os::discord_rpc::start(link.post(Msg::Discord)),
@@ -314,6 +318,7 @@ impl App {
             stats: None,
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
+            indexer,
         };
         if st.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Off {
             let _ = to.downloads.send(os::downloads::Cmd::Enabled(false));
@@ -376,6 +381,7 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             pins_loaded: false,
+            minimized_since: HashMap::new(),
             quit: false,
         };
         a.tidy();
@@ -621,6 +627,7 @@ impl App {
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
+                self.memory_guard_sweep();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -715,7 +722,8 @@ impl App {
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 if self.st.cfg.search.files && q.chars().count() >= 2 {
-                    jobs::files(&self.link, q);
+                    let idx = self.to.indexer.clone().filter(|_| self.st.cfg.search.local_index);
+                    jobs::files(&self.link, q, idx);
                 }
             }
             Tick::Towns => {
@@ -1603,8 +1611,9 @@ impl App {
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
+        keys::EMOJI.store(on && g.emoji_key, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.emoji_key) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1830,6 +1839,12 @@ impl App {
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         if game != self.game {
             self.game = game;
+            if self.st.cfg.memguard.auto_game_mode {
+                let mg = self.st.cfg.memguard.clone();
+                util::thread("game-mode", move || {
+                    os::memguard::apply_game_mode(&mg, game);
+                });
+            }
             if game {
                 // Only close a panel if it lives on a monitor covered by the fullscreen game.
                 if self.shown.panel.as_ref().is_some_and(|p| covered.contains(&p.monitor)) {
@@ -2015,6 +2030,47 @@ impl App {
         }
     }
 
+    /// Applies EcoQoS + Working Set trim to non-protected apps minimized for >= `trim_after_mins`
+    /// and restores normal priority when a previously trimmed window is restored.
+    fn memory_guard_sweep(&mut self) {
+        let cfg = &self.st.cfg.memguard;
+        if !cfg.enabled || self.run.hands_off {
+            self.minimized_since.clear();
+            return;
+        }
+        let now = Instant::now();
+        let wait = Duration::from_secs(cfg.trim_after_mins.max(1) as u64 * 60);
+        let mut live = std::collections::HashSet::with_capacity(self.st.wins.len());
+        let mut to_trim: Vec<u32> = Vec::new();
+        let mut to_restore: Vec<u32> = Vec::new();
+        for w in &self.st.wins {
+            live.insert(w.hwnd);
+            if w.minimized {
+                let entry = self.minimized_since.entry(w.hwnd).or_insert((now, false));
+                if !entry.1 && now.duration_since(entry.0) >= wait && smooth_core::memguard::eligible_for_auto_trim(&w.exe, cfg) {
+                    entry.1 = true;
+                    to_trim.push(w.pid);
+                }
+            } else if let Some((_, was_trimmed)) = self.minimized_since.remove(&w.hwnd) {
+                if was_trimmed {
+                    to_restore.push(w.pid);
+                }
+            }
+        }
+        self.minimized_since.retain(|h, _| live.contains(h));
+        if !to_trim.is_empty() || !to_restore.is_empty() {
+            util::thread("memguard", move || {
+                for pid in to_trim {
+                    os::memguard::apply_eco_qos_pid(pid, true);
+                    os::memguard::trim_working_set_pid(pid);
+                }
+                for pid in to_restore {
+                    os::memguard::apply_eco_qos_pid(pid, false);
+                }
+            });
+        }
+    }
+
     // Panels.
 
     pub fn panel(&self) -> Option<&What> {
@@ -2138,6 +2194,11 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Emoji => {
+                self.st.drafts.insert(Field::Emoji, TextBox::default());
+                self.st.selected = 0;
+                self.set_field(Some(Field::Emoji));
+            }
             What::Home => self.prepare_notch_home(),
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);
@@ -2186,6 +2247,9 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 if *page == Page::Ai {
                     self.after(Tick::Limits, 0);
+                }
+                if *page == Page::Performance {
+                    self.st.diet_status = os::diet::current_status();
                 }
                 if *page == Page::System {
                     self.st.system_status = os::backup::system_status();
@@ -2588,11 +2652,14 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.look.dock_window_anim)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.emoji_key, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.look.dock_window_anim)
         };
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();
+        }
+        if now.search.local_index && (self.to.indexer.is_none() || was.search.extra_paths != now.search.extra_paths) && !self.run.hands_off {
+            self.to.indexer = Some(os::indexer::Indexer::start(now.search.extra_paths.clone()));
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();

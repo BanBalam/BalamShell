@@ -86,6 +86,36 @@ pub fn render_rescue_cmd(backup: &BackupSnapshot) -> String {
         _ => "reg delete \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v Shell /f >nul 2>&1".to_string(),
     };
     let min_anim = if backup.min_animate_original.unwrap_or(1) != 0 { 1 } else { 0 };
+    let mut diet_lines = String::new();
+    for entry in &backup.system_diet.registry_values {
+        if !entry.hive.eq_ignore_ascii_case("HKCU") || !batch_safe(&entry.subkey) || !batch_safe(&entry.name) {
+            continue;
+        }
+        let full_key = format!("HKCU\\{}", entry.subkey);
+        match (entry.original_kind.as_deref(), entry.original_value.as_deref()) {
+            (Some("REG_DWORD"), Some(val)) if val.chars().all(|c| c.is_ascii_digit()) => {
+                diet_lines.push_str(&format!("reg add \"{full_key}\" /v \"{}\" /t REG_DWORD /d {val} /f >nul 2>&1\r\n", entry.name));
+            }
+            (Some("REG_SZ"), Some(val)) if batch_safe(val) => {
+                diet_lines.push_str(&format!("reg add \"{full_key}\" /v \"{}\" /t REG_SZ /d \"{val}\" /f >nul 2>&1\r\n", entry.name));
+            }
+            _ => {
+                diet_lines.push_str(&format!("reg delete \"{full_key}\" /v \"{}\" /f >nul 2>&1\r\n", entry.name));
+            }
+        }
+    }
+    for svc in &backup.system_diet.services {
+        // Strict guardrail: never emit service commands for Defender, Firewall, or Update.
+        if svc.name.eq_ignore_ascii_case("WSearch") {
+            let mode = match svc.original_start_type {
+                2 => "auto",
+                3 => "demand",
+                4 => "disabled",
+                _ => "delayed-auto",
+            };
+            diet_lines.push_str(&format!("sc config WSearch start= {mode} >nul 2>&1\r\n"));
+        }
+    }
     format!(
         "@echo off\r\n\
          setlocal\r\n\
@@ -94,7 +124,7 @@ pub fn render_rescue_cmd(backup: &BackupSnapshot) -> String {
          echo Restoring Windows default shell (HKCU only)...\r\n\
          {}\r\n\
          reg add \"HKCU\\Control Panel\\Desktop\\WindowMetrics\" /v MinAnimate /t REG_SZ /d \"{}\" /f >nul 2>&1\r\n\
-         if exist \"%LOCALAPPDATA%\\BalamShell\\taskbar.txt\" del /q \"%LOCALAPPDATA%\\BalamShell\\taskbar.txt\" >nul 2>&1\r\n\
+         {}if exist \"%LOCALAPPDATA%\\BalamShell\\taskbar.txt\" del /q \"%LOCALAPPDATA%\\BalamShell\\taskbar.txt\" >nul 2>&1\r\n\
          if exist \"%LOCALAPPDATA%\\BalamShell\\anim.txt\" del /q \"%LOCALAPPDATA%\\BalamShell\\anim.txt\" >nul 2>&1\r\n\
          echo Launching Windows Explorer...\r\n\
          start \"\" \"%SystemRoot%\\explorer.exe\"\r\n\
@@ -102,7 +132,8 @@ pub fn render_rescue_cmd(backup: &BackupSnapshot) -> String {
          endlocal\r\n",
         backup.windows_build.replace(['\r', '\n'], ""),
         shell_cmd,
-        min_anim
+        min_anim,
+        diet_lines
     )
 }
 

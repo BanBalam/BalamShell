@@ -633,6 +633,94 @@ impl App {
                 let _ = smooth_platform::backup::save_startup_config(&self.st.startup_cfg);
                 self.dirty |= topic::VIEW;
             }
+            Act::EmojiCategory(cat) => {
+                self.st.emoji_cat = cat;
+                self.st.drafts.insert(Field::Emoji, TextBox::default());
+                self.st.selected = 0;
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::EmojiPick(glyph) => {
+                smooth_core::emoji::record_recent(&mut self.st.cfg.general.emoji_recents, &glyph);
+                self.unsaved.config = true;
+                self.after(Tick::Save, 400);
+                self.close(true);
+                if !self.run.hands_off {
+                    util::thread("emoji-type", move || {
+                        std::thread::sleep(Duration::from_millis(45));
+                        smooth_platform::keys::type_unicode(&glyph);
+                    });
+                }
+            }
+            Act::MemEcoQos(exe) => {
+                if !smooth_core::memguard::can_manage(&exe) {
+                    self.say(tr("Protected system process"), "");
+                    return;
+                }
+                let name = self.st.app_name(&exe);
+                util::thread("mem-eco", move || {
+                    smooth_platform::memguard::apply_eco_qos_exe(&exe, true);
+                });
+                self.say(tr("EcoQoS applied"), &name);
+                self.later(Tick::Stats, 350);
+            }
+            Act::MemTrim(exe) => {
+                if !smooth_core::memguard::can_manage(&exe) {
+                    self.say(tr("Protected system process"), "");
+                    return;
+                }
+                let name = self.st.app_name(&exe);
+                util::thread("mem-trim", move || {
+                    smooth_platform::memguard::trim_exe(&exe);
+                });
+                self.say(tr("RAM trimmed"), &name);
+                self.later(Tick::Stats, 350);
+            }
+            Act::MemEnd(exe) => {
+                if !smooth_core::memguard::can_manage(&exe) {
+                    self.say(tr("Protected system process"), "");
+                    return;
+                }
+                let name = self.st.app_name(&exe);
+                let ok = smooth_platform::memguard::terminate_exe(&exe) > 0;
+                if ok {
+                    self.later(Tick::Stats, 350);
+                } else {
+                    self.say(tr("Windows did not allow it"), &name);
+                }
+            }
+            Act::DietWSearch(disable) => {
+                if disable && !self.st.cfg.search.local_index {
+                    self.say(tr("Local fast file index"), tr("Enable Local fast file index in Search first"));
+                    return;
+                }
+                match smooth_platform::diet::set_wsearch_disabled(disable) {
+                    smooth_platform::diet::DietOutcome::Applied => {
+                        self.say(tr("System Diet"), if disable { tr("WSearch service disabled") } else { tr("WSearch service restored") });
+                    }
+                    smooth_platform::diet::DietOutcome::NeedsElevation => {
+                        self.say(tr("Administrator permission required"), tr("Run Balam Shell as administrator to change the WSearch service"));
+                    }
+                    smooth_platform::diet::DietOutcome::Failed(_) => self.say(tr("System Diet"), tr("That did not work")),
+                }
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietWidgets(disable) => {
+                let _ = smooth_platform::diet::set_widgets_disabled(disable);
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietCrossDevice(disable) => {
+                let _ = smooth_platform::diet::set_cross_device_disabled(disable);
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietEdge(block) => {
+                let _ = smooth_platform::diet::set_edge_autolaunch_blocked(block);
+                self.st.startup_cfg.block_edge_autolaunch = block;
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
             Act::Claude(to) => {
                 let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
                 match &done {
@@ -787,7 +875,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Emoji => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.

@@ -256,10 +256,15 @@ pub fn disable_true_shell() -> windows::core::Result<()> {
     }
 }
 
-/// Full safety restore: disables True Shell (HKCU only), restores `iMinAnimate`, restores Explorer taskbar,
-/// and starts `explorer.exe` if no Explorer taskbar exists.
+/// Full safety restore: disables True Shell (HKCU only), restores `system_diet` changes,
+/// restores `iMinAnimate`, restores Explorer taskbar, and starts `explorer.exe` if needed.
 pub fn restore_all() -> windows::core::Result<()> {
     disable_true_shell()?;
+    if let Ok(raw) = std::fs::read_to_string(backup_path()) {
+        if let Ok(snap) = BackupSnapshot::from_json(&raw) {
+            crate::diet::restore_all_from_backup(&snap);
+        }
+    }
     crate::wins::restore_min_animate();
     crate::taskbar::restore();
     if crate::taskbar::explorer_bars().is_empty() {

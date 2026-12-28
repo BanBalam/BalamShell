@@ -157,6 +157,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub memguard: crate::memguard::MemGuardConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -173,6 +174,9 @@ pub struct General {
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Win+. opens Balam's native Emoji & Symbol Picker (instead of TextInputHost.exe).
+    pub emoji_key: bool,
+    pub emoji_recents: Vec<String>,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -324,6 +328,10 @@ pub struct WeatherCfg {
 pub struct SearchCfg {
     pub engine: Engine,
     pub files: bool,
+    /// Use Balam's ultralight local Rust file index instead of Windows SearchIndexer.
+    pub local_index: bool,
+    /// Additional user folders indexed alongside Desktop/Documents/Downloads/Pictures/Videos/Music.
+    pub extra_paths: Vec<String>,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
@@ -387,6 +395,8 @@ impl Default for General {
             switcher_style: SwitcherStyle::Carousel,
             media_keys: true,
             clips_key: true,
+            emoji_key: true,
+            emoji_recents: vec![],
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -459,7 +469,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, local_index: true, extra_paths: vec![], recent: true, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -523,6 +533,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            memguard: section(&t, "memguard"),
         };
         c.repair();
         c

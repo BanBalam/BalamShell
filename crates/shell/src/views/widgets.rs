@@ -11,7 +11,7 @@ use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
-const TOP: usize = 6;
+const TOP: usize = 10;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -27,7 +27,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory | Island::Cpu => (428.0, (PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -235,8 +235,32 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     for p in st.top.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
+        r.cut_left(8.0);
+        let manageable = smooth_core::memguard::can_manage(&p.exe);
+        let can_end = manageable && smooth_core::memguard::exe_name_lower(&p.exe) != "explorer.exe";
+        if manageable {
+            let end_r = r.cut_right(26.0).center(24.0, 24.0);
+            if can_end {
+                let s = ui.icon_button(end_r, g::CLOSE, tr("End task"), Act::MemEnd(p.exe.clone()));
+                s.tip = Some(tr("End task").into());
+            }
+            r.cut_right(3.0);
+            let trim_r = r.cut_right(26.0).center(24.0, 24.0);
+            let s_trim = ui.icon_button(trim_r, g::BOLT, tr("Trim RAM"), Act::MemTrim(p.exe.clone()));
+            s_trim.tip = Some(tr("Trim RAM").into());
+            r.cut_right(3.0);
+            let eco_r = r.cut_right(26.0).center(24.0, 24.0);
+            let s_eco = ui.icon_button(eco_r, g::LEAF, tr("EcoQoS"), Act::MemEcoQos(p.exe.clone()));
+            s_eco.tip = Some(tr("EcoQoS").into());
+            r.cut_right(6.0);
+        } else {
+            let slot = r.cut_right(84.0);
+            let lock_r = rect(slot.right() - 26.0, slot.y, 26.0, slot.h).center(24.0, 24.0);
+            ui.p.icon(g::SHIELD, lock_r, 12.5, c.faint);
+            r.cut_right(6.0);
+        }
+        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(64.0), 12.5, 600, c.text);
+        r.cut_right(6.0);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }

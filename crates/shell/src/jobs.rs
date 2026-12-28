@@ -249,7 +249,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             }
             let now = s.sample(ask.disks, ask.disk_activity);
             let list = match ask.top {
-                Some(m) => Some(s.top(6, m)),
+                Some(m) => Some(s.top(10, m)),
                 None => {
                     s.clear_top();
                     None
@@ -371,13 +371,20 @@ pub fn desktop_wallpapers(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);
-pub fn files(link: &Link, query: String) {
+pub fn files(link: &Link, query: String, indexer: Option<os::indexer::Indexer>) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
     thread("files", move || {
         const MAX: usize = 8;
         // Something else may be typed in the meantime.
         let current = || QUERY.load(SeqCst) == turn;
+        if let Some(idx) = indexer {
+            let hits = idx.search(&query, MAX);
+            if current() {
+                link.send(Msg::Files(query, hits));
+            }
+            return;
+        }
         let mut hits = os::files::search(&query, MAX).unwrap_or_default();
         if current() {
             link.send(Msg::Files(query.clone(), hits.clone()));

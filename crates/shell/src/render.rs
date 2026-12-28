@@ -132,6 +132,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "code" => What::Code,
+        "emoji" => {
+            st.emoji_cat = smooth_core::emoji::Category::Smileys;
+            What::Emoji
+        }
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
             match name {
@@ -828,10 +832,23 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFini
     st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
-    st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
-        .iter()
-        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
-        .collect();
+    st.top = [
+        (r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", 0.14, 1480),
+        (r"C:\Users\Ada\AppData\Local\Discord\app-1.0\Discord.exe", 0.08, 640),
+        (r"C:\Users\Ada\AppData\Local\Programs\Microsoft VS Code\Code.exe", 0.07, 520),
+        (r"C:\ProgramData\Microsoft\Windows Defender\Platform\MsMpEng.exe", 0.03, 310),
+        (r"C:\Windows\System32\dwm.exe", 0.04, 240),
+        (r"C:\Windows\explorer.exe", 0.02, 195),
+        (r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe", 0.02, 180),
+        (r"C:\Program Files\obs-studio\bin\64bit\obs64.exe", 0.01, 145),
+        (r"C:\Windows\System32\notepad.exe", 0.01, 68),
+        (r"C:\Windows\System32\WindowsTerminal.exe", 0.01, 54),
+    ]
+    .iter()
+    .map(|p| os::stats::Process { exe: p.0.into(), cpu: p.1, memory: p.2 << 20 })
+    .collect();
+    st.cfg.general.emoji_recents = vec!["🔥".into(), "🚀".into(), "😂".into(), "👍".into(), "❤️".into(), "✨".into(), "🎯".into(), "✅".into()];
+    st.diet_status = os::diet::DietStatus { wsearch_disabled: false, widgets_disabled: true, cross_device_disabled: true, edge_autolaunch_blocked: true };
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
         id,

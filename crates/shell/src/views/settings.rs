@@ -29,6 +29,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
+        Page::Performance => (g::SPEED, tr("Performance")),
         Page::System => (g::SCREEN, tr("System")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -45,7 +46,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
+        let r = nav.cut_top(36.0).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
         if on {
@@ -381,7 +382,8 @@ fn rows(l: &mut List, p: Page) {
                 "",
                 picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
-            l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Find files"), tr("Searches files in your user folders"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Local fast file index"), tr("Lightweight Rust index for your user folders; replaces Windows Search"), cfg.search.local_index, |c| c.search.local_index ^= true);
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
@@ -425,6 +427,7 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle("Win+.", tr("Native emoji and symbol picker (replaces TextInputHost)"), cfg.general.emoji_key, |c| c.general.emoji_key ^= true);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -434,6 +437,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + N", tr("Notifications")),
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
+                ("Win + .", tr("Emojis and symbols")),
                 ("Win + Ctrl + V", tr("Sound")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
@@ -545,6 +549,30 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
+        }
+        Page::Performance => {
+            let mg = &cfg.memguard;
+            l.section(tr("Memory Guard"));
+            l.toggle(tr("Optimize minimized apps"), tr("Applies EcoQoS and trims unused RAM after apps stay minimized"), mg.enabled, |c| c.memguard.enabled ^= true);
+            l.pick(tr("Trim after"), "", picks!(mg.trim_after_mins, memguard.trim_after_mins; "2 min" => 2, "5 min" => 5, "10 min" => 10, "15 min" => 15));
+            l.toggle(tr("Auto Game Mode"), tr("Throttles Brave, Chrome, Edge, Discord and VS Code during fullscreen games"), mg.auto_game_mode, |c| c.memguard.auto_game_mode ^= true);
+
+            let diet = &st.diet_status;
+            l.section(tr("System Diet"));
+            l.note(tr("Every change is backed up in balam-backup.json and reversible via Restore all or BalamRescue.cmd. Windows Defender, Firewall and Windows Update are never touched."));
+            if cfg.search.local_index {
+                l.switch(
+                    tr("Disable Windows Search service (WSearch)"),
+                    tr("Frees ~410 MB when using Balam's local index (requires admin)"),
+                    diet.wsearch_disabled,
+                    Act::DietWSearch(!diet.wsearch_disabled),
+                );
+            } else {
+                l.row(tr("Disable Windows Search service (WSearch)"), tr("Enable Local fast file index in Search first"), 0.0);
+            }
+            l.switch(tr("Disable Windows Widgets"), tr("Turns off taskbar widgets and news feeds (TaskbarDa)"), diet.widgets_disabled, Act::DietWidgets(!diet.widgets_disabled));
+            l.switch(tr("Disable Cross-Device Resume"), tr("Stops background CrossDeviceResume host (~43 MB)"), diet.cross_device_disabled, Act::DietCrossDevice(!diet.cross_device_disabled));
+            l.switch(tr("Block Microsoft Edge auto-launch"), tr("Stops Edge from preloading at sign-in"), diet.edge_autolaunch_blocked, Act::DietEdge(!diet.edge_autolaunch_blocked));
         }
         Page::System => {
             use smooth_core::boot::StartupRule;
