@@ -589,3 +589,5 @@ Open context menus from a circular dot at the pointer = Abre los menús contextu
 Alt+Tab style = Estilo de Alt+Tab
 Carousel = Carrusel
 Grid = Cuadrícula
+Scroll dock icons for app volume = Rueda en el dock para volumen por app
+Use the mouse wheel over an open app icon to adjust its volume = Usa la rueda del ratón sobre un icono abierto para ajustar su volumen

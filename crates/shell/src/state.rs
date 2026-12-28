@@ -376,11 +376,24 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// Transient per-app volume indicator shown in the pill after scrolling a dock icon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppVolume {
+    pub app_id: String,
+    pub exe: String,
+    pub volume: f32,
+    pub until: Instant,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
+    AppVolume {
+        app_id: String,
+        volume: f32,
+    },
     Volume,
     Toast,
     Shot,
@@ -454,6 +467,7 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    pub app_volume: Option<AppVolume>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -548,6 +562,7 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            app_volume: None,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -670,7 +685,9 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
+        if let Some(av) = self.app_volume.as_ref().filter(|v| v.until > now && self.volume_until.is_none_or(|vt| v.until >= vt)) {
+            Pill::AppVolume { app_id: av.app_id.clone(), volume: av.volume }
+        } else if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
@@ -789,5 +806,14 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn app_volume_pill_overrides_until_expired() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let soon = Instant::now() + Duration::from_secs(2);
+        st.app_volume = Some(AppVolume { app_id: "Steam".into(), exe: "steam.exe".into(), volume: 0.68, until: soon });
+        assert_eq!(st.pill(), Pill::AppVolume { app_id: "Steam".into(), volume: 0.68 });
+        st.app_volume = Some(AppVolume { app_id: "Steam".into(), exe: "steam.exe".into(), volume: 0.68, until: Instant::now() - Duration::from_secs(1) });
+        assert_eq!(st.pill(), Pill::Idle);
     }
 }

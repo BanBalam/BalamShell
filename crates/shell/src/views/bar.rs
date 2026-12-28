@@ -143,6 +143,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
+            Pill::AppVolume { app_id, volume } => (format!("{}: {}", st.app_name(&app_id), percent(volume)), Act::Toggle(What::Quick(Quick::Sound))),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -809,6 +810,27 @@ fn pill(f: &mut Flow, st: &State) {
             f.icon(if kcode.copied { g::CHECK } else { g::COPY }, 14.0 * k, if kcode.copied { c.good } else { c.dim });
             f.gap(18.0 * k);
         }
+        Pill::AppVolume { app_id, volume } => {
+            let v = volume.clamp(0.0, 1.0);
+            let pct = (v * 100.0).round() as u32;
+            f.gap(12.0 * k);
+            let icon_s = (24.0 * k).round();
+            f.add(icon_s, |ui, r| ui.picture(&IconRef::App(app_id.clone()), r.center(icon_s, icon_s)));
+            f.gap(12.0 * k);
+            f.add(148.0 * k, |ui, r| {
+                let bh = 6.0 * k;
+                let b = rect(r.x, r.cy() - bh * 0.5, r.w, bh);
+                let fill_col = if c.dark { Color::WHITE } else { c.text };
+                ui.p.fill(b, bh * 0.5, c.track);
+                let fw = (b.w * v).max(if v > 0.0 { bh } else { 0.0 });
+                if fw > 0.0 {
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), bh * 0.5, fill_col);
+                }
+            });
+            f.gap(12.0 * k);
+            f.sized(&pct.to_string(), "100", 13.0 * k, 600, c.text);
+            f.gap(14.0 * k);
+        }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
             f.gap(16.0 * k);
@@ -898,6 +920,27 @@ fn notch_pill(f: &mut Flow, st: &State) {
             f.gap(10.0 * k);
             f.add(24.0 * k, |ui, r| ui.out.wave = Some((r.center(24.0 * k, 16.0 * k), music_color(st))));
             f.gap(10.0 * k);
+        }
+        Pill::AppVolume { app_id, volume } => {
+            let v = volume.clamp(0.0, 1.0);
+            let pct = (v * 100.0).round() as u32;
+            f.gap(10.0 * k);
+            let icon_s = (20.0 * k).round();
+            f.add(icon_s, |ui, r| ui.picture(&IconRef::App(app_id.clone()), r.center(icon_s, icon_s)));
+            f.gap(10.0 * k);
+            f.add(132.0 * k, |ui, r| {
+                let bh = 5.0 * k;
+                let b = rect(r.x, r.cy() - bh * 0.5, r.w, bh);
+                let fill_col = if c.dark { Color::WHITE } else { c.text };
+                ui.p.fill(b, bh * 0.5, c.track);
+                let fw = (b.w * v).max(if v > 0.0 { bh } else { 0.0 });
+                if fw > 0.0 {
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), bh * 0.5, fill_col);
+                }
+            });
+            f.gap(10.0 * k);
+            f.sized(&pct.to_string(), "100", 12.0 * k, 600, c.text);
+            f.gap(12.0 * k);
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };

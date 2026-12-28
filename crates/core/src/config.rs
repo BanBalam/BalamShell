@@ -243,6 +243,7 @@ pub struct Bar {
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
+    pub dock_scroll_volume: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
@@ -419,6 +420,7 @@ impl Default for Bar {
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
+            dock_scroll_volume: true,
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,

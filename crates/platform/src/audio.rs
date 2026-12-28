@@ -43,6 +43,11 @@ pub enum Cmd {
     ToggleMute,
     Device(String),
     Session(String, f32),
+    /// Adjust per-app `ISimpleAudioVolume` by percentage points (e.g. ±4%).
+    SessionStep {
+        exe: String,
+        delta_pct: i32,
+    },
     SessionMute(String, bool),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
@@ -269,13 +274,23 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
                     Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
                             let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
                             let _ = s.SetMute(false, std::ptr::null());
                         }
                     }
+                    Cmd::SessionStep { exe, delta_pct } => {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
+                            let cur = s.GetMasterVolume().unwrap_or(1.0);
+                            let muted = s.GetMute().is_ok_and(|m| m.as_bool());
+                            let base = if muted && *delta_pct > 0 { 0.0 } else { cur };
+                            let next = (((base * 100.0).round() + *delta_pct as f32) / 100.0).clamp(0.0, 1.0);
+                            let _ = s.SetMasterVolume(next, std::ptr::null());
+                            let _ = s.SetMute(next <= 0.001, std::ptr::null());
+                        }
+                    }
                     Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
                             let _ = s.SetMute(*m, std::ptr::null());
                         }
                     }
@@ -298,7 +313,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
-                if watch {
+                if watch || matches!(next, Cmd::SessionStep { .. } | Cmd::Session(..) | Cmd::SessionMute(..)) {
                     now.sessions = sessions(d);
                 }
             }
@@ -319,7 +334,10 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 match (&next, &c) {
                     (_, Cmd::Refresh) => {}
                     (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
-                    (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
+                    (Cmd::Session(a, _), Cmd::Session(b, _)) if a.eq_ignore_ascii_case(b) => next = c,
+                    (Cmd::SessionStep { exe: a, delta_pct: da }, Cmd::SessionStep { exe: b, delta_pct: db }) if a.eq_ignore_ascii_case(b) => {
+                        next = Cmd::SessionStep { exe: a.clone(), delta_pct: da + db };
+                    }
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
                     _ => {
                         kept = Some(c);

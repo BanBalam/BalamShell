@@ -255,6 +255,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
+                    "app-volume" => {
+                        st.app_volume = Some(AppVolume { app_id: "MSEdge".into(), exe: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(), volume: 0.68, until: soon });
+                    }
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(292), paused: None, focus: true }),
                     "stopwatch" => st.stopwatch = Some(Stopwatch { started: Instant::now(), accumulated: Duration::from_secs(1122), running: false }),
                     "idle" => {

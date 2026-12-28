@@ -695,7 +695,38 @@ impl App {
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
+        // Scroll over an open app icon on the dock to adjust its individual session volume (±4%).
+        if self.st.cfg.bar.dock_scroll_volume && slot == Slot::Bar(Island::Apps) {
+            if let Some((Act::App(id), _)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.act.clone(), r)) {
+                let mon = self.screens[n].m.id;
+                let open = self.st.windows_on(&id, mon);
+                if !open.is_empty() {
+                    let exe = open.iter().find(|w| !w.exe.is_empty()).map(|w| w.exe.clone()).or_else(|| self.st.app(&id).map(|a| a.target.clone())).unwrap_or_default();
+                    if !exe.is_empty() {
+                        self.turned += delta;
+                        let notches = self.turned / 120;
+                        if notches != 0 {
+                            self.turned -= notches * 120;
+                            let delta_pct = notches * 4;
+                            let cur = self
+                                .st
+                                .app_volume
+                                .as_ref()
+                                .filter(|v| v.exe.eq_ignore_ascii_case(&exe))
+                                .map(|v| v.volume)
+                                .or_else(|| self.st.sound.sessions.iter().find(|s| s.exe.eq_ignore_ascii_case(&exe)).map(|s| if s.muted { 0.0 } else { s.volume }))
+                                .unwrap_or(1.0);
+                            let next = (((cur * 100.0).round() + delta_pct as f32) / 100.0).clamp(0.0, 1.0);
+                            let _ = self.to.audio.send(audio::Cmd::SessionStep { exe: exe.clone(), delta_pct });
+                            self.st.app_volume = Some(AppVolume { app_id: id, exe, volume: next, until: Instant::now() + Duration::from_millis(1400) });
+                            self.dirty |= topic::SOUND | topic::PILL;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.

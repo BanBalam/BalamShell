@@ -571,7 +571,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.app_volume.as_ref().map(|v| v.until), self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -614,6 +614,9 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
+                if self.st.app_volume.as_ref().is_some_and(|v| v.until <= now) {
+                    self.st.app_volume = None;
+                }
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
                 }
@@ -1020,6 +1023,12 @@ impl App {
                 if !mine && st.sound != s {
                     let endpoints_changed = st.sound.devices != s.devices;
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
+                    if let Some(av) = &mut st.app_volume {
+                        if let Some(ses) = s.sessions.iter().find(|x| x.exe.eq_ignore_ascii_case(&av.exe)) {
+                            av.volume = if ses.muted { 0.0 } else { ses.volume };
+                            self.dirty |= topic::PILL;
+                        }
+                    }
                     st.sound = s;
                     self.dirty |= topic::SOUND;
                     if endpoints_changed && st.net.bluetooth == Some(true) {
