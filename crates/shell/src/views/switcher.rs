@@ -226,12 +226,6 @@ fn draw_carousel(ui: &mut Ui) {
         } else {
             ui.p.stroke(card.rect, rad, 1.0, c.line);
         }
-        // Keep 1–9 quick-jump hints visible when not filtering.
-        if !has_filter && card.index < 9 {
-            let badge = rect(card.rect.right() - 24.0, card.rect.y + 8.0, 18.0, 18.0);
-            ui.p.fill(badge, 6.0, c.well);
-            ui.center(&(card.index + 1).to_string(), badge, 10.5, 600, if on { c.text } else { c.faint });
-        }
         let s = ui.spot(card.rect, &win.title, rad, Act::Window(hwnd));
         s.role = Role::Radio(on);
         s.glow = None;
@@ -246,7 +240,7 @@ fn draw_carousel(ui: &mut Ui) {
             let title = if win.title.is_empty() { app_label } else { win.title.clone() };
             let text_w = ui.p.measure(&title, 13.0, 600);
             let max_pill_w = (layout.w - 2.0 * PAD).max(160.0);
-            let pill_w = (text_w + 54.0).clamp(132.0, max_pill_w.min(360.0)).round();
+            let pill_w = (text_w + 52.0).clamp(96.0, max_pill_w.min(360.0)).round();
             let pill_r = rect(((layout.w - pill_w) * 0.5).round(), layout.pill_y, pill_w, PILL_H);
             ui.p.fill(pill_r, PILL_H * 0.5, c.well);
             ui.p.stroke(pill_r, PILL_H * 0.5, 1.0, c.line);
