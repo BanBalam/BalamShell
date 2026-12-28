@@ -263,6 +263,17 @@ fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11
     }
 }
 
+/// Reserve an uncached icon slot without clobbering an already-loaded bitmap.
+fn reserve_icon_slot(icons: &mut HashMap<String, Option<Rc<Bitmap>>>, loading: &mut std::collections::HashSet<String>, key: &str) -> bool {
+    if let std::collections::hash_map::Entry::Vacant(slot) = icons.entry(key.to_string()) {
+        slot.insert(None);
+        loading.insert(key.to_string());
+        true
+    } else {
+        false
+    }
+}
+
 fn power_source_changed(before: Option<power::Battery>, after: Option<power::Battery>) -> bool {
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
 }
@@ -507,16 +518,19 @@ impl App {
             self.thin_out();
         }
         for k in wanted {
-            // Remember that it is on its way, or it would be asked for with every repaint.
-            if self.st.icons.borrow_mut().insert(k.clone(), None).is_none() {
-                self.st.icons_loading.borrow_mut().insert(k.clone());
-                let window = self.st.tasks.iter().find(|t| t.id == k).and_then(|t| t.windows.first().copied());
-                self.to.loader.load(k, window);
-            }
+            self.request_icon(k);
         }
         self.check_focus();
         self.demand();
         crate::uia::publish(self);
+    }
+
+    /// Queue an icon load only when no entry exists yet, so already-loaded bitmaps are never overwritten with `None`.
+    fn request_icon(&self, key: String) {
+        if reserve_icon_slot(&mut self.st.icons.borrow_mut(), &mut self.st.icons_loading.borrow_mut(), &key) {
+            let window = self.st.tasks.iter().find(|t| t.id == key).and_then(|t| t.windows.first().copied());
+            self.to.loader.load(key, window);
+        }
     }
 
     /// Start and stop whatever costs something, depending on what is on show.
@@ -1073,9 +1087,15 @@ impl App {
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
                 st.icons_loading.borrow_mut().remove(&k);
-                // Keep tray, dock tasks, active media/toast and in-flight keys intact when trimming large Start scrolls.
+                // Keep tray, dock tasks, pins, active media/toast and in-flight keys intact when trimming large Start scrolls.
                 if st.icons.borrow().len() > 320 {
                     let mut keep: std::collections::HashSet<String> = st.tasks.iter().map(|t| t.id.clone()).collect();
+                    for id in st.pins() {
+                        keep.insert(id.clone());
+                        if let Some(custom) = st.cfg.bar.icons.get(id) {
+                            keep.insert(custom.clone());
+                        }
+                    }
                     for id in st.tasks.iter().filter_map(|t| st.cfg.bar.icons.get(&t.id)) {
                         keep.insert(id.clone());
                     }
@@ -1098,8 +1118,10 @@ impl App {
                 let gone: Vec<String> = st.apps.iter().map(|a| a.id.clone()).filter(|id| !v.iter().any(|a| a.id == *id)).collect();
                 if !gone.is_empty() {
                     let mut icons = st.icons.borrow_mut();
+                    let mut loading = st.icons_loading.borrow_mut();
                     for id in &gone {
                         icons.remove(id);
+                        loading.remove(id);
                     }
                     self.dirty |= topic::ICONS;
                 }
@@ -1162,11 +1184,7 @@ impl App {
                     }
                     // Pre-queue pinned icons immediately so cached PNGs decode before the first dock repaint settles.
                     let key = self.st.cfg.bar.icons.get(&id).cloned().unwrap_or(id);
-                    if self.st.icons.borrow_mut().insert(key.clone(), None).is_none() {
-                        self.st.icons_loading.borrow_mut().insert(key.clone());
-                        let window = self.st.tasks.iter().find(|t| t.id == key).and_then(|t| t.windows.first().copied());
-                        self.to.loader.load(key, window);
-                    }
+                    self.request_icon(key);
                 }
                 self.windows();
                 crate::search::pins_changed(&mut self.st);
@@ -1362,6 +1380,7 @@ impl App {
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+            self.st.icons_loading.borrow_mut().clear();
         }
         self.restyle();
         // Both take a while to answer, and the panel that shows them should open complete.
@@ -2515,6 +2534,21 @@ mod tests {
 
         assert!(power_source_changed(None, dc));
         assert!(power_source_changed(dc, None));
+    }
+
+    #[test]
+    fn reserve_icon_slot_never_clobbers_loaded_bitmap() {
+        let mut icons = HashMap::new();
+        let mut loading = std::collections::HashSet::new();
+        assert!(reserve_icon_slot(&mut icons, &mut loading, "Spotify"));
+        assert!(loading.contains("Spotify"));
+        assert!(!reserve_icon_slot(&mut icons, &mut loading, "Spotify"));
+        let bmp = Bitmap::new(1, 1, vec![0, 0, 0, 255]);
+        loading.remove("Spotify");
+        icons.insert("Spotify".into(), Some(bmp.clone()));
+        assert!(!reserve_icon_slot(&mut icons, &mut loading, "Spotify"));
+        assert!(icons.get("Spotify").and_then(|b| b.as_ref()).is_some_and(|b| Rc::ptr_eq(b, &bmp)));
+        assert!(!loading.contains("Spotify"));
     }
 
     #[test]
