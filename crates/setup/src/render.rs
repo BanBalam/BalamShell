@@ -21,6 +21,8 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let (screen, existing) = match view {
         "setup-options" => (Screen::Options, false),
+        "setup-progress" => (Screen::Progress, false),
+        "setup-done" => (Screen::Done, false),
         "setup-uninstall" => (Screen::Uninstall, true),
         "setup-update" => (Screen::Welcome, true),
         _ => (Screen::Welcome, false),
