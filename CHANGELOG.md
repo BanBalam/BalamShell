@@ -3,6 +3,13 @@
 All notable changes to **Balam Shell** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) with **batched SemVer releases** audited on `dev` before merging to `main`.
 
+## [v1.0.1] - 2026-12-28
+
+### Added
+- **Prominent Emergency Explorer Recovery Banner in `BalamShell-Setup-x64.exe` (`crates/setup`):**
+  - Added a high-contrast amber warning banner (`RESCATE DE EMERGENCIA (EXPLORER)` / `EMERGENCY EXPLORER RECOVERY`) across all four installation screens (**Welcome**, **Options**, **Progress**, and **Done**) reminding every user that holding **`SHIFT`** at sign-in launches Windows Explorer directly and that **`BalamRescue.cmd`** restores Windows defaults in 2 seconds via `Ctrl+Shift+Esc → Run new task`.
+  - Expanded the installer window to `580×508` with WCAG-verified dark/light contrast and added `--render setup-progress` and `--render setup-done` views.
+
 ## [v1.0.0] - 2026-12-28
 
 First complete release of the 4-binary native Windows 11 Liquid Glass desktop ecosystem (`balam-boot.exe`, `balam-shell.exe`, `balam-files.exe`, `BalamShell-Setup-x64.exe`), capable of running either safely alongside `explorer.exe` or in Explorer-free **True Shell Mode**.
