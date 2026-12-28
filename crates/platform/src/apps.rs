@@ -233,10 +233,47 @@ fn behind(id: &str) -> (String, String) {
     (prop(&i, &PKEY_Link_TargetParsingPath), crate::util::text(&args))
 }
 
+/// True when `path` is a local PE/icon file whose embedded icon can be read directly without Shell handlers.
+fn is_direct_icon_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    (lower.ends_with(".exe") || lower.ends_with(".dll") || lower.ends_with(".ico")) && Path::new(path).is_file()
+}
+
+/// Extract an icon straight from a local `.exe`/`.dll`/`.ico` resource, avoiding OneDrive/Shell
+/// placeholder icons and Windows Explorer's legacy square frame box.
+fn extract_file_icon(path: &str, px: i32) -> Option<Pixels> {
+    if !has_icon(path) {
+        return None;
+    }
+    unsafe {
+        let wide = HSTRING::from(path);
+        let mut h = HICON::default();
+        if SHDefExtractIconW(&wide, 0, 0, Some(&mut h), None, px as u32) == S_OK && !h.is_invalid() {
+            let p = image::from_hicon(h);
+            let _ = DestroyIcon(h);
+            if p.is_some() {
+                return p;
+            }
+        }
+        let mut large = HICON::default();
+        if ExtractIconExW(&wide, 0, Some(&mut large), None, 1) > 0 && !large.is_invalid() {
+            let p = image::from_hicon(large);
+            let _ = DestroyIcon(large);
+            return p;
+        }
+        None
+    }
+}
+
 /// The icon of an app id or of any file. `px` is the wanted size in pixels.
 pub fn icon(id: &str, px: i32) -> Option<Pixels> {
     if let Some(app) = id.strip_prefix(STEAM) {
         return steam_icon(app, px);
+    }
+    if is_direct_icon_file(id) {
+        if let Some(p) = extract_file_icon(id, px) {
+            return Some(image::trim(p));
+        }
     }
     unsafe {
         let it = item(id).ok()?;
@@ -280,18 +317,32 @@ pub fn has_icon(exe: &str) -> bool {
 /// list of the shell's, at 256×256 and for as long as the process lives: 48 MB for all apps here.
 fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
     unsafe {
-        let x: IExtractIconW = it.BindToHandler(None, &BHID_SFUIObject).ok()?;
-        let (mut path, mut index, mut flags) = ([0u16; 1024], 0, 0);
-        x.GetIconLocation(GIL_FORSHELL, &mut path, &mut index, &mut flags).ok()?;
-        let mut h = HICON::default();
-        if flags & GIL_NOTFILENAME == 0 {
-            SHDefExtractIconW(PCWSTR(path.as_ptr()), index, 0, Some(&mut h), None, px as u32).ok().ok()?;
-        } else {
-            x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, px as u32).ok()?;
+        if let Ok(x) = it.BindToHandler::<_, IExtractIconW>(None, &BHID_SFUIObject) {
+            let (mut path, mut index, mut flags) = ([0u16; 1024], 0, 0);
+            if x.GetIconLocation(GIL_FORSHELL, &mut path, &mut index, &mut flags).is_ok() {
+                let mut h = HICON::default();
+                let ok = if flags & GIL_NOTFILENAME == 0 {
+                    SHDefExtractIconW(PCWSTR(path.as_ptr()), index, 0, Some(&mut h), None, px as u32) == S_OK
+                } else {
+                    x.Extract(PCWSTR(path.as_ptr()), index as u32, Some(&mut h), None, px as u32).is_ok()
+                };
+                if ok && !h.is_invalid() {
+                    let p = image::from_hicon(h);
+                    let _ = DestroyIcon(h);
+                    if p.is_some() {
+                        return p;
+                    }
+                }
+            }
         }
-        let p = image::from_hicon(h);
-        let _ = DestroyIcon(h);
-        p
+        // When Shell's IExtractIconW returns S_FALSE (e.g. OneDrive-backed or portable .exe/.lnk),
+        // fall back directly to the backing executable's embedded icon resource before GetImage.
+        let target =
+            it.cast::<IShellItem2>().ok().map(|i| prop(&i, &PKEY_Link_TargetParsingPath)).filter(|s| !s.is_empty()).or_else(|| it.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take)).unwrap_or_default();
+        if is_direct_icon_file(&target) {
+            return extract_file_icon(&target, px);
+        }
+        None
     }
 }
 /// A small preview of a file: the picture itself, a page, a video frame, or else its icon.
@@ -668,5 +719,16 @@ mod tests {
         let _ = std::fs::remove_file(&at);
         assert_eq!(target.to_lowercase(), format!(r"{windows}\System32\cmd.exe").to_lowercase());
         assert_eq!(args, format!(r#"/k dir "{windows}\Fonts""#));
+    }
+    #[test]
+    fn direct_icon_extracts_embedded_exe_icon() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        let explorer = format!(r"{windows}\explorer.exe");
+        assert!(is_direct_icon_file(&explorer));
+        assert!(!is_direct_icon_file("Microsoft.Windows.Explorer"));
+        assert!(!is_direct_icon_file(r"C:\definitely-missing\app.exe"));
+        let px = extract_file_icon(&explorer, 64).expect("explorer.exe has an embedded icon");
+        assert!(px.w > 0 && px.h > 0);
+        assert!(px.bgra.as_chunks::<4>().0.iter().any(|p| p[3] > 200));
     }
 }

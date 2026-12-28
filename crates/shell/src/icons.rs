@@ -23,7 +23,7 @@ pub const FACE: &str = "face:";
 pub const BIG: &str = "big:";
 
 const MAGIC: &[u8; 4] = b"BLIC";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const FILE_HEADER: u64 = 8;
 const ENTRY_HEADER: usize = 20;
 const CACHE_TTL_SECS: u64 = 14 * 24 * 60 * 60;
@@ -267,14 +267,23 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     let size = SIZE.load(Relaxed);
     let hash = cache_key(key, size);
+    // When an executable has no embedded icon (e.g. javaw.exe / pythonw.exe) and is now open,
+    // prefer the live window's icon over any previously cached blank placeholder.
+    let window_preferred = window.filter(|_| ext == "exe" && !apps::has_icon(key)).and_then(wins::icon);
+    if let Some(px) = window_preferred {
+        if let Some(h) = hash {
+            if let Ok(mut c) = cache().lock() {
+                c.put(h, &px, now_secs());
+            }
+        }
+        return Some(px);
+    }
     if let Some(h) = hash {
         if let Some(px) = cache().lock().ok().and_then(|c| c.get(h, now_secs())) {
             return Some(px);
         }
     }
-    // Without an icon in the program Windows would only give a blank one.
-    let own = window.filter(|_| ext == "exe" && !apps::has_icon(key)).and_then(wins::icon);
-    let loaded = own.or_else(|| apps::icon(key, size)).or_else(|| apps::sender_icon(key));
+    let loaded = apps::icon(key, size).or_else(|| apps::sender_icon(key)).or_else(|| window.and_then(wins::icon));
     if let (Some(px), Some(h)) = (&loaded, hash) {
         if let Ok(mut c) = cache().lock() {
             c.put(h, px, now_secs());
