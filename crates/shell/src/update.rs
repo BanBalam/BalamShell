@@ -107,11 +107,27 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
 }
 
 fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), String> {
+    let (shell_bytes, companions): (Vec<u8>, Vec<(&str, Vec<u8>)>) = if r.is_bundle {
+        let verified = release::verify_bundle_zip(bytes)?;
+        let mut extra = Vec::new();
+        if let Some(b) = verified.boot_exe {
+            extra.push(("balam-boot.exe", b));
+        }
+        if let Some(f) = verified.files_exe {
+            extra.push(("balam-files.exe", f));
+        }
+        if let Some(cmd) = verified.rescue_cmd {
+            extra.push(("BalamRescue.cmd", cmd));
+        }
+        (verified.shell_exe, extra)
+    } else {
+        (bytes.to_vec(), vec![])
+    };
     let (new, old) = (new(exe), old(exe));
     let write = || {
         use std::io::Write;
         let mut f = std::fs::File::create(&new)?;
-        f.write_all(bytes)?;
+        f.write_all(&shell_bytes)?;
         f.sync_all()
     };
     // A folder that belongs to administrators, for example.
@@ -119,6 +135,12 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
     if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
+    }
+    // Atomically update sibling binaries (balam-boot.exe, balam-files.exe, BalamRescue.cmd) alongside balam-shell.exe.
+    if let Some(dir) = exe.parent() {
+        for (name, payload) in companions {
+            let _ = store::write_atomic(&dir.join(name), &payload);
+        }
     }
     make_room(&old, Duration::from_secs(30));
     // Windows lets a program that is running be renamed, but not overwritten.
@@ -232,7 +254,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("smooth.exe");
         std::fs::write(&exe, "the old one").unwrap();
-        let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new() };
+        let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new(), is_bundle: false };
         assert!(replace(&exe, b"not a program", &r, false).is_err());
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

@@ -214,6 +214,77 @@ fn write_eocd(w: &mut impl Write, count: u16, cd_size: u32, cd_offset: u32) -> i
     w.write_all(&0u16.to_le_bytes())
 }
 
+/// Extracts a ZIP archive from an in-memory buffer into `(entry_name, bytes)` pairs,
+/// enforcing anti-Zip-Slip validation, CRC32 verification, and zip-bomb caps (`MAX_EXTRACT_BYTES`).
+pub fn read_zip_bytes(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let eocd_pos = find_eocd(data).ok_or_else(|| "missing ZIP EOCD signature".to_string())?;
+    let total_entries = read_u16(data, eocd_pos + 10) as usize;
+    if total_entries > MAX_EXTRACT_ENTRIES {
+        return Err("archive exceeds maximum entry count".into());
+    }
+    let cd_size = read_u32(data, eocd_pos + 12) as usize;
+    let cd_off = read_u32(data, eocd_pos + 16) as usize;
+    if cd_off.checked_add(cd_size).is_none_or(|end| end > data.len()) {
+        return Err("central directory out of bounds".into());
+    }
+
+    let mut pos = cd_off;
+    let mut total_uncomp: u64 = 0;
+    let mut out = Vec::with_capacity(total_entries);
+    let dummy_root = Path::new("root");
+
+    for _ in 0..total_entries {
+        if pos + 46 > cd_off + cd_size || read_u32(data, pos) != 0x0201_4B50 {
+            return Err("corrupt central directory entry".into());
+        }
+        let method = read_u16(data, pos + 10);
+        let expected_crc = read_u32(data, pos + 16);
+        let comp_size = read_u32(data, pos + 20) as usize;
+        let uncomp_size = read_u32(data, pos + 24) as u64;
+        let name_len = read_u16(data, pos + 28) as usize;
+        let extra_len = read_u16(data, pos + 30) as usize;
+        let comment_len = read_u16(data, pos + 32) as usize;
+        let local_off = read_u32(data, pos + 42) as usize;
+        let name_end = pos + 46 + name_len;
+        if name_end + extra_len + comment_len > cd_off + cd_size {
+            return Err("central directory entry overflows bounds".into());
+        }
+        let name = String::from_utf8_lossy(&data[pos + 46..name_end]).into_owned();
+        pos = name_end + extra_len + comment_len;
+
+        // Enforce strict anti-Zip-Slip validation even for in-memory extraction.
+        let _ = safe_extract_path(dummy_root, &name)?;
+        if name.ends_with('/') || name.ends_with('\\') {
+            continue;
+        }
+        total_uncomp = total_uncomp.saturating_add(uncomp_size);
+        if total_uncomp > MAX_EXTRACT_BYTES {
+            return Err("archive exceeds maximum extraction size".into());
+        }
+        if local_off + 30 > data.len() || read_u32(data, local_off) != 0x0403_4B50 {
+            return Err("corrupt local file header".into());
+        }
+        let l_name_len = read_u16(data, local_off + 26) as usize;
+        let l_extra_len = read_u16(data, local_off + 28) as usize;
+        let payload_start = local_off + 30 + l_name_len + l_extra_len;
+        let payload_end = payload_start.checked_add(comp_size).ok_or("overflow")?;
+        if payload_end > data.len() {
+            return Err("compressed payload out of bounds".into());
+        }
+        let payload = &data[payload_start..payload_end];
+        let raw = match method {
+            0 => payload.to_vec(),
+            8 => inflate_raw(payload, uncomp_size.min(MAX_EXTRACT_BYTES) as usize)?,
+            m => return Err(format!("unsupported ZIP compression method {m}")),
+        };
+        if crc32(&raw) != expected_crc {
+            return Err(format!("CRC32 mismatch for {name}"));
+        }
+        out.push((name, raw));
+    }
+    Ok(out)
+}
+
 /// Extracts a ZIP archive (Store or Deflate) safely into `dest_dir`, blocking Zip-Slip and zip bombs.
 pub fn extract_zip<F>(zip_path: &Path, dest_dir: &Path, mut on_progress: F) -> Result<usize, String>
 where

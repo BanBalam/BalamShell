@@ -1,0 +1,24 @@
+[package]
+name = "balam-setup"
+description = "Balam Shell: Liquid Glass GUI Installer & Uninstaller for Windows 11"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "balam-setup"
+path = "src/main.rs"
+
+[dependencies]
+smooth-core.workspace = true
+smooth-motion.workspace = true
+smooth-compose.workspace = true
+smooth-platform.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+windows-numerics.workspace = true
+
+[build-dependencies]
+winresource = "0.1"
