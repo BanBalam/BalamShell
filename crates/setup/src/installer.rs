@@ -70,6 +70,7 @@ impl InstallTargets {
 }
 
 /// Resolves the installer bundle bytes from the embedded release payload or a sibling `balam-shell-bundle-x64.zip`.
+#[allow(clippy::const_is_empty)]
 pub fn load_payload_bytes() -> Result<Vec<u8>, String> {
     if !EMBEDDED_PAYLOAD.is_empty() {
         return Ok(EMBEDDED_PAYLOAD.to_vec());
