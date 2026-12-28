@@ -2,7 +2,7 @@
 //! what the change touched. Between events it sleeps.
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
-use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+use crate::overlay::{in_the_middle, BackdropMode, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
@@ -78,6 +78,8 @@ pub enum Tick {
     Clean,
     Save,
     Restyle,
+    /// Recreate visual HWNDs and DesktopWindowTargets so DWM rebuilds HostBackdropBrush cleanly.
+    Rebind,
     Display,
     Trim,
     /// The second click of a double click on a tray icon did not come.
@@ -242,24 +244,17 @@ pub fn file(name: &str) -> PathBuf {
     util::data_dir().join(name)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResolvedBackdrop {
-    Live,
-    Wallpaper,
-    Solid,
-}
-
-/// Choose the actual glass backdrop. When Windows disables transparency or turns on Battery Saver,
+/// Choose the actual glass backdrop. When Windows disables transparency or turns on Energy Saver,
 /// DWM renders `HostBackdropBrush` as opaque black, so `Live` falls back to blurred wallpaper glass
 /// instead of locking the shell solid black.
-fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool) -> ResolvedBackdrop {
+fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool) -> BackdropMode {
     if glass == Glass::Solid || finish == smooth_core::color::GlassFinish::Obsidian {
-        return ResolvedBackdrop::Solid;
+        return BackdropMode::Solid;
     }
     if glass == Glass::Wallpaper || !win11 || !transparency || battery_saver {
-        ResolvedBackdrop::Wallpaper
+        BackdropMode::Wallpaper
     } else {
-        ResolvedBackdrop::Live
+        BackdropMode::Live
     }
 }
 
@@ -394,8 +389,8 @@ impl App {
         if a.st.cfg.bar.order.contains(&Island::Ai) {
             a.at(Tick::Limits, now);
         }
-        // Re-apply DWM host backdrop once after cold boot in case Explorer/DWM settled after logon autostart.
-        a.later(Tick::Restyle, 2500);
+        // Rebind visual HWNDs once after cold boot in case a laptop hybrid GPU / DWM settled after ShellReadyEvent.
+        a.later(Tick::Rebind, 2500);
         // Trim startup Direct2D/WARP staging buffers once the initial bar has settled.
         a.later(Tick::Trim, 3000);
         a.arrived();
@@ -741,6 +736,7 @@ impl App {
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
+            Tick::Rebind => self.rebind_backdrop(),
             Tick::Display => self.rebuild(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
@@ -803,11 +799,16 @@ impl App {
                 if what == 0x14 {
                     self.wallpaper();
                 }
+                let prev_mode = self.resolved_backdrop();
                 let look = util::system_look();
                 if look != self.st.look {
                     self.st.look = look;
                     self.look();
-                    self.restyle();
+                    if self.resolved_backdrop() == BackdropMode::Live && prev_mode != BackdropMode::Live {
+                        self.after(Tick::Rebind, 25);
+                    } else {
+                        self.restyle();
+                    }
                     self.wallpaper();
                 }
                 self.after(Tick::Display, 400);
@@ -827,14 +828,19 @@ impl App {
                     self.st.look = look;
                     self.look();
                 }
-                self.after(Tick::Restyle, 800);
+                self.after(Tick::Rebind, 800);
             }
             Ev::Visible(on) => {
                 self.screen_time();
+                let was = self.visible;
                 self.visible = on;
                 self.dirty |= topic::CLOCK;
+                if on && !was {
+                    self.after(Tick::Rebind, 300);
+                }
             }
             Ev::Power => {
+                let prev_mode = self.resolved_backdrop();
                 let changed = self.power();
                 let look = util::system_look();
                 let look_changed = look != self.st.look;
@@ -845,8 +851,13 @@ impl App {
                 if changed {
                     self.refresh_power();
                 }
-                if changed || look_changed {
-                    self.restyle();
+                let next_mode = self.resolved_backdrop();
+                if changed || look_changed || prev_mode != next_mode {
+                    if next_mode == BackdropMode::Live && prev_mode != BackdropMode::Live {
+                        self.after(Tick::Rebind, 25);
+                    } else {
+                        self.restyle();
+                    }
                 }
             }
             Ev::Explorer => {
@@ -865,7 +876,7 @@ impl App {
                     self.look();
                 }
                 self.power();
-                self.after(Tick::Restyle, 300);
+                self.after(Tick::Rebind, 300);
                 self.wallpaper();
             }
             Ev::Strip => {
@@ -1334,18 +1345,18 @@ impl App {
         };
         self.st.pal = Palette::with_finish(dark, accent, cfg.look.tint, finish);
     }
-    fn resolved_backdrop(&self) -> ResolvedBackdrop {
-        resolve_backdrop(self.st.cfg.look.glass, self.st.cfg.look.finish, util::win11(), self.st.look.transparency, self.st.battery.is_some_and(|b| b.saver))
+    fn resolved_backdrop(&self) -> BackdropMode {
+        resolve_backdrop(self.st.cfg.look.glass, self.st.cfg.look.finish, util::win11(), self.st.look.transparency, self.st.saver || self.st.battery.is_some_and(|b| b.saver))
     }
     fn solid(&self) -> bool {
-        self.resolved_backdrop() == ResolvedBackdrop::Solid
+        self.resolved_backdrop() == BackdropMode::Solid
     }
     fn wallpaper_glass(&self) -> bool {
-        self.resolved_backdrop() == ResolvedBackdrop::Wallpaper
+        self.resolved_backdrop() == BackdropMode::Wallpaper
     }
     pub fn restyle(&mut self) {
-        let solid = self.solid();
-        let use_wall = self.wallpaper_glass();
+        let mode = self.resolved_backdrop();
+        let use_wall = mode == BackdropMode::Wallpaper;
         if !use_wall {
             self.walls.clear();
             self.walls.shrink_to_fit();
@@ -1354,10 +1365,25 @@ impl App {
         }
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let _ = s.restyle(&self.st, self.motion, mode, wall);
         }
         self.dirty = topic::ALL;
         self.later(Tick::Trim, 3000);
+    }
+    /// Recreate visual HWNDs and `DesktopWindowTarget`s when using live glass so DWM never stays stuck on black.
+    fn rebind_backdrop(&mut self) {
+        let look = util::system_look();
+        if look != self.st.look {
+            self.st.look = look;
+            self.look();
+        }
+        self.power();
+        if self.resolved_backdrop() == BackdropMode::Live {
+            for s in &mut self.screens {
+                let _ = s.rebind_visual(&self.st);
+            }
+        }
+        self.restyle();
     }
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
@@ -1779,7 +1805,9 @@ impl App {
             self.st.battery = b;
             self.dirty |= topic::POWER;
         }
-        power_source_changed(before, b)
+        let prev_saver = self.st.saver;
+        self.st.saver = power::saver();
+        power_source_changed(before, b) || prev_saver != self.st.saver
     }
     fn refresh_power(&mut self) {
         let _ = self.to.power.send(power::Pick::Refresh);
@@ -2345,10 +2373,15 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if was.look.glass != now.look.glass || was.look.finish != now.look.finish {
+            let glass_changed = was.look.glass != now.look.glass || was.look.finish != now.look.finish;
+            if glass_changed {
                 self.wallpaper();
             }
-            self.after(Tick::Restyle, 25);
+            if glass_changed && self.resolved_backdrop() == BackdropMode::Live {
+                self.after(Tick::Rebind, 25);
+            } else {
+                self.after(Tick::Restyle, 25);
+            }
         }
         if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.layout != now.bar.layout || was.bar.all_screens != now.bar.all_screens {
             let open = self.shown.panel.clone();
@@ -2561,15 +2594,15 @@ mod tests {
     fn resolve_backdrop_falls_back_to_wallpaper_and_respects_obsidian() {
         use smooth_core::color::GlassFinish;
         // Normal Windows 11 with transparency on -> live DWM blur.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, false), ResolvedBackdrop::Live);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, false), BackdropMode::Live);
         // Battery Saver on a laptop -> blurred wallpaper glass instead of opaque black HostBackdropBrush.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, true), ResolvedBackdrop::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, true), BackdropMode::Wallpaper);
         // Windows transparency disabled -> blurred wallpaper glass instead of locked solid black.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, false, false), ResolvedBackdrop::Wallpaper);
-        assert_eq!(resolve_backdrop(Glass::Wallpaper, GlassFinish::Liquid, true, false, false), ResolvedBackdrop::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, false, false), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Wallpaper, GlassFinish::Liquid, true, false, false), BackdropMode::Wallpaper);
         // Explicit Obsidian finish or Solid background -> intentional matte solid.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Obsidian, true, true, false), ResolvedBackdrop::Solid);
-        assert_eq!(resolve_backdrop(Glass::Solid, GlassFinish::Prism, true, true, false), ResolvedBackdrop::Solid);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Obsidian, true, true, false), BackdropMode::Solid);
+        assert_eq!(resolve_backdrop(Glass::Solid, GlassFinish::Prism, true, true, false), BackdropMode::Solid);
     }
 
     #[test]

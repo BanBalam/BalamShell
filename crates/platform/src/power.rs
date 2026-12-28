@@ -32,6 +32,11 @@ pub fn battery() -> Option<Battery> {
         minutes: (s.BatteryLifeTime != u32::MAX).then_some(s.BatteryLifeTime / 60),
     })
 }
+/// True while Windows Energy Saver is active (including desktops or AC power on Windows 11 24H2+).
+pub fn saver() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).is_ok() && s.SystemStatusFlag == 1 }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {

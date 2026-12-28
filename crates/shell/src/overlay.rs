@@ -136,6 +136,21 @@ pub enum Slot {
     Bar(Island),
 }
 
+/// Resolved backdrop mode passed from `App` to each `Overlay`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackdropMode {
+    Live,
+    Wallpaper,
+    Solid,
+}
+
+fn effective_backdrop(mode: BackdropMode, has_wall: bool) -> BackdropMode {
+    match mode {
+        BackdropMode::Wallpaper if !has_wall => BackdropMode::Solid,
+        other => other,
+    }
+}
+
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
@@ -145,6 +160,7 @@ pub struct Overlay {
     pub input_bounds: (i32, i32, i32, i32),
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
+    root: ContainerVisual,
     /// The islands, and what opens above them.
     bars: ContainerVisual,
     panels: ContainerVisual,
@@ -215,6 +231,7 @@ impl Overlay {
             input_bounds: (0, 0, 1, 1),
             gfx: gfx.clone(),
             _target: target,
+            root,
             bars,
             panels,
             touch,
@@ -265,11 +282,47 @@ impl Overlay {
         self.point(sx - self.m.x, sy - self.m.y)
     }
 
-    /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
-        let backdrop = match wall {
-            _ if solid => Backdrop::Solid,
-            Some(b) => {
+    /// Recreate the visual HWND and `DesktopWindowTarget` while keeping `self.input` and the visual tree intact.
+    /// Forces Windows 11 DWM to build a fresh `HostBackdropBrush` node after cold boot, Explorer restart, wake, or unlock.
+    pub fn rebind_visual(&mut self, st: &State) -> Result<()> {
+        let new_show = win::show_window(self.m.x, self.m.y, self.m.w, self.m.h)?;
+        let new_target =
+            unsafe { self.gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(new_show), false) }.inspect_err(|_| win::destroy(new_show))?;
+        let old_show = self.show;
+        let had_strip = self.strip.take().is_some();
+        self.strip_at = None;
+        self.thumbs.clear();
+        self.thumbs_for.clear();
+        let _ = self._target.SetRoot(None);
+        if let Err(e) = new_target.SetRoot(&self.root) {
+            let _ = self._target.SetRoot(&self.root);
+            win::destroy(new_show);
+            if had_strip {
+                self.reserve(st, true);
+            }
+            return Err(e);
+        }
+        let shown = self.side != Side::Gone;
+        win::visible(new_show, shown);
+        if shown {
+            win::raise(new_show);
+            win::raise(self.input);
+        }
+        self.show = new_show;
+        self._target = new_target;
+        self.thumbs = Thumbs::new(new_show);
+        if had_strip {
+            self.reserve(st, true);
+        }
+        win::destroy(old_show);
+        Ok(())
+    }
+
+    /// Apply the resolved backdrop mode to every glass surface on this screen.
+    pub fn restyle(&mut self, st: &State, motion: Motion, mode: BackdropMode, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+        let backdrop = match (effective_backdrop(mode, wall.is_some()), wall) {
+            (BackdropMode::Solid, _) => Backdrop::Solid,
+            (BackdropMode::Wallpaper, Some(b)) => {
                 let l = self.gfx.layer()?;
                 l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
                 l.stretch()?;
@@ -277,10 +330,8 @@ impl Overlay {
                 self.wall = Some(l);
                 Backdrop::Wallpaper(brush)
             }
-            None => {
-                win::enable_backdrop(self.show);
-                Backdrop::Live
-            }
+            (BackdropMode::Live, _) => Backdrop::Live,
+            (BackdropMode::Wallpaper, None) => Backdrop::Solid,
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), st.pal.finish)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -1060,6 +1111,15 @@ mod tests {
         assert_eq!(grows_from(&st, &What::Start), None);
         assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), None);
     }
+    #[test]
+    fn wallpaper_mode_never_falls_back_to_live_when_bitmap_is_missing() {
+        assert_eq!(effective_backdrop(BackdropMode::Live, false), BackdropMode::Live);
+        assert_eq!(effective_backdrop(BackdropMode::Wallpaper, true), BackdropMode::Wallpaper);
+        // While wallpaper is loading or unavailable, never fall back to broken/black Live host backdrop.
+        assert_eq!(effective_backdrop(BackdropMode::Wallpaper, false), BackdropMode::Solid);
+        assert_eq!(effective_backdrop(BackdropMode::Solid, true), BackdropMode::Solid);
+    }
+
     #[test]
     fn the_bar_leaves_only_when_nobody_needs_it() {
         let away = Scene { away: true, ..Default::default() };

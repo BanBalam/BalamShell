@@ -104,6 +104,31 @@ pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
 pub fn win11() -> bool {
     reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
 }
+/// Wait until Windows' desktop shell and DWM finish initializing at sign-in (`Local\ShellReadyEvent`).
+/// Returns immediately (~10 us) once Explorer is already running; avoids binding an early
+/// `DesktopWindowTarget` to a dead black `HostBackdropBrush` during cold-boot logon.
+pub fn wait_shell_ready(timeout: std::time::Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        unsafe {
+            if let Ok(ev) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\ShellReadyEvent")) {
+                let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis().min(u32::MAX as u128) as u32;
+                let _ = WaitForSingleObject(ev, left);
+                let _ = CloseHandle(ev);
+                return;
+            }
+            let dwm_ok = windows::Win32::Graphics::Dwm::DwmIsCompositionEnabled().is_ok_and(|b| b.as_bool());
+            let tray_ok = FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|h| !h.0.is_null());
+            if dwm_ok && tray_ok {
+                return;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok() }
@@ -243,9 +268,12 @@ pub fn system_look() -> SystemLook {
         let mut anim = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut anim as *mut _ as _), Default::default());
         let h24 = reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sShortTime").is_none_or(|f| f.contains('H'));
+        let reg_transparency = reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0);
+        // WinRT UISettings::AdvancedEffectsEnabled reflects Energy Saver, RDP, High Contrast, and GPU/DWM policy.
+        let advanced_effects = windows::UI::ViewManagement::UISettings::new().and_then(|u| u.AdvancedEffectsEnabled()).unwrap_or(true);
         SystemLook {
             dark: reg_u32(HKEY_CURRENT_USER, P, "SystemUsesLightTheme") != Some(1),
-            transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
+            transparency: reg_transparency && advanced_effects,
             animations: anim.as_bool(),
             h24,
             language: smooth_core::i18n::detect(&ui_language()),
