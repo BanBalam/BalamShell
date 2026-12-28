@@ -143,6 +143,15 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
+            Pill::AppVolume { app_id, volume } => (format!("{}: {}", st.app_name(&app_id), percent(volume)), Act::Toggle(What::Quick(Quick::Sound))),
+            Pill::Downloads => {
+                let first = st.downloads.first()?;
+                (format!("{} ({})", first.title, first.source.label()), Act::Toggle(What::Widget(Island::Downloads)))
+            }
+            Pill::Call => {
+                let call = st.sound.call.as_ref()?;
+                (call.name.clone(), Act::Toggle(What::Widget(Island::Call)))
+            }
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -155,6 +164,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Downloads => w("Downloads"),
+        Island::Call => w("Call"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -521,6 +532,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             return;
         }
+        Island::Downloads => {
+            downloads_compact(f, st, 1.0);
+            return;
+        }
+        Island::Call => {
+            call_compact(f, st, 1.0);
+            return;
+        }
         _ => {}
     }
     f.gap(14.0);
@@ -799,6 +818,8 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(20.0 * k);
         }
+        Pill::Downloads => downloads_compact(f, st, k),
+        Pill::Call => call_compact(f, st, k),
         Pill::Code => {
             let Some(kcode) = &st.code else { return };
             f.gap(18.0 * k);
@@ -808,6 +829,27 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(10.0 * k);
             f.icon(if kcode.copied { g::CHECK } else { g::COPY }, 14.0 * k, if kcode.copied { c.good } else { c.dim });
             f.gap(18.0 * k);
+        }
+        Pill::AppVolume { app_id, volume } => {
+            let v = volume.clamp(0.0, 1.0);
+            let pct = (v * 100.0).round() as u32;
+            f.gap(12.0 * k);
+            let icon_s = (24.0 * k).round();
+            f.add(icon_s, |ui, r| ui.picture(&IconRef::App(app_id.clone()), r.center(icon_s, icon_s)));
+            f.gap(12.0 * k);
+            f.add(148.0 * k, |ui, r| {
+                let bh = 6.0 * k;
+                let b = rect(r.x, r.cy() - bh * 0.5, r.w, bh);
+                let fill_col = if c.dark { Color::WHITE } else { c.text };
+                ui.p.fill(b, bh * 0.5, c.track);
+                let fw = (b.w * v).max(if v > 0.0 { bh } else { 0.0 });
+                if fw > 0.0 {
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), bh * 0.5, fill_col);
+                }
+            });
+            f.gap(12.0 * k);
+            f.sized(&pct.to_string(), "100", 13.0 * k, 600, c.text);
+            f.gap(14.0 * k);
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
@@ -898,6 +940,27 @@ fn notch_pill(f: &mut Flow, st: &State) {
             f.gap(10.0 * k);
             f.add(24.0 * k, |ui, r| ui.out.wave = Some((r.center(24.0 * k, 16.0 * k), music_color(st))));
             f.gap(10.0 * k);
+        }
+        Pill::AppVolume { app_id, volume } => {
+            let v = volume.clamp(0.0, 1.0);
+            let pct = (v * 100.0).round() as u32;
+            f.gap(10.0 * k);
+            let icon_s = (20.0 * k).round();
+            f.add(icon_s, |ui, r| ui.picture(&IconRef::App(app_id.clone()), r.center(icon_s, icon_s)));
+            f.gap(10.0 * k);
+            f.add(132.0 * k, |ui, r| {
+                let bh = 5.0 * k;
+                let b = rect(r.x, r.cy() - bh * 0.5, r.w, bh);
+                let fill_col = if c.dark { Color::WHITE } else { c.text };
+                ui.p.fill(b, bh * 0.5, c.track);
+                let fw = (b.w * v).max(if v > 0.0 { bh } else { 0.0 });
+                if fw > 0.0 {
+                    ui.p.fill(rect(b.x, b.y, fw, b.h), bh * 0.5, fill_col);
+                }
+            });
+            f.gap(10.0 * k);
+            f.sized(&pct.to_string(), "100", 12.0 * k, 600, c.text);
+            f.gap(12.0 * k);
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
@@ -996,6 +1059,8 @@ fn notch_pill(f: &mut Flow, st: &State) {
             f.add(w, |ui, r| ui.text(title, r, 12.5 * k, 600, c.text));
             f.gap(14.0 * k);
         }
+        Pill::Downloads => downloads_compact(f, st, k),
+        Pill::Call => call_compact(f, st, k),
         Pill::Code => {
             let Some(kcode) = &st.code else { return };
             f.gap(14.0 * k);
@@ -1086,6 +1151,64 @@ fn pill_counter(f: &mut Flow, k: f32, text: &str, like: &str, ring_v: f32, glyph
     f.gap(tokens::SPACE_1 * k);
     circle_btn(f, g::CLOSE, tr("End"), c.dim, stop);
     f.gap(tokens::SPACE_2 * k);
+}
+
+fn downloads_compact(f: &mut Flow, st: &State, k: f32) {
+    let c = f.c;
+    let Some(first) = st.downloads.first() else { return };
+    let frac = first.fraction().unwrap_or(0.25);
+    let label = first.percent().map(smooth_core::i18n::percent).unwrap_or_else(|| speed(first.speed_bps));
+    f.gap(12.0 * k);
+    let ring_s = (24.0 * k).round();
+    f.add(ring_s, |ui, r| {
+        ui.p.ring(r.cx(), r.cy(), 10.5 * k, 2.4 * k, frac, c.good, c.track);
+        ui.p.icon(g::DOWNLOAD, r, 10.0 * k, c.text);
+    });
+    f.gap(8.0 * k);
+    f.sized(&label, "100%", 13.0 * k, 600, c.text);
+    f.gap(14.0 * k);
+}
+
+fn call_compact(f: &mut Flow, st: &State, k: f32) {
+    let c = f.c;
+    let Some(call) = st.sound.call.as_ref() else { return };
+    let muted_mic = super::call::mic_muted(st);
+    let muted_snd = super::call::sound_off(st);
+    let elapsed = super::call::duration_text(call.started_at, utc(st));
+    let key = super::call::call_icon_key(st, call);
+    let icon_s = (22.0 * k).round();
+    f.gap(10.0 * k);
+    f.add(icon_s, |ui, r| {
+        let ir = r.center(icon_s, icon_s);
+        if st.icon(&key).is_some() {
+            ui.picture(&IconRef::App(key), ir);
+        } else {
+            ui.p.fill(ir, 6.0 * k, c.accent.alpha(0.26));
+            let letter = call.name.chars().next().unwrap_or('C').to_uppercase().to_string();
+            ui.center(&letter, ir, 11.5 * k, 700, c.accent);
+        }
+    });
+    f.gap(8.0 * k);
+    let like = if elapsed.len() > 5 { "0:00:00" } else { "00:00" };
+    f.sized(&elapsed, like, 13.0 * k, 600, c.good);
+    f.gap(8.0 * k);
+    let btn_d = (24.0 * k).round();
+    let circle_btn = |f: &mut Flow, gl: char, label: &str, active_red: bool, act: Act| {
+        f.add(btn_d + 2.0 * k, |ui, r| {
+            let b = r.center(btn_d, btn_d);
+            let (bg, fg) = if active_red { (c.bad, Color::WHITE) } else { (c.track, c.text) };
+            ui.p.fill(b, btn_d * 0.5, bg);
+            ui.p.icon(gl, b, 11.5 * k, fg);
+            let s = ui.spot(b, label, btn_d * 0.5, act);
+            if active_red {
+                s.role = Role::Toggle(true);
+            }
+        });
+    };
+    circle_btn(f, if muted_mic { g::MIC_OFF } else { g::MIC }, tr("Mic"), muted_mic, Act::CallToggleMic);
+    f.gap(4.0 * k);
+    circle_btn(f, if muted_snd { g::MUTE } else { g::VOLUME[2] }, tr("Sound"), muted_snd, Act::CallToggleSound);
+    f.gap(8.0 * k);
 }
 
 /// `482913` → `482 913`.

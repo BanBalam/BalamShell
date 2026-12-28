@@ -52,6 +52,12 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse), finish);
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "desktop" {
+            let out = args.get(1).cloned().unwrap_or("desktop.png".into());
+            let (w, h, px) = paint_desktop(&gfx, &st, scale)?;
+            os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
+            return Ok(());
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
@@ -126,6 +132,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "code" => What::Code,
+        "emoji" => {
+            st.emoji_cat = smooth_core::emoji::Category::Smileys;
+            What::Emoji
+        }
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
             match name {
@@ -166,7 +176,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.update = new_version(true);
             What::Home
         }
-        "switcher" => What::Switcher,
+        "switcher" | "switcher-carousel" => {
+            st.cfg.general.switcher_style = smooth_core::config::SwitcherStyle::Carousel;
+            st.selected = 2.min(st.switch.len().saturating_sub(1));
+            What::Switcher
+        }
+        "switcher-grid" => {
+            st.cfg.general.switcher_style = smooth_core::config::SwitcherStyle::Grid;
+            What::Switcher
+        }
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
@@ -224,7 +242,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "panel-downloads" => {
+            demo_downloads(st);
+            What::Widget(Island::Downloads)
+        }
+        "panel-call" => {
+            demo_call(st);
+            What::Widget(Island::Call)
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-file" => What::Menu(Menu::File(r"C:\Users\Ada\Documents\Project\report.pdf".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
@@ -245,7 +272,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
+                    "downloads" => {
+                        demo_downloads(st);
+                        st.cfg.bar.downloads_island = smooth_core::config::ReactivePlacement::Notch;
+                    }
+                    "call" => {
+                        demo_call(st);
+                        st.cfg.bar.call_island = smooth_core::config::ReactivePlacement::Notch;
+                    }
                     "volume" => st.volume_until = Some(soon),
+                    "app-volume" => {
+                        st.app_volume = Some(AppVolume { app_id: "MSEdge".into(), exe: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(), volume: 0.68, until: soon });
+                    }
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(292), paused: None, focus: true }),
                     "stopwatch" => st.stopwatch = Some(Stopwatch { started: Instant::now(), accumulated: Duration::from_secs(1122), running: false }),
                     "idle" => {
@@ -388,7 +426,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 "ring": out.ring.map(|(r, q)| serde_json::json!([r.x, r.y, r.w, r.h, q])),
                 "wave": out.wave.map(|(r, c)| serde_json::json!({ "at": four(r), "colour": hex(c) })),
                 "caret": out.caret.map(four),
-                "windows": out.thumbs.iter().map(|(h, r)| serde_json::json!({ "id": h, "at": four(*r) })).collect::<Vec<_>>(),
+                "windows": out.thumbs.iter().map(|t| serde_json::json!({ "id": t.source, "at": four(t.rect), "opacity": t.opacity })).collect::<Vec<_>>(),
                 "spots": out.spots.iter().map(|s| serde_json::json!({ "name": s.label, "at": four(s.r) })).collect::<Vec<_>>(),
             });
             all.insert(key, view);
@@ -412,12 +450,46 @@ fn new_version(newer: bool) -> Update {
         item("Notifications show the picture of whoever wrote."),
     ];
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
-    let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() };
+    let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new(), is_bundle: true };
     Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
+}
+
+fn demo_downloads(st: &mut State) {
+    use smooth_core::activity::{Source, Transfer};
+    st.downloads = vec![
+        Transfer {
+            id: "dl:field-recording.zip".into(),
+            title: "field-recording.zip".into(),
+            source: Source::Edge,
+            done: 294 * 1024 * 1024,
+            total: Some(1_288_490_188),
+            speed_bps: 50.0 * 1024.0 * 1024.0,
+            progress: None,
+            updated_ms: 1000,
+        },
+        Transfer {
+            id: "steam:620".into(),
+            title: "Puzzle game".into(),
+            source: Source::Steam,
+            done: 400 * 1024 * 1024,
+            total: Some(1_000 * 1024 * 1024),
+            speed_bps: 34.0 * 1024.0 * 1024.0,
+            progress: None,
+            updated_ms: 1000,
+        },
+    ];
+}
+
+fn demo_call(st: &mut State) {
+    let now = os::util::now();
+    st.sound.call =
+        Some(os::audio::CallSession { exe: r"C:\Users\Ada\AppData\Local\Discord\Discord.exe".into(), name: "Discord".into(), pid: 4242, app_muted: false, started_at: now - (12 * 60 + 34) });
+    st.sound.meters = (0.58, 0.42);
+    st.sound.mic_muted = false;
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
@@ -497,8 +569,14 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some(r) = out.caret {
             p.fill(r, 0.8, st.pal.accent);
         }
-        for (_, r) in &out.thumbs {
-            p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+        for t in &out.thumbs {
+            let top = if t.opacity >= 0.95 { rgb(0x323d60) } else { rgb(0x232a42) };
+            let bot = if t.opacity >= 0.95 { rgb(0x141826) } else { rgb(0x0d101b) };
+            p.fill_gradient(t.rect, 9.0, &[(0.0, top), (1.0, bot)], false);
+            if t.opacity < 0.99 {
+                p.fill(t.rect, 9.0, Color::BLACK.alpha((1.0 - t.opacity) * 0.72));
+            }
+            p.stroke(t.rect, 9.0, 1.0, if t.opacity >= 0.95 { st.pal.rim } else { st.pal.line });
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
@@ -518,6 +596,62 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
+fn paint_desktop(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+    use smooth_core::desktop::{DesktopEntry, DesktopLayout, EntryKind, GridPos, RECYCLE_BIN_ID};
+    let (w, h) = (1920.0f32, 1080.0f32);
+    let mut layout = DesktopLayout::default();
+    let key = DesktopLayout::monitor_key(0, 0, 1920, 1080);
+    let mut positions = std::collections::HashMap::new();
+    positions.insert(RECYCLE_BIN_ID.to_string(), GridPos { col: 0, row: 0 });
+    positions.insert("projects".to_string(), GridPos { col: 0, row: 1 });
+    positions.insert("report.pdf".to_string(), GridPos { col: 0, row: 2 });
+    positions.insert("notes-cloud.docx".to_string(), GridPos { col: 0, row: 3 });
+    positions.insert("balam-notes.lnk".to_string(), GridPos { col: 1, row: 0 });
+    layout.monitors.insert(key.clone(), positions);
+
+    let entries = vec![
+        DesktopEntry { id: RECYCLE_BIN_ID.into(), name: tr("Recycle Bin").into(), path: String::new(), kind: EntryKind::RecycleBin { full: true }, size_bytes: 0, modified_utc: 0, cloud_only: false },
+        DesktopEntry { id: "projects".into(), name: "Projects".into(), path: String::new(), kind: EntryKind::Folder, size_bytes: 0, modified_utc: 200, cloud_only: false },
+        DesktopEntry { id: "report.pdf".into(), name: "Q4-report.pdf".into(), path: String::new(), kind: EntryKind::File, size_bytes: 4096, modified_utc: 150, cloud_only: false },
+        DesktopEntry { id: "notes-cloud.docx".into(), name: "Design-Sync.docx".into(), path: String::new(), kind: EntryKind::File, size_bytes: 12000, modified_utc: 180, cloud_only: true },
+        DesktopEntry { id: "balam-notes.lnk".into(), name: "Balam Notes".into(), path: String::new(), kind: EntryKind::Shortcut, size_bytes: 1024, modified_utc: 190, cloud_only: false },
+    ];
+    let mut selected = std::collections::HashSet::new();
+    selected.insert("projects".into());
+    let area = views::desktop::icon_area(w, h);
+    let args = views::desktop::PaintArgs {
+        wallpaper: st.wallpaper.as_ref(),
+        area,
+        layout: &layout,
+        monitor_key: &key,
+        entries: &entries,
+        selected: &selected,
+        hovered: Some(2),
+        lasso: None,
+        drag_target: None,
+        renaming: None,
+    };
+    let sh = &gfx.shared;
+    let mut ctx = Ctx { apps: 10, monitor: 1, w, h };
+    let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let px = gfx.offscreen(pw, ph, scale, |p| {
+        views::desktop::draw(p, st, &args);
+        let all = crate::layout::islands(st, sh, &mut ctx, None);
+        for (i, r) in all {
+            let what = What::Island(i);
+            glass(p, st, r, views::radius(&what, r.h));
+            view(p, st, ctx, &what, r);
+        }
+        // Also render the circular Desktop context menu to verify visual harmony on the desktop canvas.
+        let menu = What::Menu(Menu::Desktop);
+        let ms = views::size(st, sh, ctx, &menu);
+        let mr = rect(420.0, 220.0, ms.0, ms.1);
+        glass(p, st, mr, views::radius(&menu, mr.h));
+        view(p, st, ctx, &menu, mr);
+    })?;
+    Ok((pw, ph, px))
+}
+
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
@@ -665,7 +799,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFini
         muted: false,
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
+        input_device: "m1".into(),
+        inputs: vec![dev("m1", "USB Microphone", false), dev("m2", "Headset Mic", true)],
+        mic_muted: false,
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
+        call: None,
+        meters: (0.0, 0.0),
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
@@ -693,10 +832,23 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFini
     st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
-    st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
-        .iter()
-        .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })
-        .collect();
+    st.top = [
+        (r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", 0.14, 1480),
+        (r"C:\Users\Ada\AppData\Local\Discord\app-1.0\Discord.exe", 0.08, 640),
+        (r"C:\Users\Ada\AppData\Local\Programs\Microsoft VS Code\Code.exe", 0.07, 520),
+        (r"C:\ProgramData\Microsoft\Windows Defender\Platform\MsMpEng.exe", 0.03, 310),
+        (r"C:\Windows\System32\dwm.exe", 0.04, 240),
+        (r"C:\Windows\explorer.exe", 0.02, 195),
+        (r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe", 0.02, 180),
+        (r"C:\Program Files\obs-studio\bin\64bit\obs64.exe", 0.01, 145),
+        (r"C:\Windows\System32\notepad.exe", 0.01, 68),
+        (r"C:\Windows\System32\WindowsTerminal.exe", 0.01, 54),
+    ]
+    .iter()
+    .map(|p| os::stats::Process { exe: p.0.into(), cpu: p.1, memory: p.2 << 20 })
+    .collect();
+    st.cfg.general.emoji_recents = vec!["🔥".into(), "🚀".into(), "😂".into(), "👍".into(), "❤️".into(), "✨".into(), "🎯".into(), "✅".into()];
+    st.diet_status = os::diet::DietStatus { wsearch_disabled: false, widgets_disabled: true, cross_device_disabled: true, edge_autolaunch_blocked: true };
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
         id,
@@ -743,6 +895,24 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFini
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
+    st.system_status = os::backup::SystemStatus {
+        true_shell: false,
+        boot_exe_present: true,
+        windows_build: "10.0.26100.3476".into(),
+        backup_exists: true,
+        rescue_exists: true,
+        restore_point_status: Some("created".into()),
+    };
+    st.startup_entries = vec![
+        smooth_core::boot::StartupEntry { name: "Discord".into(), command: r"C:\Users\Ada\AppData\Local\Discord\Update.exe".into(), source: smooth_core::boot::StartupSource::HkcuRun },
+        smooth_core::boot::StartupEntry {
+            name: "MicrosoftEdgeAutoLaunch_ABC123".into(),
+            command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --no-startup-window"#.into(),
+            source: smooth_core::boot::StartupSource::HkcuRun,
+        },
+        smooth_core::boot::StartupEntry { name: "Steam".into(), command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(), source: smooth_core::boot::StartupSource::HkcuRun },
+    ];
+    st.startup_cfg.set_rule("Discord", smooth_core::boot::StartupRule::Delay(10));
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {

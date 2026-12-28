@@ -310,3 +310,19 @@ Shared UI geometry, glass stroke widths, and motion curves live in `crates/shape
   - High-frequency keyboard actions (`Alt+Tab` switcher) open and close in `0ms`.
   - Subsequent tooltips skip the hover delay and swap in place (`0ms`) once a tooltip is already open.
   - WCAG AA contrast (`>= 4.5:1` for secondary `dim` text, `>= 7:1` for primary `text`) verified by unit tests across all four glass finishes in both dark and light modes.
+
+## Four-binary v1.0 ecosystem
+
+Balam Shell extends the core 6-crate compositor architecture with three focused sibling binaries so heavy I/O, session supervision, and installation never jeopardize the main shell loop:
+
+```
+balam-boot.exe          Minimal Win32-only True Shell supervisor (0 D2D / 0 WinRT)
+balam-shell.exe         Main compositor shell, Desktop, Autonomous Tray, Local Search, Emoji, Memory Guard
+balam-files.exe         Standalone Liquid Glass file manager (Win+E); 0 MB RAM when closed
+BalamShell-Setup-x64    Native Liquid Glass installer/updater/uninstaller with embedded SHA-256 bundle
+```
+
+- **Windows Update & crash resilience (`crates/boot`, `platform/backup.rs`):** True Shell Mode writes only `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell`, backs up original registry values and `ANIMATIONINFO.iMinAnimate` atomically to `%LOCALAPPDATA%\BalamShell\backups\balam-backup.json`, emits a standalone `BalamRescue.cmd`, honors `Shift` at login to launch `explorer.exe` directly, and rolls back automatically if `balam-shell.exe --shell-mode` fails to signal `Local\BalamShellReady` within 8 s or crashes twice in 60 s.
+- **Autonomous Explorer-free operation (`shell/desktop.rs`, `platform/tray.rs`, `platform/taskbar.rs`):** When `explorer.exe` is not running, `balam-shell.exe` renders per-monitor Desktop wallpaper and icons (OneDrive-safe attribute checks, CPU wallpaper buffers freed immediately after upload + `SetProcessWorkingSetSize` trim), directly handles `Shell_TrayWnd` / `SHAppBarMessage`, broadcasts `TaskbarCreated`, and services `Win+D` and `Win+R` natively.
+- **Inter-process transfer stream (`\\.\pipe\balam-transfers`):** Restricted with a current-user SID DACL and bounded JSON messages so `balam-files.exe` reports live copy/move/ZIP progress directly into Balam Shell's Downloads Island alongside browser, Steam, and `ITaskbarList3` progress.
+- **Multi-binary verified updates (`core/sha256.rs`, `core/zip.rs`, `core/release.rs`, `shell/update.rs`, `crates/setup`):** Both the in-place updater and `BalamShell-Setup-x64.exe` share a pure-Rust FIPS 180-4 SHA-256 verifier and anti-Zip-Slip / zip-bomb-capped ZIP reader to verify `balam-shell-bundle-x64.zip` and swap `balam-shell.exe`, `balam-boot.exe`, `balam-files.exe`, and `BalamRescue.cmd` atomically while preserving the 20 s `--handover` rollback.

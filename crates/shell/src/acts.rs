@@ -331,6 +331,64 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
                 self.dirty |= topic::SOUND;
             }
+            Act::InputDevice(id) => {
+                self.st.sound.input_device.clone_from(&id);
+                let _ = self.to.audio.send(audio::Cmd::InputDevice(id));
+                self.dirty |= topic::SOUND;
+            }
+            Act::CallToggleMic => {
+                let next = !crate::views::call::mic_muted(&self.st);
+                self.st.sound.mic_muted = next;
+                let _ = self.to.audio.send(audio::Cmd::MicMute(next));
+                if self.st.discord.authorized && self.st.sound.call.as_ref().is_some_and(crate::views::call::is_discord_call) {
+                    self.st.discord.mute = Some(next);
+                    let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::SetVoiceSettings { mute: Some(next), deaf: None });
+                }
+                self.dirty |= topic::SOUND | topic::PILL;
+            }
+            Act::CallToggleSound => {
+                let next = !crate::views::call::sound_off(&self.st);
+                if let Some(call) = &mut self.st.sound.call {
+                    call.app_muted = next;
+                    let exe = call.exe.clone();
+                    let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, next));
+                } else {
+                    self.st.sound.muted = next;
+                    let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                }
+                if self.st.discord.authorized && self.st.sound.call.as_ref().is_some_and(crate::views::call::is_discord_call) {
+                    self.st.discord.deaf = Some(next);
+                    let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::SetVoiceSettings { mute: None, deaf: Some(next) });
+                }
+                self.dirty |= topic::SOUND | topic::PILL;
+            }
+            Act::CallOpenApp => {
+                if let Some(call) = self.st.sound.call.clone() {
+                    let target = self.st.wins.iter().find(|w| w.pid == call.pid || (!call.exe.is_empty() && w.exe.eq_ignore_ascii_case(&call.exe))).map(|w| w.hwnd);
+                    self.close(false);
+                    if let Some(h) = target {
+                        wins::activate(h);
+                    }
+                }
+            }
+            Act::CallHangUp => {
+                if self.st.discord.authorized && self.st.sound.call.as_ref().is_some_and(crate::views::call::is_discord_call) {
+                    let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::HangUp);
+                    self.close(false);
+                } else if let Some(call) = self.st.sound.call.clone() {
+                    let target = self.st.wins.iter().find(|w| w.pid == call.pid || (!call.exe.is_empty() && w.exe.eq_ignore_ascii_case(&call.exe))).map(|w| w.hwnd);
+                    self.close(false);
+                    if let Some(h) = target {
+                        wins::activate(h);
+                    }
+                }
+            }
+            Act::DiscordConnect => {
+                let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::Connect);
+            }
+            Act::DiscordDisconnect => {
+                let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::Disconnect);
+            }
             Act::Mixer => {
                 self.st.mixer ^= true;
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
@@ -409,6 +467,15 @@ impl App {
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
+                if self.st.cfg.general.balam_files_key && std::path::Path::new(&u).is_dir() {
+                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                        let exe = exe.to_string_lossy().into_owned();
+                        util::thread("balam-files", move || {
+                            let _ = util::run(&exe, &format!("\"{u}\""), false);
+                        });
+                        return;
+                    }
+                }
                 let shot = u.starts_with("ms-screenclip:");
                 util::thread("open", move || {
                     if shot {
@@ -418,9 +485,32 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::RunCommand(raw, admin) => {
+                let cmd = raw.trim().to_string();
+                if !cmd.is_empty() {
+                    self.expect();
+                    self.close(false);
+                    util::thread("run-cmd", move || {
+                        let (prog, args) = split_command_line(&cmd);
+                        if !util::run(&prog, &args, admin) {
+                            util::open(&cmd);
+                        }
+                    });
+                }
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
+                if self.st.cfg.general.balam_files_key {
+                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                        let dir = std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or(p);
+                        let exe = exe.to_string_lossy().into_owned();
+                        util::thread("balam-files", move || {
+                            let _ = util::run(&exe, &format!("\"{dir}\""), false);
+                        });
+                        return;
+                    }
+                }
                 util::thread("open", move || util::reveal(&p));
             }
             Act::Copy(t) => {
@@ -428,6 +518,83 @@ impl App {
                     self.close(true);
                     self.say(tr("Copied"), &t);
                 }
+            }
+            Act::FileCut(p) => {
+                if !self.run.hands_off {
+                    clipboard::cut_files(self.link_host(), &[p]);
+                }
+                self.close(true);
+            }
+            Act::FileCopy(p) => {
+                if !self.run.hands_off {
+                    clipboard::write(self.link_host(), &clipboard::Clip::Files(vec![p.clone()]));
+                }
+                self.close(true);
+                self.say(tr("Copied"), &util::file_stem(&p));
+            }
+            Act::FileDelete(p) => {
+                self.close(false);
+                if !self.run.hands_off {
+                    let link = self.link.clone();
+                    util::thread("recycle", move || {
+                        util::recycle(&p);
+                        link.send(jobs::Msg::DesktopChanged);
+                    });
+                }
+            }
+            Act::OpenSubmenu(m) => {
+                self.open_menu(What::Menu(m), at.monitor, at.x, at.y);
+            }
+            Act::DesktopToggleIcons => {
+                self.desktop.toggle_show_icons();
+                self.st.desktop_show_icons = self.desktop.layout.show_icons;
+            }
+            Act::DesktopIconSize(size) => {
+                self.desktop.set_icon_size(size);
+                self.st.desktop_icon_size = size;
+            }
+            Act::DesktopSort(by) => {
+                self.desktop.sort(by);
+            }
+            Act::DesktopRefresh => {
+                jobs::desktop_scan(&self.link);
+            }
+            Act::DesktopNewFolder => {
+                if let Some(created) = smooth_platform::desktop_fs::create_new_folder(tr("New folder")) {
+                    self.desktop.set_entries(smooth_platform::desktop_fs::scan_desktop());
+                    self.desktop.begin_rename_path(&created.to_string_lossy());
+                }
+            }
+            Act::DesktopNewText => {
+                if let Some(created) = smooth_platform::desktop_fs::create_new_text_file(tr("New Text Document")) {
+                    self.desktop.set_entries(smooth_platform::desktop_fs::scan_desktop());
+                    self.desktop.begin_rename_path(&created.to_string_lossy());
+                }
+            }
+            Act::DesktopRename(path) => {
+                self.desktop.begin_rename_path(&path);
+            }
+            Act::DesktopCompress(path) => {
+                let link = self.link.clone();
+                util::thread("zip", move || {
+                    let _ = smooth_platform::desktop_fs::compress_to_zip(&path);
+                    link.send(jobs::Msg::DesktopChanged);
+                });
+            }
+            Act::DesktopProperties(path) => {
+                util::thread("props", move || {
+                    smooth_platform::desktop_fs::show_properties(&path);
+                });
+            }
+            Act::RecycleOpen => {
+                util::thread("recycle-open", smooth_platform::desktop_fs::open_recycle_bin);
+            }
+            Act::RecycleEmpty => {
+                let link = self.link.clone();
+                util::thread("recycle-empty", move || {
+                    smooth_platform::desktop_fs::empty_recycle_bin();
+                    link.send(jobs::Msg::DesktopChanged);
+                });
             }
             Act::Town(t) => {
                 self.st.drafts.insert(Field::Town, TextBox::default());
@@ -440,6 +607,137 @@ impl App {
                     self.say(tr("That did not work"), &e.message());
                 }
                 self.st.autostart = crate::install::autostart();
+                self.dirty |= topic::VIEW;
+            }
+            Act::TrueShell(on) => {
+                if on {
+                    match smooth_platform::backup::boot_exe_path() {
+                        Some(boot) => match smooth_platform::backup::enable_true_shell(&boot) {
+                            Ok(report) => {
+                                let detail = match report.restore_point {
+                                    smooth_platform::backup::RestorePointResult::Created => tr("Backup and Restore Point saved"),
+                                    smooth_platform::backup::RestorePointResult::NeedsElevation => tr("Backup saved (run as admin for Restore Point)"),
+                                    smooth_platform::backup::RestorePointResult::Disabled => tr("Backup saved (System Restore is disabled)"),
+                                    _ => tr("Backup and rescue script saved"),
+                                };
+                                self.say(tr("True Shell enabled"), detail);
+                            }
+                            Err(_) => self.say(tr("True Shell"), tr("That did not work")),
+                        },
+                        None => self.say(tr("True Shell"), tr("balam-boot.exe was not found next to Balam Shell")),
+                    }
+                } else {
+                    let _ = smooth_platform::backup::disable_true_shell();
+                    self.say(tr("Safe Mode active"), tr("Windows Explorer will start on next sign-in"));
+                }
+                self.st.system_status = smooth_platform::backup::system_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::RestoreAll => {
+                if smooth_platform::backup::restore_all().is_ok() {
+                    self.say(tr("Restored to Windows defaults"), tr("HKCU shell cleared and Explorer started"));
+                } else {
+                    self.say(tr("Restore all"), tr("That did not work"));
+                }
+                self.st.system_status = smooth_platform::backup::system_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartupRule(name, rule) => {
+                self.st.startup_cfg.set_rule(&name, rule);
+                let _ = smooth_platform::backup::save_startup_config(&self.st.startup_cfg);
+                self.dirty |= topic::VIEW;
+            }
+            Act::StartupBlockEdge(on) => {
+                self.st.startup_cfg.block_edge_autolaunch = on;
+                let _ = smooth_platform::backup::save_startup_config(&self.st.startup_cfg);
+                self.dirty |= topic::VIEW;
+            }
+            Act::EmojiCategory(cat) => {
+                self.st.emoji_cat = cat;
+                self.st.drafts.insert(Field::Emoji, TextBox::default());
+                self.st.selected = 0;
+                self.dirty |= topic::VIEW | topic::EDIT;
+            }
+            Act::EmojiPick(glyph) => {
+                smooth_core::emoji::record_recent(&mut self.st.cfg.general.emoji_recents, &glyph);
+                self.unsaved.config = true;
+                self.after(Tick::Save, 400);
+                self.close(true);
+                if !self.run.hands_off {
+                    util::thread("emoji-type", move || {
+                        std::thread::sleep(Duration::from_millis(45));
+                        smooth_platform::keys::type_unicode(&glyph);
+                    });
+                }
+            }
+            Act::MemEcoQos(exe) => {
+                if !smooth_core::memguard::can_manage(&exe) {
+                    self.say(tr("Protected system process"), "");
+                    return;
+                }
+                let name = self.st.app_name(&exe);
+                util::thread("mem-eco", move || {
+                    smooth_platform::memguard::apply_eco_qos_exe(&exe, true);
+                });
+                self.say(tr("EcoQoS applied"), &name);
+                self.later(Tick::Stats, 350);
+            }
+            Act::MemTrim(exe) => {
+                if !smooth_core::memguard::can_manage(&exe) {
+                    self.say(tr("Protected system process"), "");
+                    return;
+                }
+                let name = self.st.app_name(&exe);
+                util::thread("mem-trim", move || {
+                    smooth_platform::memguard::trim_exe(&exe);
+                });
+                self.say(tr("RAM trimmed"), &name);
+                self.later(Tick::Stats, 350);
+            }
+            Act::MemEnd(exe) => {
+                if !smooth_core::memguard::can_manage(&exe) {
+                    self.say(tr("Protected system process"), "");
+                    return;
+                }
+                let name = self.st.app_name(&exe);
+                let ok = smooth_platform::memguard::terminate_exe(&exe) > 0;
+                if ok {
+                    self.later(Tick::Stats, 350);
+                } else {
+                    self.say(tr("Windows did not allow it"), &name);
+                }
+            }
+            Act::DietWSearch(disable) => {
+                if disable && !self.st.cfg.search.local_index {
+                    self.say(tr("Local fast file index"), tr("Enable Local fast file index in Search first"));
+                    return;
+                }
+                match smooth_platform::diet::set_wsearch_disabled(disable) {
+                    smooth_platform::diet::DietOutcome::Applied => {
+                        self.say(tr("System Diet"), if disable { tr("WSearch service disabled") } else { tr("WSearch service restored") });
+                    }
+                    smooth_platform::diet::DietOutcome::NeedsElevation => {
+                        self.say(tr("Administrator permission required"), tr("Run Balam Shell as administrator to change the WSearch service"));
+                    }
+                    smooth_platform::diet::DietOutcome::Failed(_) => self.say(tr("System Diet"), tr("That did not work")),
+                }
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietWidgets(disable) => {
+                let _ = smooth_platform::diet::set_widgets_disabled(disable);
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietCrossDevice(disable) => {
+                let _ = smooth_platform::diet::set_cross_device_disabled(disable);
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietEdge(block) => {
+                let _ = smooth_platform::diet::set_edge_autolaunch_blocked(block);
+                self.st.startup_cfg.block_edge_autolaunch = block;
+                self.st.diet_status = smooth_platform::diet::current_status();
                 self.dirty |= topic::VIEW;
             }
             Act::Claude(to) => {
@@ -499,18 +797,24 @@ impl App {
             Some(i) if w.len() == 1 => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
+                self.start_window_anim(w[i], id, monitor, crate::win_anim::Dir::Minimize);
                 wins::minimize(w[i]);
             }
             Some(_) => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                let next = *w.last().unwrap();
+                if !self.start_window_anim(next, id, monitor, crate::win_anim::Dir::Restore) {
+                    wins::activate(next);
+                }
             }
             None => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                wins::activate(first);
+                if !self.start_window_anim(first, id, monitor, crate::win_anim::Dir::Restore) {
+                    wins::activate(first);
+                }
             }
         }
     }
@@ -590,7 +894,7 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
-            Field::Search | Field::Filter | Field::Clips => {}
+            Field::Search | Field::Filter | Field::Clips | Field::Emoji => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -705,5 +1009,19 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+/// Splits a Win+R command line into `(program_or_target, args)`, preserving quoted paths.
+fn split_command_line(raw: &str) -> (String, String) {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            return (rest[..end].to_string(), rest[end + 1..].trim().to_string());
+        }
+    }
+    match s.split_once(char::is_whitespace) {
+        Some((prog, args)) => (prog.to_string(), args.trim().to_string()),
+        None => (s.to_string(), String::new()),
     }
 }

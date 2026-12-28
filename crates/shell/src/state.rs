@@ -29,6 +29,8 @@ pub enum What {
     Code,
     /// What was copied, to choose from.
     Clips,
+    /// Native Liquid Glass Emoji & Symbol Picker (`Win + .`).
+    Emoji,
     /// The screenshot that was just taken.
     Shot,
     /// A new version, and what is new in it.
@@ -67,6 +69,12 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
+    Desktop,
+    DesktopView,
+    DesktopSort,
+    DesktopNew,
+    DesktopFile(String),
+    RecycleBin,
     Bar(Option<Island>),
     Clock,
     Power,
@@ -89,10 +97,13 @@ pub enum Page {
     Ai,
     Feeds,
     Privacy,
+    Performance,
+    System,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 13] =
+        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::Performance, Page::System, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,6 +134,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// Search inside the Emoji & Symbol Picker.
+    Emoji,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -223,6 +236,13 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    InputDevice(String),
+    CallToggleMic,
+    CallToggleSound,
+    CallOpenApp,
+    CallHangUp,
+    DiscordConnect,
+    DiscordDisconnect,
     Mixer,
     Mute,
     MuteApp(String, bool),
@@ -236,11 +256,40 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    RunCommand(String, bool),
     Reveal(String),
     Copy(String),
+    FileCut(String),
+    FileCopy(String),
+    FileDelete(String),
+    OpenSubmenu(Menu),
+    DesktopToggleIcons,
+    DesktopIconSize(smooth_core::desktop::IconSize),
+    DesktopSort(smooth_core::desktop::SortBy),
+    DesktopRefresh,
+    DesktopNewFolder,
+    DesktopNewText,
+    DesktopRename(String),
+    DesktopCompress(String),
+    DesktopProperties(String),
+    RecycleOpen,
+    RecycleEmpty,
     Town(Town),
     Set(Change),
     Autostart(bool),
+    TrueShell(bool),
+    RestoreAll,
+    StartupRule(String, smooth_core::boot::StartupRule),
+    StartupBlockEdge(bool),
+    EmojiCategory(smooth_core::emoji::Category),
+    EmojiPick(String),
+    MemEcoQos(String),
+    MemTrim(String),
+    MemEnd(String),
+    DietWSearch(bool),
+    DietWidgets(bool),
+    DietCrossDevice(bool),
+    DietEdge(bool),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -373,12 +422,27 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// Transient per-app volume indicator shown in the pill after scrolling a dock icon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppVolume {
+    pub app_id: String,
+    pub exe: String,
+    pub volume: f32,
+    pub until: Instant,
+}
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
+    AppVolume {
+        app_id: String,
+        volume: f32,
+    },
     Volume,
+    Call,
+    Downloads,
     Toast,
     Shot,
     Code,
@@ -426,6 +490,7 @@ pub struct State {
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub sound: os::audio::Sound,
+    pub discord: os::discord_rpc::Status,
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
@@ -451,6 +516,8 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    pub app_volume: Option<AppVolume>,
+    pub downloads: Vec<smooth_core::activity::Transfer>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -490,6 +557,13 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub system_status: os::backup::SystemStatus,
+    pub diet_status: os::diet::DietStatus,
+    pub startup_entries: Vec<smooth_core::boot::StartupEntry>,
+    pub startup_cfg: smooth_core::boot::StartupConfig,
+    pub emoji_cat: smooth_core::emoji::Category,
+    pub desktop_show_icons: bool,
+    pub desktop_icon_size: smooth_core::desktop::IconSize,
 }
 
 impl State {
@@ -524,6 +598,7 @@ impl State {
             players: vec![],
             cover: None,
             sound: Default::default(),
+            discord: Default::default(),
             mixer: false,
             net: Default::default(),
             battery: None,
@@ -545,6 +620,8 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            app_volume: None,
+            downloads: vec![],
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -578,6 +655,13 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            system_status: Default::default(),
+            diet_status: Default::default(),
+            startup_entries: vec![],
+            startup_cfg: Default::default(),
+            emoji_cat: smooth_core::emoji::Category::Recent,
+            desktop_show_icons: true,
+            desktop_icon_size: smooth_core::desktop::IconSize::Medium,
         }
     }
     pub fn today(&self) -> Date {
@@ -667,7 +751,9 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
-        if self.volume_until.is_some_and(|t| t > now) {
+        if let Some(av) = self.app_volume.as_ref().filter(|v| v.until > now && self.volume_until.is_none_or(|vt| v.until >= vt)) {
+            Pill::AppVolume { app_id: av.app_id.clone(), volume: av.volume }
+        } else if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
@@ -676,6 +762,10 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.cfg.bar.call_island == smooth_core::config::ReactivePlacement::Notch && self.sound.call.is_some() {
+            Pill::Call
+        } else if self.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Notch && !self.downloads.is_empty() {
+            Pill::Downloads
         } else if self.timer.is_some() {
             Pill::Timer
         } else if self.stopwatch.is_some() {
@@ -786,5 +876,14 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn app_volume_pill_overrides_until_expired() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let soon = Instant::now() + Duration::from_secs(2);
+        st.app_volume = Some(AppVolume { app_id: "Steam".into(), exe: "steam.exe".into(), volume: 0.68, until: soon });
+        assert_eq!(st.pill(), Pill::AppVolume { app_id: "Steam".into(), volume: 0.68 });
+        st.app_volume = Some(AppVolume { app_id: "Steam".into(), exe: "steam.exe".into(), volume: 0.68, until: Instant::now() - Duration::from_secs(1) });
+        assert_eq!(st.pill(), Pill::Idle);
     }
 }

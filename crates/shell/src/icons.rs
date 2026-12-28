@@ -22,6 +22,9 @@ pub const FACE: &str = "face:";
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
+/// Cloud-only OneDrive files: resolved via `SHGFI_USEFILEATTRIBUTES` without hydrating.
+pub const CLOUD: &str = "cloud:";
+
 const MAGIC: &[u8; 4] = b"BLIC";
 const VERSION: u32 = 2;
 const FILE_HEADER: u64 = 8;
@@ -48,7 +51,7 @@ struct IconCache {
 }
 
 fn cache_key(key: &str, size: i32) -> Option<u64> {
-    if key.is_empty() || key.starts_with("preview:") || key.starts_with(BIG) || key.starts_with("wall:") || key.starts_with(FACE) || key.starts_with("tray:") {
+    if key.is_empty() || key.starts_with("preview:") || key.starts_with(BIG) || key.starts_with(CLOUD) || key.starts_with("wall:") || key.starts_with(FACE) || key.starts_with("tray:") {
         return None;
     }
     let ext = Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -256,6 +259,9 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
+    }
+    if let Some(p) = key.strip_prefix(CLOUD) {
+        return smooth_platform::desktop_fs::safe_cloud_icon(p, Path::new(p).is_dir());
     }
     if key.starts_with("tray:") || key.is_empty() {
         return None;

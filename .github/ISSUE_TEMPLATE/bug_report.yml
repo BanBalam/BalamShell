@@ -1,0 +1,66 @@
+name: Bug report
+description: Report a bug or unexpected behavior in Balam Shell
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug!
+
+        **Privacy & OpSec notice:** Do **not** attach personal data, real usernames, computer names, authentication tokens, `.dpapi` files, or unredacted `config.toml` / logs.
+        If this is a security vulnerability, please report it privately via **GitHub Security Advisories** (see `SECURITY.md`).
+
+  - type: input
+    id: version
+    attributes:
+      label: Balam Shell version
+      description: Output of `balam-shell.exe --version`
+      placeholder: e.g. Balam Shell 1.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 11 build & monitor setup
+      description: Output of `winver` and number/scale of monitors
+      placeholder: e.g. Windows 11 24H2 (26100.xxxx), 2 monitors (100% / 125%)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to trigger the issue
+      placeholder: |
+        1. Start Balam Shell with ...
+        2. Click / press ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs actual behavior
+      description: Describe what you expected and what actually happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized crash log or relevant details (optional)
+      description: Paste only redacted excerpts (verify no usernames, hostnames, tokens, or personal paths remain).
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy verification
+      options:
+        - label: I confirm this report contains no personal paths, tokens, credentials, or sensitive data.
+          required: true

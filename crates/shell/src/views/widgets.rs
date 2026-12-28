@@ -11,7 +11,7 @@ use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
-const TOP: usize = 6;
+const TOP: usize = 10;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -27,13 +27,18 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory | Island::Cpu => (428.0, (PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Downloads => {
+                let extra = st.downloads.len().saturating_sub(1).min(4) as f32;
+                let extra_h = if extra > 0.0 { 14.0 + extra * 48.0 } else { 0.0 };
+                (344.0, (PAD * 2.0 + 74.0 + extra_h).min(max))
+            }
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
@@ -41,6 +46,48 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
+    }
+}
+
+fn downloads_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(first) = st.downloads.first() else {
+        return ui.empty(a, g::DOWNLOAD, tr("Downloads"), "");
+    };
+    let hero = a.cut_top(74.0);
+    let mut row = hero;
+    let ring_box = row.cut_left(52.0);
+    let frac = first.fraction().unwrap_or(0.25);
+    ui.p.ring(ring_box.cx(), ring_box.cy(), 22.0, 3.6, frac, c.good, c.track);
+    ui.p.icon(g::DOWNLOAD, ring_box, 16.0, c.text);
+    row.cut_left(14.0);
+    ui.text(&first.title, rect(row.x, row.y + 6.0, row.w, 20.0), 14.0, 600, c.text);
+    let detail = match first.total {
+        Some(total) if total > 0 => format!("{} · {}", first.source.label(), tr("{} of {}").replacen("{}", &bytes(first.done), 1).replacen("{}", &bytes(total), 1)),
+        _ => format!("{} · {}", first.source.label(), bytes(first.done)),
+    };
+    ui.text(&detail, rect(row.x, row.y + 28.0, row.w, 18.0), 12.0, 400, c.dim);
+    if first.speed_bps > 1.0 {
+        ui.text(&speed(first.speed_bps), rect(row.x, row.y + 48.0, row.w, 18.0), 12.0, 600, c.accent);
+    }
+    if st.downloads.len() > 1 {
+        let div = a.cut_top(14.0);
+        ui.p.fill(rect(div.x, div.cy() - 0.5, div.w, 1.0), 0.0, c.line);
+        for item in st.downloads.iter().skip(1).take(4) {
+            let mut r = a.cut_top(48.0).inset(0.0, 3.0);
+            let rb = r.cut_left(30.0);
+            let f = item.fraction().unwrap_or(0.25);
+            ui.p.ring(rb.cx(), rb.cy(), 12.0, 2.5, f, c.good, c.track);
+            ui.p.icon(g::DOWNLOAD, rb, 10.5, c.dim);
+            r.cut_left(10.0);
+            let pct_str = item.percent().map(smooth_core::i18n::percent).unwrap_or_default();
+            if !pct_str.is_empty() {
+                ui.right(&pct_str, r.cut_right(46.0), 13.0, 600, c.text);
+            }
+            ui.text(&item.title, rect(r.x, r.y + 4.0, r.w, 18.0), 13.0, 600, c.text);
+            let sub = if item.speed_bps > 1.0 { format!("{} · {}", item.source.label(), speed(item.speed_bps)) } else { item.source.label().to_string() };
+            ui.text(&sub, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+        }
     }
 }
 
@@ -141,6 +188,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
+        Island::Downloads => downloads_panel(ui, a),
         Island::Apps => {
             let tasks = st.tasks_on(ui.ctx.monitor);
             let rest = &tasks[ui.ctx.apps.min(tasks.len())..];
@@ -187,8 +235,32 @@ fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     for p in st.top.iter().take(TOP) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
+        r.cut_left(8.0);
+        let manageable = smooth_core::memguard::can_manage(&p.exe);
+        let can_end = manageable && smooth_core::memguard::exe_name_lower(&p.exe) != "explorer.exe";
+        if manageable {
+            let end_r = r.cut_right(26.0).center(24.0, 24.0);
+            if can_end {
+                let s = ui.icon_button(end_r, g::CLOSE, tr("End task"), Act::MemEnd(p.exe.clone()));
+                s.tip = Some(tr("End task").into());
+            }
+            r.cut_right(3.0);
+            let trim_r = r.cut_right(26.0).center(24.0, 24.0);
+            let s_trim = ui.icon_button(trim_r, g::BOLT, tr("Trim RAM"), Act::MemTrim(p.exe.clone()));
+            s_trim.tip = Some(tr("Trim RAM").into());
+            r.cut_right(3.0);
+            let eco_r = r.cut_right(26.0).center(24.0, 24.0);
+            let s_eco = ui.icon_button(eco_r, g::LEAF, tr("EcoQoS"), Act::MemEcoQos(p.exe.clone()));
+            s_eco.tip = Some(tr("EcoQoS").into());
+            r.cut_right(6.0);
+        } else {
+            let slot = r.cut_right(84.0);
+            let lock_r = rect(slot.right() - 26.0, slot.y, 26.0, slot.h).center(24.0, 24.0);
+            ui.p.icon(g::SHIELD, lock_r, 12.5, c.faint);
+            r.cut_right(6.0);
+        }
+        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(64.0), 12.5, 600, c.text);
+        r.cut_right(6.0);
         ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
     }
 }
@@ -500,7 +572,7 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     }
     ui.p.fill(shot, 9.0, ui.c.card);
     if !w.minimized {
-        ui.out.thumbs.push((w.hwnd, shot));
+        ui.out.thumbs.push(smooth_compose::ThumbItem::new(w.hwnd, shot));
     } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
             if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {

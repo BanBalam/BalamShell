@@ -370,6 +370,16 @@ pub fn reveal(path: &str) {
     }
 }
 
+/// Moves a file or folder safely to the Windows Recycle Bin (`FOF_ALLOWUNDO`, never permanent delete).
+pub fn recycle(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let from: Vec<u16> = path.encode_utf16().chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_WANTNUKEWARNING).0 as u16, ..Default::default() };
+    unsafe { SHFileOperationW(&mut op) == 0 && !op.fAnyOperationsAborted.as_bool() }
+}
+
 /// Bring a window to the front and give it the keyboard.
 pub fn foreground(w: HWND) {
     unsafe {

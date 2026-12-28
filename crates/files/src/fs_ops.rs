@@ -1,0 +1,575 @@
+//! Native Windows filesystem, drive enumeration, OneDrive-safe icons/thumbnails,
+//! reactive `ReadDirectoryChangesW` folder/config watchers, `fileindex.bin` search,
+//! and async file operations (copy/move/ZIP) wired to `\\.\pipe\balam-transfers`.
+use smooth_core::file_index::FileIndex;
+use smooth_core::files_model::{is_cloud_placeholder, FileEntry, RECYCLE_BIN, THIS_PC};
+use smooth_platform as os;
+use smooth_platform::image::Pixels;
+use smooth_platform::transfers::TransferReporter;
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{Read, Write};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, ReadDirectoryChangesW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED,
+    FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME,
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES};
+use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+const DRIVE_REMOVABLE: u32 = 2;
+
+#[derive(Clone, Debug)]
+pub struct DriveInfo {
+    pub letter: char,
+    pub root: String,
+    pub label: String,
+    pub total: u64,
+    pub free: u64,
+    pub removable: bool,
+}
+
+impl DriveInfo {
+    pub fn used(&self) -> u64 {
+        self.total.saturating_sub(self.free)
+    }
+    pub fn used_fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.used() as f64 / self.total as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct UserFolder {
+    pub key: &'static str,
+    pub label_key: &'static str,
+    pub path: String,
+}
+
+pub fn user_folders() -> Vec<UserFolder> {
+    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return vec![] };
+    [
+        ("desktop", "Desktop", "Desktop"),
+        ("downloads", "Downloads", "Downloads"),
+        ("documents", "Documents", "Documents"),
+        ("pictures", "Pictures", "Pictures"),
+        ("videos", "Videos", "Videos"),
+        ("music", "Music", "Music"),
+    ]
+    .into_iter()
+    .filter_map(|(key, label_key, sub)| {
+        let p = home.join(sub);
+        p.is_dir().then(|| UserFolder { key, label_key, path: p.to_string_lossy().into_owned() })
+    })
+    .collect()
+}
+
+pub fn list_drives() -> Vec<DriveInfo> {
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = Vec::new();
+    for bit in 0..26u32 {
+        if (mask & (1 << bit)) == 0 {
+            continue;
+        }
+        let letter = (b'A' + bit as u8) as char;
+        let root = format!("{letter}:\\");
+        let wroot = HSTRING::from(&root);
+        let dtype = unsafe { GetDriveTypeW(&wroot) };
+        if dtype <= 1 {
+            continue;
+        }
+        let mut vol_buf = [0u16; 128];
+        let label = unsafe {
+            if GetVolumeInformationW(&wroot, Some(&mut vol_buf), None, None, None, None).is_ok() {
+                let len = vol_buf.iter().position(|&c| c == 0).unwrap_or(vol_buf.len());
+                String::from_utf16_lossy(&vol_buf[..len])
+            } else {
+                String::new()
+            }
+        };
+        let (mut free, mut total) = (0u64, 0u64);
+        unsafe {
+            let _ = GetDiskFreeSpaceExW(&wroot, None, Some(&mut total), Some(&mut free));
+        }
+        out.push(DriveInfo {
+            letter,
+            root,
+            label: if label.is_empty() {
+                if dtype == DRIVE_REMOVABLE {
+                    "USB Drive".into()
+                } else {
+                    "Local Disk".into()
+                }
+            } else {
+                label
+            },
+            total,
+            free,
+            removable: dtype == DRIVE_REMOVABLE,
+        });
+    }
+    out
+}
+
+/// Lists a directory with strict OneDrive cloud-placeholder safety (reads metadata only, never opens files).
+pub fn list_directory(path: &str) -> Result<Vec<FileEntry>, String> {
+    if path.eq_ignore_ascii_case(THIS_PC) {
+        return Ok(vec![]);
+    }
+    if path.eq_ignore_ascii_case(RECYCLE_BIN) {
+        return Ok(vec![]);
+    }
+    let rd = fs::read_dir(path).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(64);
+    for item in rd.flatten() {
+        let p = item.path();
+        let name = item.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = item.metadata() else { continue };
+        let attrs = meta.file_attributes();
+        let is_dir = meta.is_dir();
+        let hidden = (attrs & 0x2) != 0;
+        let system = (attrs & 0x4) != 0;
+        if hidden && system {
+            continue;
+        }
+        let modified_utc = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+        let ext = if is_dir { String::new() } else { p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() };
+        out.push(FileEntry { name, path: p.to_string_lossy().into_owned(), is_dir, size: if is_dir { 0 } else { meta.len() }, modified_utc, ext, cloud_only: is_cloud_placeholder(attrs), hidden });
+    }
+    Ok(out)
+}
+
+/// Searches `%LOCALAPPDATA%\BalamShell\fileindex.bin` (falling back to current folder filter if absent/empty).
+pub fn search_files(query: &str, current_entries: &[FileEntry]) -> Vec<FileEntry> {
+    let q = query.trim();
+    if q.is_empty() {
+        return current_entries.to_vec();
+    }
+    let q_low = q.to_ascii_lowercase();
+    let mut local: Vec<FileEntry> = current_entries.iter().filter(|e| e.name.to_ascii_lowercase().contains(&q_low)).cloned().collect();
+    if local.len() >= 20 {
+        return local;
+    }
+    let idx_path = os::util::data_dir().join("fileindex.bin");
+    if let Ok(bytes) = fs::read(&idx_path) {
+        if let Some(index) = FileIndex::decode(&bytes) {
+            for hit in index.search(q, 120) {
+                if local.iter().any(|e| e.path.eq_ignore_ascii_case(&hit.path)) {
+                    continue;
+                }
+                let p = Path::new(&hit.path);
+                let meta = fs::metadata(p).ok();
+                let attrs = meta.as_ref().map_or(0, |m| m.file_attributes());
+                let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+                let size = if is_dir { 0 } else { meta.as_ref().map_or(0, |m| m.len()) };
+                let modified_utc = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                let ext = if is_dir { String::new() } else { p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default() };
+                local.push(FileEntry { name: hit.name, path: hit.path, is_dir, size, modified_utc, ext, cloud_only: is_cloud_placeholder(attrs), hidden: false });
+            }
+        }
+    }
+    local
+}
+
+/// Extracts an image thumbnail (only for local non-cloud images) or OneDrive-safe file icon (`SHGFI_USEFILEATTRIBUTES`).
+pub fn load_thumbnail_or_icon(path: &str, is_dir: bool, cloud_only: bool, want_thumb: bool) -> Option<Pixels> {
+    if want_thumb && !is_dir && !cloud_only && is_image_ext(path) {
+        if let Ok(px) = os::image::load(path, 160) {
+            return Some(px);
+        }
+    }
+    let attrs = if is_dir { 0x10 } else { 0x80 };
+    let mut info = SHFILEINFOW::default();
+    let wp = HSTRING::from(path);
+    let flags = if cloud_only || is_dir { SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES } else { SHGFI_ICON | SHGFI_LARGEICON };
+    let ok = unsafe { SHGetFileInfoW(&wp, windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attrs), Some(&mut info), size_of::<SHFILEINFOW>() as u32, flags) };
+    if ok == 0 || info.hIcon.is_invalid() {
+        return None;
+    }
+    let px = os::image::from_hicon(info.hIcon);
+    unsafe {
+        let _ = DestroyIcon(info.hIcon);
+    }
+    px
+}
+
+pub fn is_image_ext(path: &str) -> bool {
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "ico"))
+}
+
+type ThumbJob = (String, bool, bool, bool);
+
+/// LIFO bounded thumbnail/icon worker thread (prioritizes currently visible items).
+pub struct ThumbLoader {
+    queue: Arc<(Mutex<VecDeque<ThumbJob>>, Condvar)>,
+}
+
+impl ThumbLoader {
+    pub fn new(on_loaded: impl Fn(String, Option<Pixels>) + Send + Sync + 'static) -> Self {
+        let queue = Arc::new((Mutex::new(VecDeque::<(String, bool, bool, bool)>::new()), Condvar::new()));
+        let q2 = queue.clone();
+        os::util::thread("files-thumbs", move || loop {
+            let next = {
+                let mut g = q2.0.lock().unwrap();
+                while g.is_empty() {
+                    g = q2.1.wait(g).unwrap();
+                }
+                g.pop_front()
+            };
+            if let Some((path, is_dir, cloud_only, want_thumb)) = next {
+                let px = load_thumbnail_or_icon(&path, is_dir, cloud_only, want_thumb);
+                on_loaded(path, px);
+            }
+        });
+        Self { queue }
+    }
+
+    pub fn request(&self, path: String, is_dir: bool, cloud_only: bool, want_thumb: bool) {
+        let mut g = self.queue.0.lock().unwrap();
+        if let Some(pos) = g.iter().position(|x| x.0 == path) {
+            g.remove(pos);
+        }
+        g.push_front((path, is_dir, cloud_only, want_thumb));
+        if g.len() > 256 {
+            g.truncate(256);
+        }
+        self.queue.1.notify_one();
+    }
+}
+
+/// Reactive folder watcher (`ReadDirectoryChangesW`, `0%` CPU idle). Dropping replaces/stops the old watcher.
+pub struct DirWatcher {
+    stop: Arc<AtomicBool>,
+    handle: isize,
+}
+
+impl DirWatcher {
+    pub fn watch(dir: &str, on_change: impl Fn() + Send + 'static) -> Option<Self> {
+        if dir.is_empty() || dir.eq_ignore_ascii_case(THIS_PC) || dir.eq_ignore_ascii_case(RECYCLE_BIN) {
+            return None;
+        }
+        let wpath = HSTRING::from(dir);
+        let h = unsafe { CreateFileW(&wpath, FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) }.ok()?;
+        if h.is_invalid() || h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let raw = h.0 as isize;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        os::util::thread("dir-watch", move || {
+            let mut buf = vec![0u8; 8192];
+            let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+            while !stop2.load(Ordering::Relaxed) {
+                let mut bytes = 0u32;
+                let ok = unsafe { ReadDirectoryChangesW(HANDLE(raw as _), buf.as_mut_ptr().cast(), buf.len() as u32, false, filter, Some(&mut bytes), None, None) };
+                if ok.is_err() || stop2.load(Ordering::Relaxed) {
+                    break;
+                }
+                if bytes >= size_of::<FILE_NOTIFY_INFORMATION>() as u32 {
+                    let info = unsafe { &*(buf.as_ptr() as *const FILE_NOTIFY_INFORMATION) };
+                    if matches!(info.Action, FILE_ACTION_ADDED | FILE_ACTION_REMOVED | FILE_ACTION_MODIFIED | FILE_ACTION_RENAMED_OLD_NAME | FILE_ACTION_RENAMED_NEW_NAME) {
+                        std::thread::sleep(Duration::from_millis(160));
+                        if !stop2.load(Ordering::Relaxed) {
+                            on_change();
+                        }
+                    }
+                }
+            }
+            unsafe {
+                let _ = CloseHandle(HANDLE(raw as _));
+            }
+        });
+        Some(Self { stop, handle: raw })
+    }
+}
+
+impl Drop for DirWatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        unsafe {
+            let _ = windows::Win32::System::IO::CancelIoEx(HANDLE(self.handle as _), None);
+        }
+    }
+}
+
+/// Watches `%LOCALAPPDATA%\BalamShell` for `config.toml` changes so theme/finish/language reload live.
+pub fn watch_config(on_change: impl Fn() + Send + 'static) {
+    let dir = os::util::data_dir();
+    let _ = fs::create_dir_all(&dir);
+    let wpath = HSTRING::from(dir.as_os_str());
+    os::util::thread("cfg-watch", move || {
+        let Ok(h) = (unsafe { CreateFileW(&wpath, FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) }) else {
+            return;
+        };
+        if h.is_invalid() || h == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut buf = vec![0u8; 4096];
+        loop {
+            let mut bytes = 0u32;
+            let ok = unsafe { ReadDirectoryChangesW(h, buf.as_mut_ptr().cast(), buf.len() as u32, false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME, Some(&mut bytes), None, None) };
+            if ok.is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            on_change();
+        }
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+    });
+}
+
+#[derive(Clone, Debug)]
+pub enum UndoAction {
+    Rename { from: String, to: String },
+    Move { items: Vec<(String, String)> },
+}
+
+/// Async copy or move with live progress reported to `\\.\pipe\balam-transfers` and the UI thread.
+pub fn spawn_paste(sources: Vec<String>, dest_dir: String, is_move: bool, on_done: impl Fn(Option<UndoAction>, String) + Send + 'static) {
+    os::util::thread("files-paste", move || {
+        let total = compute_total_bytes(&sources);
+        let label = if sources.len() == 1 { Path::new(&sources[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into()) } else { format!("{} items", sources.len()) };
+        let op_id = format!("op-{}", os::util::now());
+        let mut reporter = TransferReporter::start(op_id, format!("{} {label}", if is_move { "Moving" } else { "Copying" }));
+        let mut done = 0u64;
+        let mut moved_pairs = Vec::new();
+        let mut errors = 0usize;
+
+        for src_str in &sources {
+            let src = Path::new(src_str);
+            let Some(fname) = src.file_name() else { continue };
+            let target = unique_target(Path::new(&dest_dir), &fname.to_string_lossy());
+            if is_move && fs::rename(src, &target).is_ok() {
+                moved_pairs.push((src_str.clone(), target.to_string_lossy().into_owned()));
+                done = done.saturating_add(compute_total_bytes(std::slice::from_ref(src_str)));
+                reporter.progress(done, total.max(1));
+                continue;
+            }
+            match copy_recursive(src, &target, &mut done, total.max(1), &mut reporter) {
+                Ok(()) => {
+                    if is_move {
+                        let _ = if src.is_dir() { fs::remove_dir_all(src) } else { fs::remove_file(src) };
+                        moved_pairs.push((src_str.clone(), target.to_string_lossy().into_owned()));
+                    }
+                }
+                Err(_) => errors += 1,
+            }
+        }
+        reporter.finish(total.max(1));
+        let undo = (!moved_pairs.is_empty()).then_some(UndoAction::Move { items: moved_pairs });
+        let msg = if errors > 0 { format!("Completed with {errors} error(s)") } else { String::new() };
+        on_done(undo, msg);
+    });
+}
+
+/// Compresses selected paths into `<name>.zip` natively in Rust, streaming progress to `\\.\pipe\balam-transfers`.
+pub fn spawn_compress_zip(sources: Vec<String>, dest_dir: String, on_done: impl Fn(String) + Send + 'static) {
+    os::util::thread("files-zip", move || {
+        let paths: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
+        let stem = paths.first().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Archive".into());
+        let zip_path = unique_target(Path::new(&dest_dir), &format!("{stem}.zip"));
+        let zip_name = zip_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archive.zip".into());
+        let mut reporter = TransferReporter::start(format!("zip-{}", os::util::now()), zip_name);
+        let res = smooth_core::zip::compress_paths(&paths, &zip_path, |done, total| reporter.progress(done, total));
+        reporter.finish(1);
+        let msg = res.err().map(|e| format!("ZIP failed: {e}")).unwrap_or_default();
+        on_done(msg);
+    });
+}
+
+/// Extracts a `.zip` archive natively in Rust with anti-Zip-Slip protection and live progress over `\\.\pipe\balam-transfers`.
+pub fn spawn_extract_zip(zip_file: String, on_done: impl Fn(String) + Send + 'static) {
+    os::util::thread("files-unzip", move || {
+        let zp = PathBuf::from(&zip_file);
+        let stem = zp.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Extracted".into());
+        let parent = zp.parent().unwrap_or_else(|| Path::new("."));
+        let dest = unique_target(parent, &stem);
+        let mut reporter = TransferReporter::start(format!("unzip-{}", os::util::now()), format!("Extracting {stem}.zip"));
+        let res = smooth_core::zip::extract_zip(&zp, &dest, |done, total| reporter.progress(done, total));
+        reporter.finish(1);
+        let msg = res.err().map(|e| format!("Extract blocked: {e}")).unwrap_or_default();
+        on_done(msg);
+    });
+}
+
+fn compute_total_bytes(sources: &[String]) -> u64 {
+    let mut sum = 0u64;
+    for s in sources {
+        let p = Path::new(s);
+        if let Ok(m) = fs::symlink_metadata(p) {
+            if m.is_file() {
+                sum = sum.saturating_add(m.len());
+            } else if m.is_dir() {
+                sum = sum.saturating_add(dir_bytes(p, 0));
+            }
+        }
+    }
+    sum
+}
+
+fn dir_bytes(dir: &Path, depth: usize) -> u64 {
+    if depth > 12 {
+        return 0;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return 0 };
+    let mut sum = 0u64;
+    for e in rd.flatten() {
+        if let Ok(m) = e.metadata() {
+            if m.is_file() {
+                sum = sum.saturating_add(m.len());
+            } else if m.is_dir() {
+                sum = sum.saturating_add(dir_bytes(&e.path(), depth + 1));
+            }
+        }
+    }
+    sum
+}
+
+fn copy_recursive(src: &Path, dst: &Path, done: &mut u64, total: u64, reporter: &mut TransferReporter) -> std::io::Result<()> {
+    let meta = fs::symlink_metadata(src)?;
+    if meta.is_dir() {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)?.flatten() {
+            let child_dst = dst.join(entry.file_name());
+            copy_recursive(&entry.path(), &child_dst, done, total, reporter)?;
+        }
+        return Ok(());
+    }
+    let mut reader = fs::File::open(src)?;
+    let mut writer = fs::File::create(dst)?;
+    let mut buf = vec![0u8; 128 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n])?;
+        *done = done.saturating_add(n as u64);
+        reporter.progress(*done, total);
+    }
+    Ok(())
+}
+
+pub fn unique_target(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.into());
+    let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    for i in 2..=999 {
+        let cand = dir.join(format!("{stem} ({i}){ext}"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    dir.join(format!("{stem}_copy{ext}"))
+}
+
+pub fn create_new_folder(dir: &str, base_name: &str) -> Option<PathBuf> {
+    let target = unique_target(Path::new(dir), base_name);
+    fs::create_dir_all(&target).ok()?;
+    Some(target)
+}
+
+pub fn rename_path(old_path: &str, new_name: &str) -> Option<PathBuf> {
+    let clean = new_name.trim();
+    if clean.is_empty() || clean.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) || clean == "." || clean == ".." {
+        return None;
+    }
+    let old = Path::new(old_path);
+    let parent = old.parent()?;
+    let new_p = parent.join(clean);
+    if new_p.exists() && !old_path.eq_ignore_ascii_case(&new_p.to_string_lossy()) {
+        return None;
+    }
+    fs::rename(old, &new_p).ok()?;
+    Some(new_p)
+}
+
+/// Checks if a path is a `.zip` file.
+pub fn is_zip_file(path: &str) -> bool {
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+}
+
+pub fn open_properties(path: String) {
+    os::util::thread("file-props", move || {
+        os::desktop_fs::show_properties(&path);
+    });
+}
+
+pub fn open_default(path: String) {
+    os::util::thread("file-open", move || {
+        os::util::open(&path);
+    });
+}
+
+pub fn recycle_paths(paths: Vec<String>, on_done: impl Fn() + Send + 'static) {
+    os::util::thread("file-recycle", move || {
+        for p in paths {
+            os::util::recycle(&p);
+        }
+        on_done();
+    });
+}
+
+pub fn prefs_path() -> PathBuf {
+    os::util::data_dir().join("files.json")
+}
+
+pub fn load_prefs() -> smooth_core::files_model::FilesPrefs {
+    fs::read_to_string(prefs_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub fn save_prefs(prefs: &smooth_core::files_model::FilesPrefs) {
+    if let Ok(json) = serde_json::to_string_pretty(prefs) {
+        let _ = smooth_core::store::write_atomic(&prefs_path(), json.as_bytes());
+    }
+}
+
+pub fn open_terminal_here(dir: &str) {
+    let d = dir.to_string();
+    os::util::thread("file-term", move || {
+        if !os::util::run("wt.exe", &format!("-d \"{d}\""), false) {
+            let _ = os::util::run("powershell.exe", &format!("-NoExit -Command Set-Location -LiteralPath '{d}'"), false);
+        }
+    });
+}
+
+pub fn expand_and_run_verb(template: String, target: String) {
+    if let Some((exe, args)) = smooth_core::files_model::expand_verb_command(&template, &target) {
+        os::util::thread("file-verb", move || {
+            let _ = os::util::run(&exe, &args, false);
+        });
+    }
+}
+
+pub fn empty_recycle_bin(on_done: impl Fn() + Send + 'static) {
+    os::util::thread("empty-bin", move || {
+        os::desktop_fs::empty_recycle_bin();
+        on_done();
+    });
+}
+
+pub fn recycle_bin_info() -> (u64, u64) {
+    let mut info = windows::Win32::UI::Shell::SHQUERYRBINFO { cbSize: size_of::<windows::Win32::UI::Shell::SHQUERYRBINFO>() as u32, i64Size: 0, i64NumItems: 0 };
+    let ok = unsafe { windows::Win32::UI::Shell::SHQueryRecycleBinW(PCWSTR::null(), &mut info).is_ok() };
+    if ok {
+        (info.i64NumItems.max(0) as u64, info.i64Size.max(0) as u64)
+    } else {
+        (0, 0)
+    }
+}

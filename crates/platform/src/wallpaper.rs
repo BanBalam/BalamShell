@@ -59,7 +59,7 @@ pub fn pixels(p: &Picture, w: u32, h: u32) -> Pixels {
     let plain = |r: u8, g: u8, b: u8| Pixels { w, h, bgra: [b, g, r, 255].repeat((w * h) as usize) };
     match p {
         Picture::Colour(r, g, b) => plain(*r, *g, *b),
-        Picture::File(f) => match image::load(f, w.max(h) * 2) {
+        Picture::File(f) => match image::load(f, if w.max(h) >= 720 { w.max(h) } else { w.max(h) * 2 }) {
             Ok(i) => crop(&i, w, h),
             Err(_) => plain(20, 22, 30),
         },

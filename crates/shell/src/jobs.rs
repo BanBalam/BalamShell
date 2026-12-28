@@ -28,6 +28,8 @@ pub enum Msg {
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Sound(os::audio::Sound),
+    Discord(os::discord_rpc::Status),
+    Downloads(Vec<smooth_core::activity::Transfer>),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
@@ -69,6 +71,9 @@ pub enum Msg {
     /// A small picture of the desktop, its zone colour/luminance sample, and blurred ones for glass, by screen.
     Wallpaper(Pixels, smooth_core::color::WallpaperSample, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
+    DesktopChanged,
+    DesktopEntries(Vec<smooth_core::desktop::DesktopEntry>),
+    DesktopWallpapers(Vec<(isize, Arc<Pixels>)>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -244,7 +249,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             }
             let now = s.sample(ask.disks, ask.disk_activity);
             let list = match ask.top {
-                Some(m) => Some(s.top(6, m)),
+                Some(m) => Some(s.top(10, m)),
                 None => {
                     s.clear_top();
                     None
@@ -331,14 +336,55 @@ pub fn wallpapers(link: &Link) {
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
 }
 
+pub fn desktop_scan(link: &Link) {
+    let link = link.clone();
+    thread("desktop-scan", move || {
+        link.send(Msg::DesktopEntries(os::desktop_fs::scan_desktop()));
+    });
+}
+
+/// Loads monitor wallpapers for the Balam Desktop surfaces, deduplicating identical files and capping
+/// decode dimensions to logical DIPs (up to 1920px) so CPU staging stays tiny before upload+drop.
+pub fn desktop_wallpapers(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>) {
+    let link = link.clone();
+    thread("desktop-walls", move || {
+        let mut cache: std::collections::HashMap<(String, u32, u32), std::sync::Arc<Pixels>> = std::collections::HashMap::new();
+        let mut walls = Vec::with_capacity(screens.len());
+        for (id, x, y, w, h) in screens {
+            let tw = (w.max(1) as u32).min(1920);
+            let th = (h.max(1) as u32).min(1080);
+            let pic = os::wallpaper::current(x + w / 2, y + h / 2);
+            let px = match &pic {
+                os::wallpaper::Picture::File(path) => {
+                    let key = (path.clone(), tw, th);
+                    cache.entry(key).or_insert_with(|| std::sync::Arc::new(os::wallpaper::pixels(&pic, tw, th))).clone()
+                }
+                os::wallpaper::Picture::Colour(r, g, b) => {
+                    // 1x1 solid pixel stretched by the compositor = 4 bytes instead of 8 MB!
+                    std::sync::Arc::new(Pixels { w: 1, h: 1, bgra: vec![*b, *g, *r, 255] })
+                }
+            };
+            walls.push((id, px));
+        }
+        link.send(Msg::DesktopWallpapers(walls));
+    });
+}
+
 static QUERY: AtomicU64 = AtomicU64::new(0);
-pub fn files(link: &Link, query: String) {
+pub fn files(link: &Link, query: String, indexer: Option<os::indexer::Indexer>) {
     let link = link.clone();
     let turn = QUERY.fetch_add(1, SeqCst) + 1;
     thread("files", move || {
         const MAX: usize = 8;
         // Something else may be typed in the meantime.
         let current = || QUERY.load(SeqCst) == turn;
+        if let Some(idx) = indexer {
+            let hits = idx.search(&query, MAX);
+            if current() {
+                link.send(Msg::Files(query, hits));
+            }
+            return;
+        }
         let mut hits = os::files::search(&query, MAX).unwrap_or_default();
         if current() {
             link.send(Msg::Files(query.clone(), hits.clone()));

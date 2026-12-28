@@ -2,15 +2,37 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
     branches: [main]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
+  secrets:
+    name: Secret scanning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
   check:
+    name: Build, test & lint
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,4 +56,4 @@ jobs:
             "--remap-path-prefix=$env:USERPROFILE=/u",
             "--remap-path-prefix=$pwd=/src"
           ) -join $sep
-          cargo build --release --locked -p smooth-shell
+          cargo build --release --locked -p balam-boot -p balam-files -p balam-setup -p smooth-shell

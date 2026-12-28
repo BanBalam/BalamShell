@@ -29,6 +29,8 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
+        Page::Performance => (g::SPEED, tr("Performance")),
+        Page::System => (g::SCREEN, tr("System")),
         Page::About => (g::INFO, tr("About")),
     }
 }
@@ -44,7 +46,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
+        let r = nav.cut_top(36.0).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
         if on {
@@ -191,6 +193,8 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Downloads => tr("Downloads"),
+        Island::Call => tr("Call"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
@@ -248,6 +252,8 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
             l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
             l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
+            l.toggle(tr("Iris reveal menus"), tr("Open context menus from a circular dot at the pointer"), cfg.look.menu_iris, |c| c.look.menu_iris ^= true);
+            l.toggle(tr("Animate windows from dock icons"), tr("Minimise and restore windows smoothly into their dock icon"), cfg.look.dock_window_anim, |c| c.look.dock_window_anim ^= true);
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
@@ -298,6 +304,28 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
             l.section(tr("Islands"));
+            l.pick(
+                tr("Downloads island"),
+                "",
+                picks!(cfg.bar.downloads_island, bar.downloads_island; tr("Notch") => ReactivePlacement::Notch, tr("Bar bubble") => ReactivePlacement::BarBubble, tr("Off") => ReactivePlacement::Off),
+            );
+            l.pick(
+                tr("Active call bubble"),
+                "",
+                picks!(cfg.bar.call_island, bar.call_island; tr("Notch") => ReactivePlacement::Notch, tr("Bar bubble") => ReactivePlacement::BarBubble, tr("Off") => ReactivePlacement::Off),
+            );
+            let discord_sub = if st.discord.connected && st.discord.authorized {
+                tr("Connected")
+            } else if let Some(err) = &st.discord.error {
+                err.as_str()
+            } else {
+                tr("Optional local voice sync via encrypted DPAPI token")
+            };
+            if st.discord.saved || st.discord.connected {
+                l.button(tr("Discord RPC"), discord_sub, tr("Disconnect Discord"), Act::DiscordDisconnect);
+            } else {
+                l.button(tr("Discord RPC"), discord_sub, tr("Connect Discord"), Act::DiscordConnect);
+            }
             l.note(tr("Drag islands along the bar to arrange them."));
             if !cfg.bar.places.is_empty() || !cfg.bar.locked.is_empty() {
                 l.button(
@@ -311,7 +339,7 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !matches!(i, Island::Tray | Island::Downloads | Island::Call)) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
@@ -329,6 +357,7 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
             }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
+            l.toggle(tr("Scroll dock icons for app volume"), tr("Use the mouse wheel over an open app icon to adjust its volume"), cfg.bar.dock_scroll_volume, |c| c.bar.dock_scroll_volume ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
                 let k = id.clone();
@@ -353,7 +382,8 @@ fn rows(l: &mut List, p: Page) {
                 "",
                 picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
-            l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Find files"), tr("Searches files in your user folders"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Local fast file index"), tr("Lightweight Rust index for your user folders; replaces Windows Search"), cfg.search.local_index, |c| c.search.local_index ^= true);
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
@@ -387,6 +417,9 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Taken over from Windows"));
             l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
+            if cfg.general.alt_tab {
+                l.pick(tr("Alt+Tab style"), "", picks!(cfg.general.switcher_style, general.switcher_style; tr("Carousel") => SwitcherStyle::Carousel, tr("Grid") => SwitcherStyle::Grid));
+            }
             l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
             l.toggle(
                 "Win+V",
@@ -394,6 +427,8 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle("Win+.", tr("Native emoji and symbol picker (replaces TextInputHost)"), cfg.general.emoji_key, |c| c.general.emoji_key ^= true);
+            l.toggle("Win+E", tr("Open Balam Files instead of Windows Explorer"), cfg.general.balam_files_key, |c| c.general.balam_files_key ^= true);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -402,7 +437,9 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + A", tr("Quick settings")),
                 ("Win + N", tr("Notifications")),
                 ("Win + B", tr("Apps in the background")),
+                ("Win + E", tr("Balam Files")),
                 ("Win + V", tr("What you copied")),
+                ("Win + .", tr("Emojis and symbols")),
                 ("Win + Ctrl + V", tr("Sound")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
@@ -514,6 +551,68 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
+        }
+        Page::Performance => {
+            let mg = &cfg.memguard;
+            l.section(tr("Memory Guard"));
+            l.toggle(tr("Optimize minimized apps"), tr("Applies EcoQoS and trims unused RAM after apps stay minimized"), mg.enabled, |c| c.memguard.enabled ^= true);
+            l.pick(tr("Trim after"), "", picks!(mg.trim_after_mins, memguard.trim_after_mins; "2 min" => 2, "5 min" => 5, "10 min" => 10, "15 min" => 15));
+            l.toggle(tr("Auto Game Mode"), tr("Throttles Brave, Chrome, Edge, Discord and VS Code during fullscreen games"), mg.auto_game_mode, |c| c.memguard.auto_game_mode ^= true);
+
+            let diet = &st.diet_status;
+            l.section(tr("System Diet"));
+            l.note(tr("Every change is backed up in balam-backup.json and reversible via Restore all or BalamRescue.cmd. Windows Defender, Firewall and Windows Update are never touched."));
+            if cfg.search.local_index {
+                l.switch(
+                    tr("Disable Windows Search service (WSearch)"),
+                    tr("Frees ~410 MB when using Balam's local index (requires admin)"),
+                    diet.wsearch_disabled,
+                    Act::DietWSearch(!diet.wsearch_disabled),
+                );
+            } else {
+                l.row(tr("Disable Windows Search service (WSearch)"), tr("Enable Local fast file index in Search first"), 0.0);
+            }
+            l.switch(tr("Disable Windows Widgets"), tr("Turns off taskbar widgets and news feeds (TaskbarDa)"), diet.widgets_disabled, Act::DietWidgets(!diet.widgets_disabled));
+            l.switch(tr("Disable Cross-Device Resume"), tr("Stops background CrossDeviceResume host (~43 MB)"), diet.cross_device_disabled, Act::DietCrossDevice(!diet.cross_device_disabled));
+            l.switch(tr("Block Microsoft Edge auto-launch"), tr("Stops Edge from preloading at sign-in"), diet.edge_autolaunch_blocked, Act::DietEdge(!diet.edge_autolaunch_blocked));
+        }
+        Page::System => {
+            use smooth_core::boot::StartupRule;
+            let sys = &st.system_status;
+            l.section(tr("True Shell"));
+            let mode_label = if sys.true_shell { tr("True Shell (balam-boot)") } else { tr("Safe Mode (explorer.exe)") };
+            let build_sub = if sys.windows_build.is_empty() { String::new() } else { format!("Windows {}", sys.windows_build) };
+            l.row(mode_label, &build_sub, 0.0);
+            let toggle_sub =
+                if sys.boot_exe_present || sys.true_shell { tr("Uses HKCU Winlogon only; hold Shift at sign-in to boot Explorer") } else { tr("balam-boot.exe was not found next to Balam Shell") };
+            l.switch(tr("Replace Windows shell (True Shell)"), toggle_sub, sys.true_shell, Act::TrueShell(!sys.true_shell));
+            let backup_sub = match (sys.backup_exists, sys.rescue_exists, sys.restore_point_status.as_deref()) {
+                (true, true, Some("created")) => tr("Backup, BalamRescue.cmd and Restore Point ready"),
+                (true, true, Some("needs_elevation")) => tr("Backup and BalamRescue.cmd ready (run as admin for Restore Point)"),
+                (true, true, Some("disabled")) => tr("Backup and BalamRescue.cmd ready (System Restore disabled)"),
+                (true, _, _) => tr("Backup snapshot saved"),
+                _ => tr("Created automatically before enabling True Shell"),
+            };
+            l.row(tr("Safety backup"), backup_sub, 0.0);
+            l.button(tr("Restore everything to original Windows"), tr("Reverts HKCU shell, animations, taskbar, and starts Explorer"), tr("Restore all"), Act::RestoreAll);
+
+            l.section(tr("Startup apps"));
+            l.note(tr("In True Shell mode, balam-boot launches approved apps after Balam Shell is ready."));
+            let block_edge = st.startup_cfg.block_edge_autolaunch;
+            l.switch(tr("Block Microsoft Edge auto-launch"), tr("Recommended preset in startup.toml"), block_edge, Act::StartupBlockEdge(!block_edge));
+            if st.startup_entries.is_empty() {
+                l.note(tr("No startup apps found"));
+            } else {
+                for entry in &st.startup_entries {
+                    let cur = st.startup_cfg.effective_rule(&entry.name, &entry.command);
+                    let choices = [
+                        (tr("Allow").to_string(), cur == StartupRule::Allow, Act::StartupRule(entry.name.clone(), StartupRule::Allow)),
+                        (tr("Delay 10s").to_string(), matches!(cur, StartupRule::Delay(_)), Act::StartupRule(entry.name.clone(), StartupRule::Delay(10))),
+                        (tr("Block").to_string(), cur == StartupRule::Block, Act::StartupRule(entry.name.clone(), StartupRule::Block)),
+                    ];
+                    l.choose(&entry.name, entry.source.label(), &choices);
+                }
+            }
         }
         Page::About => {
             l.section(smooth_core::APP);

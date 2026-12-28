@@ -236,6 +236,39 @@ pub fn write(owner: isize, c: &Clip) -> bool {
     }
 }
 
+/// Puts file paths on the clipboard marked with `DROPEFFECT_MOVE` (Windows Explorer Cut).
+pub fn cut_files(owner: isize, files: &[String]) -> bool {
+    unsafe {
+        let Some(_open) = Open::new(owner) else { return false };
+        let _ = EmptyClipboard();
+        let mut b = vec![0u8; 20];
+        b[0] = 20;
+        b[16] = 1;
+        b.extend(files.iter().flat_map(|f| f.encode_utf16().chain([0])).chain([0]).flat_map(u16::to_le_bytes));
+        let ok = put(CF_HDROP.0 as u32, &b);
+        let effect = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+        ok && put(effect, &2u32.to_le_bytes())
+    }
+}
+
+/// Reads `CF_HDROP` file paths and whether `Preferred DropEffect` requests a move (`DROPEFFECT_MOVE == 2`).
+pub fn read_file_drop(owner: isize) -> Option<(Vec<String>, bool)> {
+    unsafe {
+        let _open = Open::new(owner)?;
+        if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_err() {
+            return None;
+        }
+        let d = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
+        let paths = dropped(d);
+        if paths.is_empty() {
+            return None;
+        }
+        let eff_fmt = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+        let is_move = IsClipboardFormatAvailable(eff_fmt).is_ok() && bytes(eff_fmt).and_then(|b| b.get(..4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))).is_some_and(|v| (v & 2) != 0);
+        Some((paths, is_move))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,7 @@ use crate::views;
 use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape, ThumbItem, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, tokens, Rect};
 use smooth_motion::Motion;
@@ -66,7 +66,7 @@ pub fn panel_owner(w: &What) -> Option<Island> {
     }
 }
 pub fn in_the_middle(w: &What) -> bool {
-    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
+    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher | What::Emoji)
 }
 
 /// How much of the bar a screen shows.
@@ -170,7 +170,9 @@ pub struct Overlay {
     lens: Lens,
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
-    thumbs_for: Vec<(isize, Rect)>,
+    thumbs_for: Vec<ThumbItem>,
+    thumbs_animate: Option<Duration>,
+    flight: Option<ThumbItem>,
     strip: Option<Strip>,
     strip_at: Option<Instant>,
     pub bar: Vec<(Island, Surface)>,
@@ -179,6 +181,7 @@ pub struct Overlay {
     pop: Option<Surface>,
     sheet: Option<Surface>,
     menu: Option<Surface>,
+    menu_origin: (f32, f32),
     tip: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
@@ -241,6 +244,8 @@ impl Overlay {
             thumbs: Thumbs::new(show),
             thumbs_at: None,
             thumbs_for: vec![],
+            thumbs_animate: None,
+            flight: None,
             strip: None,
             strip_at: None,
             bar: vec![],
@@ -248,6 +253,7 @@ impl Overlay {
             pop: None,
             sheet: None,
             menu: None,
+            menu_origin: (0.0, 0.0),
             tip: None,
             cargo: None,
             target: None,
@@ -523,20 +529,31 @@ impl Overlay {
                     let r = rect_of(&p);
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
-                    let at = match &p.what {
-                        What::Menu(_) => (p.from.x, p.from.y),
-                        _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
-                        _ => (p.from.cx(), if anchor.1 > 0.5 { r.bottom() } else { r.y }),
-                    };
-                    // High-frequency keyboard actions (Alt+Tab) appear immediately with zero animation delay.
-                    let time = if p.what == What::Switcher { Duration::ZERO } else { motion.popover() };
-                    s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    if matches!(p.what, What::Menu(_)) && st.cfg.look.menu_iris {
+                        let origin = (p.from.x * self.scale, p.from.y * self.scale);
+                        self.menu_origin = origin;
+                        let target = Shape { rect: px(r, self.scale), radius: tokens::RADIUS_MENU * self.scale };
+                        s.glass.reveal_from_dot(origin, target, motion.panel())?;
+                    } else {
+                        let at = match &p.what {
+                            What::Menu(_) => (p.from.x, p.from.y),
+                            _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
+                            _ => (p.from.cx(), if anchor.1 > 0.5 { r.bottom() } else { r.y }),
+                        };
+                        // High-frequency keyboard actions (Alt+Tab) appear immediately with zero animation delay.
+                        let time = if p.what == What::Switcher { Duration::ZERO } else { motion.popover() };
+                        s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    }
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    let out = if s.what == What::Switcher { Duration::ZERO } else { motion.popover().mul_f32(tokens::POP_EXIT_FACTOR) };
-                    s.glass.pop_out(out)?;
+                    if matches!(s.what, What::Menu(_)) && st.cfg.look.menu_iris {
+                        s.glass.collapse_to_dot(self.menu_origin, motion.retreat())?;
+                    } else {
+                        let out = if s.what == What::Switcher { Duration::ZERO } else { motion.popover().mul_f32(tokens::POP_EXIT_FACTOR) };
+                        s.glass.pop_out(out)?;
+                    }
                     self.leaving.push((s, None));
                 }
                 (None, None) => {}
@@ -591,7 +608,7 @@ impl Overlay {
             self.thumbs_at = None;
             self.thumbs_for.clear();
             let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            self.thumbs.show_styled(&list, 9.0 * self.scale, None);
         }
 
         let k = self.scale;
@@ -652,17 +669,27 @@ impl Overlay {
     fn pictures(&mut self, motion: Motion) {
         let list = self.wanted_pictures();
         let now = Instant::now();
+        let switcher = self.sheet.as_ref().is_some_and(|s| s.what == What::Switcher);
         let there = self.pop.as_ref().map_or(Duration::ZERO, |s| s.glass.left(now));
-        let delay = if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover().max(there) };
+        let delay = if switcher {
+            Duration::ZERO
+        } else if self.sheet.is_some() {
+            motion.content_out() / 2
+        } else {
+            motion.popover().max(there)
+        };
+        let animate = if switcher && !motion.reduced && self.thumbs.any(&list) { Some(motion.popover().max(Duration::from_millis(120))) } else { None };
         match plan_thumbs(&list, self.thumbs.shows(&list), self.thumbs_at, &self.thumbs_for, now, delay) {
             ThumbPlan::Clear => {
                 self.thumbs.clear();
                 self.thumbs_at = None;
                 self.thumbs_for.clear();
+                self.thumbs_animate = None;
             }
             ThumbPlan::Shown => {
                 self.thumbs_at = None;
                 self.thumbs_for.clear();
+                self.thumbs_animate = None;
             }
             ThumbPlan::Keep => {}
             ThumbPlan::Wait(at) => {
@@ -670,14 +697,47 @@ impl Overlay {
                     // The windows of another app, whose panel this was a moment ago.
                     self.thumbs.clear();
                 }
-                self.thumbs_for = list;
-                self.thumbs_at = Some(at);
+                self.thumbs_animate = animate;
+                if delay.is_zero() {
+                    self.thumbs_at = None;
+                    self.thumbs_for.clear();
+                    self.thumbs.show_styled(&list, 9.0 * self.scale, animate);
+                } else {
+                    self.thumbs_for = list;
+                    self.thumbs_at = Some(at);
+                }
             }
         }
     }
-    fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
+    /// Sets or clears a temporary dock window-flight DWM thumbnail on this screen's overlay.
+    pub fn set_flight(&mut self, item: Option<ThumbItem>) {
+        self.flight = item;
+        self.thumbs_at = None;
+        self.thumbs_for.clear();
+        let list = self.wanted_pictures();
+        if list.is_empty() {
+            self.thumbs.clear();
+        } else {
+            self.thumbs.show_styled(&list, 11.0 * self.scale, None);
+        }
+    }
+    /// Finds the physical-pixel bounding box of an app's dock icon on this overlay.
+    pub fn dock_icon_rect(&self, app_id: &str) -> Option<Rect> {
+        let bar = self.surface(Slot::Bar(Island::Apps))?;
+        let spot = bar.page.out.spots.iter().find(|s| matches!(&s.act, Act::App(id) if id == app_id))?;
+        Some(px(spot.r.offset(bar.rect.x, bar.rect.y), self.scale))
+    }
+    fn wanted_pictures(&self) -> Vec<ThumbItem> {
         let k = self.scale;
-        [&self.sheet, &self.pop, &self.cargo].into_iter().flatten().flat_map(|s| s.page.out.thumbs.iter().map(move |(h, r)| (*h, px(r.offset(s.rect.x, s.rect.y), k)))).collect()
+        let mut out: Vec<ThumbItem> = [&self.sheet, &self.pop, &self.cargo]
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s.page.out.thumbs.iter().map(move |t| ThumbItem::with_opacity(t.source, px(t.rect.offset(s.rect.x, s.rect.y), k), t.opacity)))
+            .collect();
+        if let Some(f) = self.flight {
+            out.push(f);
+        }
+        out
     }
 
     /// Take clicks exactly where there is glass.
@@ -1007,7 +1067,8 @@ impl Overlay {
             self.thumbs_at = None;
             self.thumbs_for.clear();
             let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            let animate = self.thumbs_animate.take();
+            self.thumbs.show_styled(&list, 9.0 * self.scale, animate);
         }
         soon(self.thumbs_at);
         let panels = &self.panels;
@@ -1058,7 +1119,7 @@ enum ThumbPlan {
 
 /// Decide whether live window previews need a new reveal timer. Repeated refreshes while a popover
 /// is still opening must keep the first deadline instead of pushing it forward indefinitely.
-fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>, pending_for: &[(isize, Rect)], now: Instant, delay: Duration) -> ThumbPlan {
+fn plan_thumbs(list: &[ThumbItem], shown: bool, pending_at: Option<Instant>, pending_for: &[ThumbItem], now: Instant, delay: Duration) -> ThumbPlan {
     if list.is_empty() {
         return ThumbPlan::Clear;
     }
@@ -1078,8 +1139,8 @@ mod tests {
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();
         let delay = Duration::from_millis(180);
-        let a = [(1, rect(10.0, 20.0, 160.0, 90.0))];
-        let b = [(2, rect(10.0, 20.0, 160.0, 90.0))];
+        let a = [ThumbItem::new(1, rect(10.0, 20.0, 160.0, 90.0))];
+        let b = [ThumbItem::new(2, rect(10.0, 20.0, 160.0, 90.0))];
 
         assert_eq!(plan_thumbs(&a, false, None, &[], t0, delay), ThumbPlan::Wait(t0 + delay));
         // Another refresh arrives before the reveal deadline: keep the original deadline.

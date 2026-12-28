@@ -101,6 +101,15 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         return vec![];
     }
     let mut v = vec![];
+    if let Some(rest) = q.strip_prefix("run:").or_else(|| q.strip_prefix("RUN:")).or_else(|| q.strip_prefix("Run:")) {
+        let cmd = rest.trim();
+        if !cmd.is_empty() {
+            let mut h = hit(cmd, tr("Run command, program, or path"), IconRef::Glyph(g::WINDOW), tr("Run"), Act::RunCommand(cmd.into(), false), 1100);
+            h.more = vec![(g::SHIELD, tr("Run as administrator"), Act::RunCommand(cmd.into(), true))];
+            v.push(h);
+        }
+        return v;
+    }
     if let Some(x) = calc::eval(q, smooth_platform::util::decimal_comma()) {
         let s = calc::show(x);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));

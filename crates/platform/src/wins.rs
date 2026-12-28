@@ -92,7 +92,7 @@ fn on_taskbar(h: HWND) -> bool {
         if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() || cloaked(h) {
             return false;
         }
-        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "BalamDesktop")
     }
 }
 
@@ -217,6 +217,83 @@ pub fn pid(h: HWND) -> u32 {
 }
 pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
+}
+pub fn is_minimized(h: isize) -> bool {
+    unsafe { IsIconic(hwnd(h)).as_bool() }
+}
+/// Visible screen rectangle of a window in desktop pixels (or its restored bounds if currently minimized).
+pub fn window_rect(h: isize) -> Option<Rect> {
+    unsafe {
+        let w = hwnd(h);
+        if !IsWindow(Some(w)).as_bool() {
+            return None;
+        }
+        if !IsIconic(w).as_bool() {
+            let mut q = RECT::default();
+            if DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok() || GetWindowRect(w, &mut q).is_ok() {
+                let r = from(q);
+                if r.w > 1.0 && r.h > 1.0 {
+                    return Some(r);
+                }
+            }
+        }
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(w, &mut p).ok()?;
+        let m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(m, &mut info).as_bool() {
+            return None;
+        }
+        if p.flags.contains(WPF_RESTORETOMAXIMIZED) {
+            return Some(from(info.rcWork));
+        }
+        // `rcNormalPosition` is in workspace coordinates relative to the monitor work area.
+        let r = from(p.rcNormalPosition).offset(info.rcWork.left as f32, info.rcWork.top as f32);
+        (r.w > 1.0 && r.h > 1.0).then_some(r)
+    }
+}
+
+/// Reads Windows' `ANIMATIONINFO.iMinAnimate` (native minimize/restore animation).
+pub fn min_animate() -> Option<bool> {
+    let mut ai = ANIMATIONINFO { cbSize: size_of::<ANIMATIONINFO>() as u32, iMinAnimate: 0 };
+    unsafe { SystemParametersInfoW(SPI_GETANIMATION, ai.cbSize, Some(&mut ai as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok().then_some(ai.iMinAnimate != 0)
+}
+/// Sets Windows' `ANIMATIONINFO.iMinAnimate`.
+pub fn set_min_animate(on: bool) -> bool {
+    let mut ai = ANIMATIONINFO { cbSize: size_of::<ANIMATIONINFO>() as u32, iMinAnimate: i32::from(on) };
+    unsafe { SystemParametersInfoW(SPI_SETANIMATION, ai.cbSize, Some(&mut ai as *mut _ as _), SPIF_SENDCHANGE) }.is_ok()
+}
+
+fn anim_backup_path() -> std::path::PathBuf {
+    crate::util::data_dir().join("anim.txt")
+}
+fn save_anim_backup(path: &std::path::Path, original: bool) {
+    if !path.exists() {
+        let _ = smooth_core::store::write_atomic(path, if original { b"1" } else { b"0" });
+    }
+}
+fn take_anim_backup(path: &std::path::Path) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let _ = std::fs::remove_file(path);
+    Some(text.trim() != "0")
+}
+
+/// Backs up `ANIMATIONINFO.iMinAnimate` to `%LOCALAPPDATA%\BalamShell\anim.txt` and disables native
+/// minimize/restore animations while Balam Shell's dock window animation is active.
+pub fn suppress_min_animate() {
+    let path = anim_backup_path();
+    if !path.exists() {
+        save_anim_backup(&path, min_animate().unwrap_or(true));
+    }
+    if min_animate() != Some(false) {
+        set_min_animate(false);
+    }
+}
+/// Restores `ANIMATIONINFO.iMinAnimate` from `anim.txt` (if previously backed up) and removes the backup file.
+pub fn restore_min_animate() {
+    if let Some(original) = take_anim_backup(&anim_backup_path()) {
+        set_min_animate(original);
+    }
 }
 pub fn activate(h: isize) {
     unsafe {
@@ -788,5 +865,19 @@ mod tests {
         // Window intentionally spanning 200px onto the adjacent monitor does reach its bar.
         let spanning = RECT { left: -200, top: 0, right: 1000, bottom: 1080 };
         assert!(reaches_rect(1, false, spanning, 2, left_bar));
+    }
+    #[test]
+    fn anim_backup_round_trips_and_never_overwrites_original() {
+        let p = std::env::temp_dir().join(format!("balam-anim-test-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(take_anim_backup(&p), None);
+        save_anim_backup(&p, true);
+        // Second call (e.g. restart after crash while suppressed) must keep the original value.
+        save_anim_backup(&p, false);
+        assert_eq!(take_anim_backup(&p), Some(true));
+        assert!(!p.exists());
+        save_anim_backup(&p, false);
+        assert_eq!(take_anim_backup(&p), Some(false));
+        assert!(!p.exists());
     }
 }

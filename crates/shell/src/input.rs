@@ -62,6 +62,9 @@ impl App {
     }
 
     pub fn input(&mut self, e: Ev) {
+        if self.desktop_active() && self.handle_desktop_input(&e) {
+            return;
+        }
         match e {
             Ev::Move(h, x, y) => self.moved(h, x, y),
             Ev::Leave(h) => {
@@ -82,6 +85,55 @@ impl App {
             Ev::Ime(ime) => self.ime(ime),
             _ => {}
         }
+    }
+
+    fn handle_desktop_input(&mut self, e: &Ev) -> bool {
+        use crate::desktop::DesktopOutcome;
+        let outcome = match *e {
+            Ev::Move(h, x, y) if self.desktop.owns(h) => self.desktop.on_move(h, x, y),
+            Ev::Press(h, b, x, y) if self.desktop.owns(h) => {
+                self.close(false);
+                self.desktop.on_press(h, b, x, y)
+            }
+            Ev::Release(h, b, ..) if self.desktop.owns(h) => self.desktop.on_release(h, b),
+            Ev::Key(k) if self.shown.panel.is_none() && self.shown.menu.is_none() && self.desktop.owns(wins::foreground()) => self.desktop.on_key(k),
+            Ev::Char(c) if self.shown.panel.is_none() && self.shown.menu.is_none() && self.desktop.renaming.is_some() => self.desktop.on_char(c),
+            _ => return false,
+        };
+        match outcome {
+            DesktopOutcome::None | DesktopOutcome::Repaint => {}
+            DesktopOutcome::OpenMenu(what, monitor, x, y) => self.open_menu(what, monitor, x, y),
+            DesktopOutcome::OpenPath(path) => {
+                if self.st.cfg.general.balam_files_key && std::path::Path::new(&path).is_dir() {
+                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                        let exe = exe.to_string_lossy().into_owned();
+                        util::thread("balam-files", move || {
+                            let _ = util::run(&exe, &format!("\"{path}\""), false);
+                        });
+                        return true;
+                    }
+                }
+                util::thread("open", move || {
+                    util::open(&path);
+                });
+            }
+            DesktopOutcome::OpenRecycleBin => {
+                util::thread("recycle-open", smooth_platform::desktop_fs::open_recycle_bin);
+            }
+            DesktopOutcome::DeletePaths(paths) => {
+                if !self.run.hands_off {
+                    let link = self.link.clone();
+                    util::thread("recycle", move || {
+                        for p in paths {
+                            util::recycle(&p);
+                        }
+                        link.send(crate::jobs::Msg::DesktopChanged);
+                    });
+                }
+            }
+            DesktopOutcome::RefreshEntries => crate::jobs::desktop_scan(&self.link),
+        }
+        true
     }
 
     // The mouse.
@@ -695,7 +747,38 @@ impl App {
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
+        // Scroll over an open app icon on the dock to adjust its individual session volume (±4%).
+        if self.st.cfg.bar.dock_scroll_volume && slot == Slot::Bar(Island::Apps) {
+            if let Some((Act::App(id), _)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.act.clone(), r)) {
+                let mon = self.screens[n].m.id;
+                let open = self.st.windows_on(&id, mon);
+                if !open.is_empty() {
+                    let exe = open.iter().find(|w| !w.exe.is_empty()).map(|w| w.exe.clone()).or_else(|| self.st.app(&id).map(|a| a.target.clone())).unwrap_or_default();
+                    if !exe.is_empty() {
+                        self.turned += delta;
+                        let notches = self.turned / 120;
+                        if notches != 0 {
+                            self.turned -= notches * 120;
+                            let delta_pct = notches * 4;
+                            let cur = self
+                                .st
+                                .app_volume
+                                .as_ref()
+                                .filter(|v| v.exe.eq_ignore_ascii_case(&exe))
+                                .map(|v| v.volume)
+                                .or_else(|| self.st.sound.sessions.iter().find(|s| s.exe.eq_ignore_ascii_case(&exe)).map(|s| if s.muted { 0.0 } else { s.volume }))
+                                .unwrap_or(1.0);
+                            let next = (((cur * 100.0).round() + delta_pct as f32) / 100.0).clamp(0.0, 1.0);
+                            let _ = self.to.audio.send(audio::Cmd::SessionStep { exe: exe.clone(), delta_pct });
+                            self.st.app_volume = Some(AppVolume { app_id: id, exe, volume: next, until: Instant::now() + Duration::from_millis(1400) });
+                            self.dirty |= topic::SOUND | topic::PILL;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.
@@ -736,6 +819,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Emoji => Some(Field::Emoji),
             _ => None,
         }
     }
@@ -868,6 +952,10 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Emoji => {
+                self.st.selected = 0;
+                self.dirty |= topic::VIEW;
+            }
             _ => {}
         }
     }
@@ -890,7 +978,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Emoji) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -921,6 +1009,10 @@ impl App {
                     if let Some(h) = hit {
                         let admin = h.more.iter().find(|m| ctrl && matches!(m.2, Act::Admin(_))).map(|m| m.2.clone());
                         self.act(admin.unwrap_or(h.act), self.keyboard());
+                    }
+                } else if self.panel() == Some(&What::Emoji) {
+                    if let Some(glyph) = crate::views::emoji::items(&self.st).get(self.st.selected).cloned() {
+                        self.act(Act::EmojiPick(glyph), self.keyboard());
                     }
                 } else if let Some(f) = self.st.field {
                     self.submit(f);
@@ -1133,6 +1225,20 @@ impl App {
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
             Key::Clips => toggle(self, What::Clips, false),
+            Key::Emoji => toggle(self, What::Emoji, false),
+            Key::Files => {
+                self.close(false);
+                if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                    let exe = exe.to_string_lossy().into_owned();
+                    util::thread("balam-files", move || {
+                        let _ = util::run(&exe, "", false);
+                    });
+                } else {
+                    util::thread("explorer", || {
+                        let _ = util::run("explorer.exe", "", false);
+                    });
+                }
+            }
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Notifications => {
@@ -1196,12 +1302,34 @@ impl App {
             VK_G => "ms-gamebar:",
             VK_I => "ms-settings:",
             VK_P => "DisplaySwitch.exe",
-            VK_E => "explorer.exe",
+            VK_E => {
+                if self.st.cfg.general.balam_files_key {
+                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                        self.close(false);
+                        let exe = exe.to_string_lossy().into_owned();
+                        return util::thread("balam-files", move || {
+                            let _ = util::run(&exe, "", false);
+                        });
+                    }
+                }
+                "explorer.exe"
+            }
             VK_R => {
-                self.close(false);
-                return util::thread("run", || {
-                    taskbar::run_dialog();
-                });
+                if !taskbar::explorer_bars().is_empty() {
+                    self.close(false);
+                    return util::thread("run", || {
+                        taskbar::run_dialog();
+                    });
+                }
+                // Explorer-free Win+R: open Balam Start directly in `run:` command mode.
+                let here = self.here();
+                self.open(What::Start, Some(here), None);
+                self.st.drafts.insert(Field::Search, TextBox::new("run: "));
+                self.set_field(Some(Field::Search));
+                self.st.results = crate::search::results(&self.st, "run: ");
+                self.st.selected = 0;
+                self.dirty |= topic::SEARCH | topic::VIEW;
+                return;
             }
             VK_D | VK_M => return self.show_desktop(),
             _ => return,
@@ -1242,6 +1370,7 @@ impl App {
             VK_ESCAPE => return self.end_switch(true),
             VK_LEFT => return self.choose(-1),
             VK_RIGHT => return self.choose(1),
+            VK_UP | VK_DOWN if self.st.cfg.general.switcher_style == smooth_core::config::SwitcherStyle::Carousel => return self.choose(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {

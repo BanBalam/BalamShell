@@ -62,6 +62,14 @@ choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(
+    /// Visual style of the Alt+Tab window switcher.
+    SwitcherStyle { Carousel, Grid }
+);
+choice!(
+    /// Where a reactive activity indicator appears (100% hidden when idle).
+    ReactivePlacement { Notch, BarBubble, Off }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -109,6 +117,8 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Tray,
+    Downloads,
+    Call,
     ShowDesktop,
 }
 
@@ -147,6 +157,7 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub memguard: crate::memguard::MemGuardConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -159,9 +170,15 @@ pub struct General {
     pub replace_taskbar: bool,
     pub win_key: bool,
     pub alt_tab: bool,
+    pub switcher_style: SwitcherStyle,
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Win+. opens Balam's native Emoji & Symbol Picker (instead of TextInputHost.exe).
+    pub emoji_key: bool,
+    /// Win+E opens Balam Files instead of Windows Explorer when `balam-files.exe` is present.
+    pub balam_files_key: bool,
+    pub emoji_recents: Vec<String>,
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -186,6 +203,10 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    /// Circular "Iris Reveal" open/close animation on context menus.
+    pub menu_iris: bool,
+    /// Animate windows smoothly from and into their dock icon on minimize/restore.
+    pub dock_window_anim: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -225,6 +246,10 @@ pub struct Bar {
     pub classic_tray: bool,
     /// Show background tray icons behind the `^` popup or inline on the bar.
     pub tray_style: TrayStyle,
+    /// Placement of the reactive Downloads/Installations indicator.
+    pub downloads_island: ReactivePlacement,
+    /// Placement of the reactive Active Call indicator.
+    pub call_island: ReactivePlacement,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -236,6 +261,7 @@ pub struct Bar {
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
+    pub dock_scroll_volume: bool,
     pub middle_click_closes: bool,
     pub labels: bool,
     pub disk: DiskShows,
@@ -304,6 +330,10 @@ pub struct WeatherCfg {
 pub struct SearchCfg {
     pub engine: Engine,
     pub files: bool,
+    /// Use Balam's ultralight local Rust file index instead of Windows SearchIndexer.
+    pub local_index: bool,
+    /// Additional user folders indexed alongside Desktop/Documents/Downloads/Pictures/Videos/Music.
+    pub extra_paths: Vec<String>,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
@@ -364,8 +394,12 @@ impl Default for General {
             replace_taskbar: true,
             win_key: true,
             alt_tab: true,
+            switcher_style: SwitcherStyle::Carousel,
             media_keys: true,
             clips_key: true,
+            emoji_key: true,
+            balam_files_key: true,
+            emoji_recents: vec![],
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -386,6 +420,8 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: false,
+            menu_iris: true,
+            dock_window_anim: true,
         }
     }
 }
@@ -403,6 +439,8 @@ impl Default for Bar {
             locked: vec![],
             classic_tray: true,
             tray_style: TrayStyle::Chevron,
+            downloads_island: ReactivePlacement::Notch,
+            call_island: ReactivePlacement::Notch,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -410,6 +448,7 @@ impl Default for Bar {
             reserve_space: true,
             icon_size: 26.0,
             magnify: true,
+            dock_scroll_volume: true,
             middle_click_closes: false,
             labels: true,
             disk: DiskShows::Free,
@@ -433,7 +472,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, local_index: true, extra_paths: vec![], recent: true, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -497,6 +536,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            memguard: section(&t, "memguard"),
         };
         c.repair();
         c
@@ -571,6 +611,12 @@ mod tests {
         c.bar.pill_scale = 0.85;
         c.bar.floating_panels = true;
         c.bar.tray_style = TrayStyle::Inline;
+        c.general.switcher_style = SwitcherStyle::Grid;
+        c.look.menu_iris = false;
+        c.look.dock_window_anim = false;
+        c.bar.dock_scroll_volume = false;
+        c.bar.downloads_island = ReactivePlacement::BarBubble;
+        c.bar.call_island = ReactivePlacement::Off;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);

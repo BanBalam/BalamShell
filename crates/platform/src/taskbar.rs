@@ -6,7 +6,7 @@ use crate::util::data_dir;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -46,9 +46,69 @@ const SHOW_DESKTOP: usize = 407;
 fn command(bar: HWND, id: usize) -> bool {
     unsafe { PostMessageW(Some(bar), WM_COMMAND, WPARAM(id), LPARAM(0)).is_ok() }
 }
-/// Hide all windows, or bring back those that were hidden. Explorer keeps track of them.
+/// Explorer-free `Win+D` state machine: remembers which visible windows were minimized
+/// so a second `Win+D` restores the exact previous session windows in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DesktopToggle {
+    minimized: Vec<isize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DesktopToggleAction {
+    Minimize(Vec<isize>),
+    Restore(Vec<isize>),
+    None,
+}
+
+impl DesktopToggle {
+    pub fn step(&mut self, visible: &[isize], is_alive: impl Fn(isize) -> bool) -> DesktopToggleAction {
+        if !visible.is_empty() {
+            self.minimized = visible.to_vec();
+            return DesktopToggleAction::Minimize(self.minimized.clone());
+        }
+        let restore: Vec<isize> = self.minimized.drain(..).rev().filter(|&h| is_alive(h)).collect();
+        if restore.is_empty() {
+            DesktopToggleAction::None
+        } else {
+            DesktopToggleAction::Restore(restore)
+        }
+    }
+}
+
+static DESKTOP_TOGGLE: Mutex<DesktopToggle> = Mutex::new(DesktopToggle { minimized: Vec::new() });
+
+fn visible_user_windows() -> Vec<isize> {
+    let lister = crate::wins::Lister::default();
+    lister.list().into_iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect()
+}
+
+/// Hide all windows, or bring back those that were hidden.
+/// Uses Explorer's taskbar when present; falls back to native `DesktopToggle` when running without Explorer.
 pub fn toggle_desktop() -> bool {
-    explorer_bars().first().is_some_and(|b| command(*b, SHOW_DESKTOP))
+    if let Some(bar) = explorer_bars().first() {
+        return command(*bar, SHOW_DESKTOP);
+    }
+    let visible = visible_user_windows();
+    let action = DESKTOP_TOGGLE.lock().unwrap().step(&visible, crate::wins::exists);
+    match action {
+        DesktopToggleAction::Minimize(list) => {
+            for h in list {
+                unsafe {
+                    let _ = ShowWindowAsync(crate::util::hwnd(h), SW_MINIMIZE);
+                }
+            }
+            true
+        }
+        DesktopToggleAction::Restore(list) => {
+            for h in list {
+                unsafe {
+                    let _ = ShowWindowAsync(crate::util::hwnd(h), SW_RESTORE);
+                }
+            }
+            true
+        }
+        DesktopToggleAction::None => true,
+    }
 }
 /// Open the window that runs a command, and bring it to the front. Waits for it, so not for the interface.
 pub fn run_dialog() -> bool {
@@ -359,5 +419,17 @@ mod tests {
         drop(tx);
         assert!(finish(Duration::from_secs(5)));
         assert_eq!(order.iter().collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn desktop_toggle_minimizes_and_restores_exact_previous_windows() {
+        let mut dt = DesktopToggle::default();
+        assert_eq!(dt.step(&[10, 20, 30], |_| true), DesktopToggleAction::Minimize(vec![10, 20, 30]));
+        // Window 20 was closed while minimized; Win+D restores surviving windows in reverse Z-order.
+        assert_eq!(dt.step(&[], |h| h != 20), DesktopToggleAction::Restore(vec![30, 10]));
+        // Calling again with no visible windows and nothing saved is a safe no-op.
+        assert_eq!(dt.step(&[], |_| true), DesktopToggleAction::None);
+        // Opening a new window starts a fresh minimize cycle.
+        assert_eq!(dt.step(&[40], |_| true), DesktopToggleAction::Minimize(vec![40]));
     }
 }

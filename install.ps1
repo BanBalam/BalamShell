@@ -1,62 +1,104 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Cleanly installs or updates Balam Shell from the latest GitHub Release.
+    Cleanly installs or updates Balam Shell (multi-binary bundle) from the latest GitHub Release.
 .DESCRIPTION
-    Downloads balam-shell.exe and SHA256SUMS.txt from BanBalam/balam-shell,
-    verifies the SHA-256 digest, stops any running instance, replaces the
-    installed binary in %LOCALAPPDATA%\Programs\BalamShell\ without touching
-    your config.toml, deletes temporary files, and launches the updated shell.
+    Prefers balam-shell-bundle-x64.zip (containing balam-shell.exe, balam-boot.exe, balam-files.exe,
+    BalamRescue.cmd, and SHA256SUMS.txt) from BanBalam/BalamShell, falling back to balam-shell.exe
+    for legacy releases. Verifies SHA-256 digests, stops any running instance cleanly, replaces
+    installed binaries in %LOCALAPPDATA%\Programs\BalamShell\ while preserving config.toml, cleans
+    temporary files, and launches the updated shell.
 #>
 $ErrorActionPreference = 'Stop'
 
-$repo = 'BanBalam/balam-shell'
+$repo = 'BanBalam/BalamShell'
 $api = "https://api.github.com/repos/$repo/releases/latest"
 $tmp = Join-Path $env:TEMP ("balam-shell-update-" + [guid]::NewGuid().ToString('N'))
+$installDir = Join-Path $env:LOCALAPPDATA 'Programs\BalamShell'
 
 try {
     Write-Host "Checking latest Balam Shell release..." -ForegroundColor Cyan
     $headers = @{ 'User-Agent' = 'BalamShell-Installer' }
     $rel = Invoke-RestMethod -Uri $api -Headers $headers -TimeoutSec 30
+    $bundleAsset = $rel.assets | Where-Object { $_.name -eq 'balam-shell-bundle-x64.zip' } | Select-Object -First 1
     $exeAsset = $rel.assets | Where-Object { $_.name -eq 'balam-shell.exe' } | Select-Object -First 1
     $sumAsset = $rel.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
 
-    if (-not $exeAsset) {
-        throw "No balam-shell.exe asset found in release $($rel.tag_name)."
+    $targetAsset = if ($bundleAsset) { $bundleAsset } else { $exeAsset }
+    if (-not $targetAsset) {
+        throw "No Balam Shell asset found in release $($rel.tag_name)."
     }
 
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-    $exePath = Join-Path $tmp 'balam-shell.exe'
+    $dlPath = Join-Path $tmp $targetAsset.name
 
-    Write-Host "Downloading Balam Shell $($rel.tag_name)..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $exeAsset.browser_download_url -OutFile $exePath -Headers $headers -UseBasicParsing -TimeoutSec 120
+    Write-Host "Downloading $($targetAsset.name) ($($rel.tag_name))..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $targetAsset.browser_download_url -OutFile $dlPath -Headers $headers -UseBasicParsing -TimeoutSec 120
 
-    $actual = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = (Get-FileHash -Path $dlPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $expected = $null
-    if ($exeAsset.digest -and $exeAsset.digest -match '^sha256:([0-9a-fA-F]{64})$') {
+    if ($targetAsset.digest -and $targetAsset.digest -match '^sha256:([0-9a-fA-F]{64})$') {
         $expected = $Matches[1].ToLowerInvariant()
     } elseif ($sumAsset) {
         $sumText = (Invoke-WebRequest -Uri $sumAsset.browser_download_url -Headers $headers -UseBasicParsing -TimeoutSec 30).Content
-        if ($sumText -match '([0-9a-fA-F]{64})\s+\*?balam-shell\.exe') {
+        $escapedName = [regex]::Escape($targetAsset.name)
+        if ($sumText -match "([0-9a-fA-F]{64})\s+\*?$escapedName") {
             $expected = $Matches[1].ToLowerInvariant()
         }
     }
 
     if (-not $expected) {
-        throw "Could not verify SHA-256 digest for $($rel.tag_name); aborting."
+        throw "Could not verify SHA-256 digest for $($targetAsset.name); aborting."
     }
     if ($actual -ne $expected) {
         throw "SHA-256 mismatch! Expected $expected, got $actual."
     }
     Write-Host "SHA-256 verified ($actual)." -ForegroundColor Green
 
-    Write-Host "Installing cleanly (replacing previous executable, keeping settings)..." -ForegroundColor Cyan
-    $proc = Start-Process -FilePath $exePath -ArgumentList '--install' -PassThru
-    if (-not $proc.WaitForExit(30000)) {
-        throw "Installer timed out after 30 seconds."
-    }
-    if ($proc.ExitCode -ne 0) {
-        throw "Installer exited with code $($proc.ExitCode)."
+    if ($bundleAsset) {
+        $extractDir = Join-Path $tmp 'bundle'
+        Expand-Archive -Path $dlPath -DestinationPath $extractDir -Force
+
+        # Verify inner SHA256SUMS.txt for every bundled binary before copying.
+        $innerSums = Join-Path $extractDir 'SHA256SUMS.txt'
+        if (-not (Test-Path $innerSums)) {
+            throw "Bundle is missing inner SHA256SUMS.txt."
+        }
+        foreach ($line in Get-Content $innerSums) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?([^\s/\\]+)\s*$') {
+                $expHash = $Matches[1].ToLowerInvariant()
+                $fname = $Matches[2]
+                $fpath = Join-Path $extractDir $fname
+                if (-not (Test-Path $fpath)) { throw "Missing bundled file: $fname" }
+                $gotHash = (Get-FileHash -Path $fpath -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($gotHash -ne $expHash) { throw "Inner SHA-256 mismatch for $fname" }
+            }
+        }
+
+        $installedShell = Join-Path $installDir 'balam-shell.exe'
+        if (Test-Path $installedShell) {
+            Start-Process -FilePath $installedShell -ArgumentList '--quit' -Wait -NoNewWindow -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 600
+        }
+
+        New-Item -ItemType Directory -Force -Path $installDir | Out-Null
+        foreach ($bin in @('balam-shell.exe', 'balam-boot.exe', 'balam-files.exe', 'BalamRescue.cmd')) {
+            $src = Join-Path $extractDir $bin
+            if (Test-Path $src) {
+                Copy-Item -Path $src -Destination (Join-Path $installDir $bin) -Force
+            }
+        }
+        Write-Host "Installed multi-binary bundle cleanly (settings preserved)." -ForegroundColor Cyan
+        Start-Process -FilePath (Join-Path $installDir 'balam-shell.exe')
+    } else {
+        Write-Host "Installing cleanly (replacing previous executable, keeping settings)..." -ForegroundColor Cyan
+        $proc = Start-Process -FilePath $dlPath -ArgumentList '--install' -PassThru
+        if (-not $proc.WaitForExit(30000)) {
+            throw "Installer timed out after 30 seconds."
+        }
+        if ($proc.ExitCode -ne 0) {
+            throw "Installer exited with code $($proc.ExitCode)."
+        }
     }
 
     Write-Host "Balam Shell $($rel.tag_name) is installed and running." -ForegroundColor Green
