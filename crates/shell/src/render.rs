@@ -236,6 +236,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             demo_downloads(st);
             What::Widget(Island::Downloads)
         }
+        "panel-call" => {
+            demo_call(st);
+            What::Widget(Island::Call)
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-file" => What::Menu(Menu::File(r"C:\Users\Ada\Documents\Project\report.pdf".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
@@ -261,6 +265,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "downloads" => {
                         demo_downloads(st);
                         st.cfg.bar.downloads_island = smooth_core::config::ReactivePlacement::Notch;
+                    }
+                    "call" => {
+                        demo_call(st);
+                        st.cfg.bar.call_island = smooth_core::config::ReactivePlacement::Notch;
                     }
                     "volume" => st.volume_until = Some(soon),
                     "app-volume" => {
@@ -464,6 +472,14 @@ fn demo_downloads(st: &mut State) {
             updated_ms: 1000,
         },
     ];
+}
+
+fn demo_call(st: &mut State) {
+    let now = os::util::now();
+    st.sound.call =
+        Some(os::audio::CallSession { exe: r"C:\Users\Ada\AppData\Local\Discord\Discord.exe".into(), name: "Discord".into(), pid: 4242, app_muted: false, started_at: now - (12 * 60 + 34) });
+    st.sound.meters = (0.58, 0.42);
+    st.sound.mic_muted = false;
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
@@ -717,7 +733,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFini
         muted: false,
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
+        input_device: "m1".into(),
+        inputs: vec![dev("m1", "USB Microphone", false), dev("m2", "Headset Mic", true)],
+        mic_muted: false,
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
+        call: None,
+        meters: (0.0, 0.0),
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };

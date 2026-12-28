@@ -148,6 +148,10 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 let first = st.downloads.first()?;
                 (format!("{} ({})", first.title, first.source.label()), Act::Toggle(What::Widget(Island::Downloads)))
             }
+            Pill::Call => {
+                let call = st.sound.call.as_ref()?;
+                (call.name.clone(), Act::Toggle(What::Widget(Island::Call)))
+            }
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -532,6 +536,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             downloads_compact(f, st, 1.0);
             return;
         }
+        Island::Call => {
+            call_compact(f, st, 1.0);
+            return;
+        }
         _ => {}
     }
     f.gap(14.0);
@@ -811,6 +819,7 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(20.0 * k);
         }
         Pill::Downloads => downloads_compact(f, st, k),
+        Pill::Call => call_compact(f, st, k),
         Pill::Code => {
             let Some(kcode) = &st.code else { return };
             f.gap(18.0 * k);
@@ -1051,6 +1060,7 @@ fn notch_pill(f: &mut Flow, st: &State) {
             f.gap(14.0 * k);
         }
         Pill::Downloads => downloads_compact(f, st, k),
+        Pill::Call => call_compact(f, st, k),
         Pill::Code => {
             let Some(kcode) = &st.code else { return };
             f.gap(14.0 * k);
@@ -1157,6 +1167,48 @@ fn downloads_compact(f: &mut Flow, st: &State, k: f32) {
     f.gap(8.0 * k);
     f.sized(&label, "100%", 13.0 * k, 600, c.text);
     f.gap(14.0 * k);
+}
+
+fn call_compact(f: &mut Flow, st: &State, k: f32) {
+    let c = f.c;
+    let Some(call) = st.sound.call.as_ref() else { return };
+    let muted_mic = super::call::mic_muted(st);
+    let muted_snd = super::call::sound_off(st);
+    let elapsed = super::call::duration_text(call.started_at, utc(st));
+    let key = super::call::call_icon_key(st, call);
+    let icon_s = (22.0 * k).round();
+    f.gap(10.0 * k);
+    f.add(icon_s, |ui, r| {
+        let ir = r.center(icon_s, icon_s);
+        if st.icon(&key).is_some() {
+            ui.picture(&IconRef::App(key), ir);
+        } else {
+            ui.p.fill(ir, 6.0 * k, c.accent.alpha(0.26));
+            let letter = call.name.chars().next().unwrap_or('C').to_uppercase().to_string();
+            ui.center(&letter, ir, 11.5 * k, 700, c.accent);
+        }
+    });
+    f.gap(8.0 * k);
+    let like = if elapsed.len() > 5 { "0:00:00" } else { "00:00" };
+    f.sized(&elapsed, like, 13.0 * k, 600, c.good);
+    f.gap(8.0 * k);
+    let btn_d = (24.0 * k).round();
+    let circle_btn = |f: &mut Flow, gl: char, label: &str, active_red: bool, act: Act| {
+        f.add(btn_d + 2.0 * k, |ui, r| {
+            let b = r.center(btn_d, btn_d);
+            let (bg, fg) = if active_red { (c.bad, Color::WHITE) } else { (c.track, c.text) };
+            ui.p.fill(b, btn_d * 0.5, bg);
+            ui.p.icon(gl, b, 11.5 * k, fg);
+            let s = ui.spot(b, label, btn_d * 0.5, act);
+            if active_red {
+                s.role = Role::Toggle(true);
+            }
+        });
+    };
+    circle_btn(f, if muted_mic { g::MIC_OFF } else { g::MIC }, tr("Mic"), muted_mic, Act::CallToggleMic);
+    f.gap(4.0 * k);
+    circle_btn(f, if muted_snd { g::MUTE } else { g::VOLUME[2] }, tr("Sound"), muted_snd, Act::CallToggleSound);
+    f.gap(8.0 * k);
 }
 
 /// `482913` → `482 913`.

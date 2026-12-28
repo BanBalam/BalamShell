@@ -127,6 +127,7 @@ struct Passing {
 
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
+    pub discord: Sender<os::discord_rpc::Cmd>,
     pub downloads: Sender<os::downloads::Cmd>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
@@ -298,6 +299,7 @@ impl App {
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
+            discord: os::discord_rpc::start(link.post(Msg::Discord)),
             downloads: os::downloads::start(link.post(Msg::Downloads)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
@@ -571,11 +573,12 @@ impl App {
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
         let running_sw = self.st.stopwatch.as_ref().is_some_and(|s| s.running);
+        let active_call = self.st.sound.call.is_some() && self.st.cfg.bar.call_island != smooth_core::config::ReactivePlacement::Off;
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if running_sw || (home && playing) {
+        } else if running_sw || active_call || (home && playing) {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -600,7 +603,9 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+                self.dirty |= topic::TIMER
+                    | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 }
+                    | if self.st.sound.call.is_some() { topic::PILL | topic::SOUND } else { 0 };
             }
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -1033,21 +1038,38 @@ impl App {
                 if !mine && st.sound != s {
                     let endpoints_changed = st.sound.devices != s.devices;
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
+                    let call_changed = st.sound.call != s.call || st.sound.mic_muted != s.mic_muted;
+                    let discord_started = s.call.as_ref().is_some_and(crate::views::call::is_discord_call) && !st.sound.call.as_ref().is_some_and(crate::views::call::is_discord_call);
+                    let call_ended = s.call.is_none() && st.sound.call.is_some();
                     if let Some(av) = &mut st.app_volume {
                         if let Some(ses) = s.sessions.iter().find(|x| x.exe.eq_ignore_ascii_case(&av.exe)) {
                             av.volume = if ses.muted { 0.0 } else { ses.volume };
                             self.dirty |= topic::PILL;
                         }
                     }
+                    let bt_on = st.net.bluetooth == Some(true);
+                    let discord_connect = discord_started && st.discord.saved && !st.discord.connected;
                     st.sound = s;
-                    self.dirty |= topic::SOUND;
-                    if endpoints_changed && st.net.bluetooth == Some(true) {
+                    self.dirty |= topic::SOUND | if call_changed { topic::PILL } else { 0 };
+                    if discord_connect {
+                        let _ = self.to.discord.send(os::discord_rpc::Cmd::EnsureConnected);
+                    }
+                    if call_ended && self.panel() == Some(&What::Widget(Island::Call)) {
+                        self.close(false);
+                    }
+                    if endpoints_changed && bt_on {
                         // Event-driven Bluetooth state sync via IMMNotificationClient (zero polling).
                         let _ = self.to.net.send(net::Cmd::Devices);
                     }
                     if turned && self.bubble.1.volume(Instant::now()) {
                         self.instead_of_bubble();
                     }
+                }
+            }
+            Msg::Discord(status) => {
+                if st.discord != status {
+                    st.discord = status;
+                    self.dirty |= topic::PILL | topic::SOUND | topic::VIEW;
                 }
             }
             Msg::Downloads(list) => {
@@ -2038,6 +2060,7 @@ impl App {
         self.st.mixer = false;
         let watch = matches!(w, What::Quick(Quick::Sound));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
+        let _ = self.to.audio.send(audio::Cmd::CallPanelOpen(matches!(w, What::Widget(Island::Call))));
         match w {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
@@ -2118,6 +2141,7 @@ impl App {
             self.set(|c| c.general.welcomed = true);
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
+        let _ = self.to.audio.send(audio::Cmd::CallPanelOpen(false));
         self.focus = None;
         self.shown.sheet_dragging = false;
         self.soft = false;

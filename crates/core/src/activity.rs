@@ -258,6 +258,106 @@ pub fn clean_download_name(filename: &str) -> String {
     sanitize_text(name, 120)
 }
 
+/// Pure JSON codecs for the optional local Discord RPC protocol (`\\.\pipe\discord-ipc-0`).
+pub mod discord {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+    pub struct StoredAuth {
+        pub client_id: String,
+        pub access_token: String,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct RpcReply {
+        pub is_error: bool,
+        pub access_token: Option<String>,
+        pub code: Option<String>,
+        pub mute: Option<bool>,
+        pub deaf: Option<bool>,
+        pub data_present: bool,
+    }
+
+    pub fn encode_auth(auth: &StoredAuth) -> Option<Vec<u8>> {
+        serde_json::to_vec(auth).ok()
+    }
+
+    pub fn decode_auth(bytes: &[u8]) -> Option<StoredAuth> {
+        serde_json::from_slice(bytes).ok()
+    }
+
+    pub fn handshake(client_id: &str) -> String {
+        serde_json::json!({ "v": 1, "client_id": client_id }).to_string()
+    }
+
+    pub fn authenticate(nonce: u64, access_token: &str) -> String {
+        serde_json::json!({
+            "cmd": "AUTHENTICATE",
+            "args": { "access_token": access_token },
+            "nonce": format!("balam-{nonce}"),
+        })
+        .to_string()
+    }
+
+    pub fn authorize(nonce: u64, client_id: &str) -> String {
+        serde_json::json!({
+            "cmd": "AUTHORIZE",
+            "args": {
+                "client_id": client_id,
+                "scopes": ["rpc", "rpc.voice.read", "rpc.voice.write"],
+            },
+            "nonce": format!("balam-{nonce}"),
+        })
+        .to_string()
+    }
+
+    pub fn get_voice_settings(nonce: u64) -> String {
+        serde_json::json!({ "cmd": "GET_VOICE_SETTINGS", "args": {}, "nonce": format!("balam-{nonce}") }).to_string()
+    }
+
+    pub fn get_selected_voice_channel(nonce: u64) -> String {
+        serde_json::json!({ "cmd": "GET_SELECTED_VOICE_CHANNEL", "args": {}, "nonce": format!("balam-{nonce}") }).to_string()
+    }
+
+    pub fn set_voice_settings(nonce: u64, mute: Option<bool>, deaf: Option<bool>) -> String {
+        let mut args = serde_json::Map::new();
+        if let Some(m) = mute {
+            args.insert("mute".into(), serde_json::Value::Bool(m));
+        }
+        if let Some(d) = deaf {
+            args.insert("deaf".into(), serde_json::Value::Bool(d));
+        }
+        serde_json::json!({
+            "cmd": "SET_VOICE_SETTINGS",
+            "args": args,
+            "nonce": format!("balam-{nonce}"),
+        })
+        .to_string()
+    }
+
+    pub fn hang_up(nonce: u64) -> String {
+        serde_json::json!({
+            "cmd": "SELECT_VOICE_CHANNEL",
+            "args": { "channel_id": serde_json::Value::Null },
+            "nonce": format!("balam-{nonce}"),
+        })
+        .to_string()
+    }
+
+    pub fn parse_reply(raw: &str) -> Option<RpcReply> {
+        let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let data = v.get("data");
+        Some(RpcReply {
+            is_error: v.get("evt").and_then(|e| e.as_str()) == Some("ERROR"),
+            access_token: data.and_then(|d| d.get("access_token")).and_then(|s| s.as_str()).map(String::from),
+            code: data.and_then(|d| d.get("code")).and_then(|s| s.as_str()).map(String::from),
+            mute: data.and_then(|d| d.get("mute")).and_then(|b| b.as_bool()),
+            deaf: data.and_then(|d| d.get("deaf")).and_then(|b| b.as_bool()),
+            data_present: data.is_some_and(|d| !d.is_null()),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -312,6 +312,18 @@ fn rows(l: &mut List, p: Page) {
                 "",
                 picks!(cfg.bar.call_island, bar.call_island; tr("Notch") => ReactivePlacement::Notch, tr("Bar bubble") => ReactivePlacement::BarBubble, tr("Off") => ReactivePlacement::Off),
             );
+            let discord_sub = if st.discord.connected && st.discord.authorized {
+                tr("Connected")
+            } else if let Some(err) = &st.discord.error {
+                err.as_str()
+            } else {
+                tr("Optional local voice sync via encrypted DPAPI token")
+            };
+            if st.discord.saved || st.discord.connected {
+                l.button(tr("Discord RPC"), discord_sub, tr("Disconnect Discord"), Act::DiscordDisconnect);
+            } else {
+                l.button(tr("Discord RPC"), discord_sub, tr("Connect Discord"), Act::DiscordConnect);
+            }
             l.note(tr("Drag islands along the bar to arrange them."));
             if !cfg.bar.places.is_empty() || !cfg.bar.locked.is_empty() {
                 l.button(

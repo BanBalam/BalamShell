@@ -223,6 +223,13 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    InputDevice(String),
+    CallToggleMic,
+    CallToggleSound,
+    CallOpenApp,
+    CallHangUp,
+    DiscordConnect,
+    DiscordDisconnect,
     Mixer,
     Mute,
     MuteApp(String, bool),
@@ -395,6 +402,7 @@ pub enum Pill {
         volume: f32,
     },
     Volume,
+    Call,
     Downloads,
     Toast,
     Shot,
@@ -443,6 +451,7 @@ pub struct State {
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub sound: os::audio::Sound,
+    pub discord: os::discord_rpc::Status,
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
@@ -543,6 +552,7 @@ impl State {
             players: vec![],
             cover: None,
             sound: Default::default(),
+            discord: Default::default(),
             mixer: false,
             net: Default::default(),
             battery: None,
@@ -699,6 +709,8 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.cfg.bar.call_island == smooth_core::config::ReactivePlacement::Notch && self.sound.call.is_some() {
+            Pill::Call
         } else if self.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Notch && !self.downloads.is_empty() {
             Pill::Downloads
         } else if self.timer.is_some() {

@@ -331,6 +331,64 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
                 self.dirty |= topic::SOUND;
             }
+            Act::InputDevice(id) => {
+                self.st.sound.input_device.clone_from(&id);
+                let _ = self.to.audio.send(audio::Cmd::InputDevice(id));
+                self.dirty |= topic::SOUND;
+            }
+            Act::CallToggleMic => {
+                let next = !crate::views::call::mic_muted(&self.st);
+                self.st.sound.mic_muted = next;
+                let _ = self.to.audio.send(audio::Cmd::MicMute(next));
+                if self.st.discord.authorized && self.st.sound.call.as_ref().is_some_and(crate::views::call::is_discord_call) {
+                    self.st.discord.mute = Some(next);
+                    let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::SetVoiceSettings { mute: Some(next), deaf: None });
+                }
+                self.dirty |= topic::SOUND | topic::PILL;
+            }
+            Act::CallToggleSound => {
+                let next = !crate::views::call::sound_off(&self.st);
+                if let Some(call) = &mut self.st.sound.call {
+                    call.app_muted = next;
+                    let exe = call.exe.clone();
+                    let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, next));
+                } else {
+                    self.st.sound.muted = next;
+                    let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                }
+                if self.st.discord.authorized && self.st.sound.call.as_ref().is_some_and(crate::views::call::is_discord_call) {
+                    self.st.discord.deaf = Some(next);
+                    let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::SetVoiceSettings { mute: None, deaf: Some(next) });
+                }
+                self.dirty |= topic::SOUND | topic::PILL;
+            }
+            Act::CallOpenApp => {
+                if let Some(call) = self.st.sound.call.clone() {
+                    let target = self.st.wins.iter().find(|w| w.pid == call.pid || (!call.exe.is_empty() && w.exe.eq_ignore_ascii_case(&call.exe))).map(|w| w.hwnd);
+                    self.close(false);
+                    if let Some(h) = target {
+                        wins::activate(h);
+                    }
+                }
+            }
+            Act::CallHangUp => {
+                if self.st.discord.authorized && self.st.sound.call.as_ref().is_some_and(crate::views::call::is_discord_call) {
+                    let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::HangUp);
+                    self.close(false);
+                } else if let Some(call) = self.st.sound.call.clone() {
+                    let target = self.st.wins.iter().find(|w| w.pid == call.pid || (!call.exe.is_empty() && w.exe.eq_ignore_ascii_case(&call.exe))).map(|w| w.hwnd);
+                    self.close(false);
+                    if let Some(h) = target {
+                        wins::activate(h);
+                    }
+                }
+            }
+            Act::DiscordConnect => {
+                let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::Connect);
+            }
+            Act::DiscordDisconnect => {
+                let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::Disconnect);
+            }
             Act::Mixer => {
                 self.st.mixer ^= true;
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));

@@ -28,6 +28,7 @@ pub enum Msg {
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Sound(os::audio::Sound),
+    Discord(os::discord_rpc::Status),
     Downloads(Vec<smooth_core::activity::Transfer>),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
