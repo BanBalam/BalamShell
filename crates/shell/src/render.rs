@@ -52,6 +52,12 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse), finish);
         let name = args.first().map_or("bar", |s| s.as_str());
+        if name == "desktop" {
+            let out = args.get(1).cloned().unwrap_or("desktop.png".into());
+            let (w, h, px) = paint_desktop(&gfx, &st, scale)?;
+            os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
+            return Ok(());
+        }
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
             let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && smooth_core::i18n::find(a).is_none() && !a.contains('=')).collect();
@@ -586,6 +592,62 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
+fn paint_desktop(gfx: &Rc<Gfx>, st: &State, scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+    use smooth_core::desktop::{DesktopEntry, DesktopLayout, EntryKind, GridPos, RECYCLE_BIN_ID};
+    let (w, h) = (1920.0f32, 1080.0f32);
+    let mut layout = DesktopLayout::default();
+    let key = DesktopLayout::monitor_key(0, 0, 1920, 1080);
+    let mut positions = std::collections::HashMap::new();
+    positions.insert(RECYCLE_BIN_ID.to_string(), GridPos { col: 0, row: 0 });
+    positions.insert("projects".to_string(), GridPos { col: 0, row: 1 });
+    positions.insert("report.pdf".to_string(), GridPos { col: 0, row: 2 });
+    positions.insert("notes-cloud.docx".to_string(), GridPos { col: 0, row: 3 });
+    positions.insert("balam-notes.lnk".to_string(), GridPos { col: 1, row: 0 });
+    layout.monitors.insert(key.clone(), positions);
+
+    let entries = vec![
+        DesktopEntry { id: RECYCLE_BIN_ID.into(), name: tr("Recycle Bin").into(), path: String::new(), kind: EntryKind::RecycleBin { full: true }, size_bytes: 0, modified_utc: 0, cloud_only: false },
+        DesktopEntry { id: "projects".into(), name: "Projects".into(), path: String::new(), kind: EntryKind::Folder, size_bytes: 0, modified_utc: 200, cloud_only: false },
+        DesktopEntry { id: "report.pdf".into(), name: "Q4-report.pdf".into(), path: String::new(), kind: EntryKind::File, size_bytes: 4096, modified_utc: 150, cloud_only: false },
+        DesktopEntry { id: "notes-cloud.docx".into(), name: "Design-Sync.docx".into(), path: String::new(), kind: EntryKind::File, size_bytes: 12000, modified_utc: 180, cloud_only: true },
+        DesktopEntry { id: "balam-notes.lnk".into(), name: "Balam Notes".into(), path: String::new(), kind: EntryKind::Shortcut, size_bytes: 1024, modified_utc: 190, cloud_only: false },
+    ];
+    let mut selected = std::collections::HashSet::new();
+    selected.insert("projects".into());
+    let area = views::desktop::icon_area(w, h);
+    let args = views::desktop::PaintArgs {
+        wallpaper: st.wallpaper.as_ref(),
+        area,
+        layout: &layout,
+        monitor_key: &key,
+        entries: &entries,
+        selected: &selected,
+        hovered: Some(2),
+        lasso: None,
+        drag_target: None,
+        renaming: None,
+    };
+    let sh = &gfx.shared;
+    let mut ctx = Ctx { apps: 10, monitor: 1, w, h };
+    let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
+    let px = gfx.offscreen(pw, ph, scale, |p| {
+        views::desktop::draw(p, st, &args);
+        let all = crate::layout::islands(st, sh, &mut ctx, None);
+        for (i, r) in all {
+            let what = What::Island(i);
+            glass(p, st, r, views::radius(&what, r.h));
+            view(p, st, ctx, &what, r);
+        }
+        // Also render the circular Desktop context menu to verify visual harmony on the desktop canvas.
+        let menu = What::Menu(Menu::Desktop);
+        let ms = views::size(st, sh, ctx, &menu);
+        let mr = rect(420.0, 220.0, ms.0, ms.1);
+        glass(p, st, mr, views::radius(&menu, mr.h));
+        view(p, st, ctx, &menu, mr);
+    })?;
+    Ok((pw, ph, px))
+}
+
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };

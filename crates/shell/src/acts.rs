@@ -476,6 +476,19 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::RunCommand(raw, admin) => {
+                let cmd = raw.trim().to_string();
+                if !cmd.is_empty() {
+                    self.expect();
+                    self.close(false);
+                    util::thread("run-cmd", move || {
+                        let (prog, args) = split_command_line(&cmd);
+                        if !util::run(&prog, &args, admin) {
+                            util::open(&cmd);
+                        }
+                    });
+                }
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
@@ -503,10 +516,66 @@ impl App {
             Act::FileDelete(p) => {
                 self.close(false);
                 if !self.run.hands_off {
+                    let link = self.link.clone();
                     util::thread("recycle", move || {
                         util::recycle(&p);
+                        link.send(jobs::Msg::DesktopChanged);
                     });
                 }
+            }
+            Act::OpenSubmenu(m) => {
+                self.open_menu(What::Menu(m), at.monitor, at.x, at.y);
+            }
+            Act::DesktopToggleIcons => {
+                self.desktop.toggle_show_icons();
+                self.st.desktop_show_icons = self.desktop.layout.show_icons;
+            }
+            Act::DesktopIconSize(size) => {
+                self.desktop.set_icon_size(size);
+                self.st.desktop_icon_size = size;
+            }
+            Act::DesktopSort(by) => {
+                self.desktop.sort(by);
+            }
+            Act::DesktopRefresh => {
+                jobs::desktop_scan(&self.link);
+            }
+            Act::DesktopNewFolder => {
+                if let Some(created) = smooth_platform::desktop_fs::create_new_folder(tr("New folder")) {
+                    self.desktop.set_entries(smooth_platform::desktop_fs::scan_desktop());
+                    self.desktop.begin_rename_path(&created.to_string_lossy());
+                }
+            }
+            Act::DesktopNewText => {
+                if let Some(created) = smooth_platform::desktop_fs::create_new_text_file(tr("New Text Document")) {
+                    self.desktop.set_entries(smooth_platform::desktop_fs::scan_desktop());
+                    self.desktop.begin_rename_path(&created.to_string_lossy());
+                }
+            }
+            Act::DesktopRename(path) => {
+                self.desktop.begin_rename_path(&path);
+            }
+            Act::DesktopCompress(path) => {
+                let link = self.link.clone();
+                util::thread("zip", move || {
+                    let _ = smooth_platform::desktop_fs::compress_to_zip(&path);
+                    link.send(jobs::Msg::DesktopChanged);
+                });
+            }
+            Act::DesktopProperties(path) => {
+                util::thread("props", move || {
+                    smooth_platform::desktop_fs::show_properties(&path);
+                });
+            }
+            Act::RecycleOpen => {
+                util::thread("recycle-open", smooth_platform::desktop_fs::open_recycle_bin);
+            }
+            Act::RecycleEmpty => {
+                let link = self.link.clone();
+                util::thread("recycle-empty", move || {
+                    smooth_platform::desktop_fs::empty_recycle_bin();
+                    link.send(jobs::Msg::DesktopChanged);
+                });
             }
             Act::Town(t) => {
                 self.st.drafts.insert(Field::Town, TextBox::default());
@@ -833,5 +902,19 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+/// Splits a Win+R command line into `(program_or_target, args)`, preserving quoted paths.
+fn split_command_line(raw: &str) -> (String, String) {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            return (rest[..end].to_string(), rest[end + 1..].trim().to_string());
+        }
+    }
+    match s.split_once(char::is_whitespace) {
+        Some((prog, args)) => (prog.to_string(), args.trim().to_string()),
+        None => (s.to_string(), String::new()),
     }
 }

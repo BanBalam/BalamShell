@@ -71,6 +71,9 @@ pub enum Msg {
     /// A small picture of the desktop, its zone colour/luminance sample, and blurred ones for glass, by screen.
     Wallpaper(Pixels, smooth_core::color::WallpaperSample, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
+    DesktopChanged,
+    DesktopEntries(Vec<smooth_core::desktop::DesktopEntry>),
+    DesktopWallpapers(Vec<(isize, Pixels)>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -331,6 +334,28 @@ pub fn recent(link: &Link) {
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
+}
+
+pub fn desktop_scan(link: &Link) {
+    let link = link.clone();
+    thread("desktop-scan", move || {
+        link.send(Msg::DesktopEntries(os::desktop_fs::scan_desktop()));
+    });
+}
+
+/// Loads full-resolution monitor wallpapers for the Balam Desktop surfaces.
+pub fn desktop_wallpapers(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>) {
+    let link = link.clone();
+    thread("desktop-walls", move || {
+        let walls = screens
+            .into_iter()
+            .map(|(id, x, y, w, h)| {
+                let pic = os::wallpaper::current(x + w / 2, y + h / 2);
+                (id, os::wallpaper::pixels(&pic, w.max(1) as u32, h.max(1) as u32))
+            })
+            .collect();
+        link.send(Msg::DesktopWallpapers(walls));
+    });
 }
 
 static QUERY: AtomicU64 = AtomicU64::new(0);

@@ -286,7 +286,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 }
 
 pub const CLASS: PCWSTR = w!("SmoothShell");
+pub const DESKTOP_CLASS: PCWSTR = w!("BalamDesktop");
 const HOST: PCWSTR = w!("SmoothShellHost");
+
+unsafe extern "system" fn desktop_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if m == WM_WINDOWPOSCHANGING && l.0 != 0 {
+            let pos = &mut *(l.0 as *mut WINDOWPOS);
+            pos.hwndInsertAfter = HWND_BOTTOM;
+            pos.flags &= !SWP_NOZORDER;
+        }
+        proc(h, m, w, l)
+    }
+}
 
 pub fn register() -> Result<()> {
     unsafe {
@@ -297,6 +309,11 @@ pub fn register() -> Result<()> {
             if RegisterClassW(&wc) == 0 {
                 return Err(Error::from_thread());
             }
+        }
+        let wc_desk =
+            WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(desktop_proc), hInstance: hi.into(), lpszClassName: DESKTOP_CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
+        if RegisterClassW(&wc_desk) == 0 {
+            return Err(Error::from_thread());
         }
         Ok(())
     }
@@ -344,6 +361,18 @@ pub fn show_window(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
         let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
         mark_overlay(show);
         Ok(id(show))
+    }
+}
+
+/// Bottom-anchored desktop canvas window for one monitor (immune to Alt+Tab and Win+D).
+pub fn desktop_window(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let win = CreateWindowExW(ex, DESKTOP_CLASS, w!(""), WS_POPUP | WS_CLIPSIBLINGS, x, y, w, h, None, None, Some(hi.into()), None)?;
+        mark_overlay(win);
+        let _ = SetWindowPos(win, Some(HWND_BOTTOM), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        Ok(id(win))
     }
 }
 /// A pair of windows for one screen: one covering it that shows things and lets every click through,

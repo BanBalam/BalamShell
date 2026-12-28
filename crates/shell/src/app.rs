@@ -155,6 +155,8 @@ pub struct Run {
     pub trial: bool,
     /// Launched by `balam-boot.exe --shell-mode` as the active user shell.
     pub shell_mode: bool,
+    /// Render the Balam Desktop canvas in safe/trial mode for previewing without logging off.
+    pub desktop_preview: bool,
     /// Never take the keyboard; for automatic checks.
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
@@ -171,6 +173,7 @@ pub struct App {
     host: isize,
     pub to: Services,
     pub screens: Vec<Overlay>,
+    pub desktop: crate::desktop::DesktopManager,
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
@@ -325,6 +328,7 @@ impl App {
             host,
             to,
             screens: vec![],
+            desktop: Default::default(),
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
@@ -381,6 +385,12 @@ impl App {
         }
         a.look();
         a.windows();
+        if a.desktop_active() {
+            a.desktop.load_initial();
+            a.st.desktop_show_icons = a.desktop.layout.show_icons;
+            a.st.desktop_icon_size = a.desktop.layout.icon_size;
+            os::desktop_fs::watch(a.link.post(|()| Msg::DesktopChanged));
+        }
         a.build()?;
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
@@ -491,6 +501,13 @@ impl App {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
+        }
+        if self.desktop_active() && self.desktop.dirty {
+            self.desktop.paint_all(&self.st);
+            let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
+            for key in wanted {
+                self.request_icon(key);
+            }
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -1184,6 +1201,9 @@ impl App {
                     st.icons.borrow_mut().retain(|id, _| id.starts_with("tray:") || keep.contains(id) || loading.contains(id));
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
+                if self.desktop_active() {
+                    self.desktop.dirty = true;
+                }
                 self.dirty |= topic::ICONS;
             }
             Msg::Apps(v) => {
@@ -1358,6 +1378,18 @@ impl App {
                 st.wallpapers = v;
                 self.dirty |= topic::WALL;
             }
+            Msg::DesktopChanged => {
+                if self.desktop_active() {
+                    jobs::desktop_scan(&self.link);
+                }
+            }
+            Msg::DesktopEntries(entries) => {
+                self.desktop.set_entries(entries);
+            }
+            Msg::DesktopWallpapers(walls) => {
+                let bmps = walls.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
+                self.desktop.set_wallpapers(bmps);
+            }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
             }),
@@ -1443,10 +1475,18 @@ impl App {
         }
         self.restyle();
     }
+    pub fn desktop_active(&self) -> bool {
+        self.run.shell_mode || self.run.desktop_preview
+    }
+
     pub fn wallpaper(&self) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
         jobs::wallpaper(&self.link, main, v);
+        if self.desktop_active() {
+            let mons = self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+            jobs::desktop_wallpapers(&self.link, mons);
+        }
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -1459,7 +1499,11 @@ impl App {
     }
     fn build(&mut self) -> Result<()> {
         self.screens.clear();
-        for m in self.monitors() {
+        let mons = self.monitors();
+        if self.desktop_active() {
+            self.desktop.rebuild(&self.gfx, &mons);
+        }
+        for m in mons {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
         }
         for s in &self.screens {

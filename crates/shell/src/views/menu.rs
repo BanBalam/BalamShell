@@ -48,6 +48,12 @@ fn quick_actions(m: &Menu) -> Vec<QuickAction> {
             QuickAction { glyph: g::EDIT, label: tr("Rename").into(), act: Act::Reveal(path.clone()), bad: false },
             QuickAction { glyph: g::DELETE, label: tr("Delete").into(), act: Act::FileDelete(path.clone()), bad: true },
         ],
+        Menu::DesktopFile(path) => vec![
+            QuickAction { glyph: g::CUT, label: tr("Cut").into(), act: Act::FileCut(path.clone()), bad: false },
+            QuickAction { glyph: g::COPY, label: tr("Copy").into(), act: Act::FileCopy(path.clone()), bad: false },
+            QuickAction { glyph: g::EDIT, label: tr("Rename").into(), act: Act::DesktopRename(path.clone()), bad: false },
+            QuickAction { glyph: g::DELETE, label: tr("Delete").into(), act: Act::FileDelete(path.clone()), bad: true },
+        ],
         _ => vec![],
     }
 }
@@ -110,6 +116,45 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
+        Menu::Desktop => vec![
+            sub(g::APPS, tr("View"), Act::OpenSubmenu(Menu::DesktopView)),
+            sub(g::DOWN, tr("Sort by"), Act::OpenSubmenu(Menu::DesktopSort)),
+            i(g::REFRESH, tr("Refresh"), Act::DesktopRefresh),
+            None,
+            sub(g::ADD, tr("New"), Act::OpenSubmenu(Menu::DesktopNew)),
+            None,
+            i(g::SCREEN, tr("Display settings"), Act::Url("ms-settings:display".into())),
+            i(g::PICTURE, tr("Personalize Windows"), Act::Url("ms-settings:personalization".into())),
+            i(g::BRUSH, tr("Personalize Balam"), Act::Open(What::Settings(Page::Look))),
+        ],
+        Menu::DesktopView => {
+            use smooth_core::desktop::IconSize;
+            vec![
+                i(if st.desktop_show_icons { g::CHECK } else { NONE }, tr("Show desktop icons"), Act::DesktopToggleIcons),
+                None,
+                i(if st.desktop_icon_size == IconSize::Small { g::CHECK } else { NONE }, tr("Small icons"), Act::DesktopIconSize(IconSize::Small)),
+                i(if st.desktop_icon_size == IconSize::Medium { g::CHECK } else { NONE }, tr("Medium icons"), Act::DesktopIconSize(IconSize::Medium)),
+                i(if st.desktop_icon_size == IconSize::Large { g::CHECK } else { NONE }, tr("Large icons"), Act::DesktopIconSize(IconSize::Large)),
+            ]
+        }
+        Menu::DesktopSort => {
+            use smooth_core::desktop::SortBy;
+            vec![
+                i(g::TEXT, tr("Name"), Act::DesktopSort(SortBy::Name)),
+                i(g::CLOCK, tr("Date"), Act::DesktopSort(SortBy::Date)),
+                i(g::DISK, tr("Size"), Act::DesktopSort(SortBy::Size)),
+                i(g::FILE, tr("Type"), Act::DesktopSort(SortBy::Kind)),
+            ]
+        }
+        Menu::DesktopNew => vec![i(g::FOLDER, tr("Folder"), Act::DesktopNewFolder), i(g::FILE, tr("Text Document"), Act::DesktopNewText)],
+        Menu::DesktopFile(path) => vec![
+            i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
+            i(g::FOLDER, tr("Open file location"), Act::Reveal(path.clone())),
+            i(g::DOWNLOAD, tr("Compress to ZIP"), Act::DesktopCompress(path.clone())),
+            None,
+            i(g::INFO, tr("Properties"), Act::DesktopProperties(path.clone())),
+        ],
+        Menu::RecycleBin => vec![i(g::WINDOW, tr("Open"), Act::RecycleOpen), None, bad(g::DELETE, tr("Empty Recycle Bin"), Act::RecycleEmpty)],
         Menu::Bar(island) => {
             let mut v = vec![];
             if st.update.newer().is_some() {

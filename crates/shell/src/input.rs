@@ -62,6 +62,9 @@ impl App {
     }
 
     pub fn input(&mut self, e: Ev) {
+        if self.desktop_active() && self.handle_desktop_input(&e) {
+            return;
+        }
         match e {
             Ev::Move(h, x, y) => self.moved(h, x, y),
             Ev::Leave(h) => {
@@ -82,6 +85,46 @@ impl App {
             Ev::Ime(ime) => self.ime(ime),
             _ => {}
         }
+    }
+
+    fn handle_desktop_input(&mut self, e: &Ev) -> bool {
+        use crate::desktop::DesktopOutcome;
+        let outcome = match *e {
+            Ev::Move(h, x, y) if self.desktop.owns(h) => self.desktop.on_move(h, x, y),
+            Ev::Press(h, b, x, y) if self.desktop.owns(h) => {
+                self.close(false);
+                self.desktop.on_press(h, b, x, y)
+            }
+            Ev::Release(h, b, ..) if self.desktop.owns(h) => self.desktop.on_release(h, b),
+            Ev::Key(k) if self.shown.panel.is_none() && self.shown.menu.is_none() && self.desktop.owns(wins::foreground()) => self.desktop.on_key(k),
+            Ev::Char(c) if self.shown.panel.is_none() && self.shown.menu.is_none() && self.desktop.renaming.is_some() => self.desktop.on_char(c),
+            _ => return false,
+        };
+        match outcome {
+            DesktopOutcome::None | DesktopOutcome::Repaint => {}
+            DesktopOutcome::OpenMenu(what, monitor, x, y) => self.open_menu(what, monitor, x, y),
+            DesktopOutcome::OpenPath(path) => {
+                util::thread("open", move || {
+                    util::open(&path);
+                });
+            }
+            DesktopOutcome::OpenRecycleBin => {
+                util::thread("recycle-open", smooth_platform::desktop_fs::open_recycle_bin);
+            }
+            DesktopOutcome::DeletePaths(paths) => {
+                if !self.run.hands_off {
+                    let link = self.link.clone();
+                    util::thread("recycle", move || {
+                        for p in paths {
+                            util::recycle(&p);
+                        }
+                        link.send(crate::jobs::Msg::DesktopChanged);
+                    });
+                }
+            }
+            DesktopOutcome::RefreshEntries => crate::jobs::desktop_scan(&self.link),
+        }
+        true
     }
 
     // The mouse.
@@ -1229,10 +1272,21 @@ impl App {
             VK_P => "DisplaySwitch.exe",
             VK_E => "explorer.exe",
             VK_R => {
-                self.close(false);
-                return util::thread("run", || {
-                    taskbar::run_dialog();
-                });
+                if !taskbar::explorer_bars().is_empty() {
+                    self.close(false);
+                    return util::thread("run", || {
+                        taskbar::run_dialog();
+                    });
+                }
+                // Explorer-free Win+R: open Balam Start directly in `run:` command mode.
+                let here = self.here();
+                self.open(What::Start, Some(here), None);
+                self.st.drafts.insert(Field::Search, TextBox::new("run: "));
+                self.set_field(Some(Field::Search));
+                self.st.results = crate::search::results(&self.st, "run: ");
+                self.st.selected = 0;
+                self.dirty |= topic::SEARCH | topic::VIEW;
+                return;
             }
             VK_D | VK_M => return self.show_desktop(),
             _ => return,

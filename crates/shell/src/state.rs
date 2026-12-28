@@ -67,6 +67,12 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
+    Desktop,
+    DesktopView,
+    DesktopSort,
+    DesktopNew,
+    DesktopFile(String),
+    RecycleBin,
     Bar(Option<Island>),
     Clock,
     Power,
@@ -244,11 +250,24 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    RunCommand(String, bool),
     Reveal(String),
     Copy(String),
     FileCut(String),
     FileCopy(String),
     FileDelete(String),
+    OpenSubmenu(Menu),
+    DesktopToggleIcons,
+    DesktopIconSize(smooth_core::desktop::IconSize),
+    DesktopSort(smooth_core::desktop::SortBy),
+    DesktopRefresh,
+    DesktopNewFolder,
+    DesktopNewText,
+    DesktopRename(String),
+    DesktopCompress(String),
+    DesktopProperties(String),
+    RecycleOpen,
+    RecycleEmpty,
     Town(Town),
     Set(Change),
     Autostart(bool),
@@ -526,6 +545,8 @@ pub struct State {
     pub system_status: os::backup::SystemStatus,
     pub startup_entries: Vec<smooth_core::boot::StartupEntry>,
     pub startup_cfg: smooth_core::boot::StartupConfig,
+    pub desktop_show_icons: bool,
+    pub desktop_icon_size: smooth_core::desktop::IconSize,
 }
 
 impl State {
@@ -620,6 +641,8 @@ impl State {
             system_status: Default::default(),
             startup_entries: vec![],
             startup_cfg: Default::default(),
+            desktop_show_icons: true,
+            desktop_icon_size: smooth_core::desktop::IconSize::Medium,
         }
     }
     pub fn today(&self) -> Date {
