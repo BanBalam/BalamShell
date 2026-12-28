@@ -499,11 +499,7 @@ mod tests {
                 }
             }
             let (a, b): (HashSet<_>, HashSet<_>) = (c.one.keys().collect(), first.one.keys().collect());
-            if l.code == "es" {
-                assert!(b.is_subset(&a), "es: missing base keys from pl: {:?}", b.difference(&a).collect::<Vec<_>>());
-            } else {
-                assert_eq!(a, b, "{}: not the same texts as {}", l.code, "pl");
-            }
+            assert_eq!(a, b, "{}: not the same texts as {}", l.code, "pl");
             let (a, b): (HashSet<_>, HashSet<_>) = (c.forms.keys().collect(), first.forms.keys().collect());
             assert_eq!(a, b, "{}: not the same forms as {}", l.code, "pl");
         }
