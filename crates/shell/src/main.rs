@@ -116,7 +116,7 @@ fn run(trial: bool) {
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
-        let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
+        let text = sanitize_crash(&format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture()));
         let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
         before(p);
     }));
@@ -131,5 +131,75 @@ fn run(trial: bool) {
             taskbar::give_back(PATIENCE);
             std::process::exit(guard::PANIC as i32);
         }
+    }
+}
+
+fn replace_ignore_case(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return text.to_string();
+    }
+    let target: Vec<String> = needle.chars().map(|c| c.to_lowercase().collect()).collect();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    if target.len() > chars.len() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let (mut i, mut last) = (0, 0);
+    while i + target.len() <= chars.len() {
+        let matches = target.iter().enumerate().all(|(k, t)| chars[i + k].1.to_lowercase().eq(t.chars()));
+        if matches {
+            out.push_str(&text[last..chars[i].0]);
+            out.push_str(replacement);
+            i += target.len();
+            last = chars.get(i).map_or(text.len(), |&(b, _)| b);
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+fn sanitize_crash_with(text: &str, user_profile: Option<&str>, username: Option<&str>, computer_name: Option<&str>) -> String {
+    let mut out = text.to_string();
+    // Replace USERPROFILE before USERNAME so full profile paths collapse to <USER> instead of leaking C:\Users\.
+    if let Some(profile) = user_profile.map(|s| s.trim_end_matches(['\\', '/'])).filter(|s| !s.is_empty()) {
+        out = replace_ignore_case(&out, profile, "<USER>");
+        let slash = profile.replace('\\', "/");
+        if slash != profile {
+            out = replace_ignore_case(&out, &slash, "<USER>");
+        }
+    }
+    if let Some(user) = username.filter(|s| !s.is_empty()) {
+        out = replace_ignore_case(&out, user, "<USER>");
+    }
+    if let Some(host) = computer_name.filter(|s| !s.is_empty()) {
+        out = replace_ignore_case(&out, host, "<HOST>");
+    }
+    out
+}
+
+fn sanitize_crash(text: &str) -> String {
+    let env = |k| std::env::var(k).ok();
+    sanitize_crash_with(text, env("USERPROFILE").as_deref(), env("USERNAME").as_deref(), env("COMPUTERNAME").as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_crash_with;
+
+    #[test]
+    fn sanitizes_profile_username_and_host() {
+        let raw = "panic at C:\\Users\\Alice\\AppData\\Local\\BalamShell\\config.toml\nuri: file:///c:/users/alice/docs\nuser=ALICE host=WORKSTATION-01 (workstation-01)\n";
+        let clean = sanitize_crash_with(raw, Some(r"C:\Users\Alice\"), Some("Alice"), Some("WORKSTATION-01"));
+        assert_eq!(clean, "panic at <USER>\\AppData\\Local\\BalamShell\\config.toml\nuri: file:///<USER>/docs\nuser=<USER> host=<HOST> (<HOST>)\n");
+        assert!(!clean.to_lowercase().contains("alice"));
+        assert!(!clean.to_lowercase().contains("workstation-01"));
+    }
+
+    #[test]
+    fn ignores_empty_or_missing_env_values() {
+        let raw = "Balam Shell 0.6.9\npanic at crates/shell/src/main.rs:1\n";
+        assert_eq!(sanitize_crash_with(raw, None, Some(""), None), raw);
     }
 }

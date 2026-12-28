@@ -1,3 +1,24 @@
+# Build outputs
 /target/
 *.pdb
 /out/
+
+# Secrets & credentials
+.env*
+*.key
+*.pem
+*.pfx
+*.secret*
+*.dpapi
+discord_auth*
+
+# Local test configs & runtime state
+config.toml
+!.cargo/config.toml
+crash*.txt
+crash-update.log
+balam-backup.json
+iconcache.bin
+fileindex.bin
+desktop.json
+startup.toml

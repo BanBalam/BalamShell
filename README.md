@@ -5,7 +5,7 @@
 <p><strong>Liquid Glass native desktop shell for Windows 11, written in pure Rust.</strong></p>
 
 <p>
-  <a href="https://github.com/BanBalam/balam-shell/releases/latest"><img src="https://img.shields.io/github/v/release/BanBalam/balam-shell?style=flat-square&color=0ea5e9&label=Release" alt="Latest release"></a>
+  <a href="https://github.com/BanBalam/BalamShell/releases/latest"><img src="https://img.shields.io/github/v/release/BanBalam/BalamShell?style=flat-square&color=0ea5e9&label=Release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/Windows%2011-x64-0284c7?style=flat-square" alt="Windows 11 x64">
   <img src="https://img.shields.io/badge/Rust-1.90%2B-10b981?style=flat-square" alt="Rust 1.90+">
   <img src="https://img.shields.io/badge/Binary-4.4%20MB-f59e0b?style=flat-square" alt="4.4 MB binary">
@@ -17,16 +17,16 @@
   <a href="#gallery"><strong>Gallery</strong></a> ·
   <a href="#features"><strong>Features</strong></a> ·
   <a href="#configuration"><strong>Configuration</strong></a> ·
-  <a href="https://github.com/BanBalam/balam-shell/releases/download/v0.6.3/balam-shell-promo.mp4"><strong>Watch 1080p 60fps Video</strong></a>
+  <a href="https://github.com/BanBalam/BalamShell/releases/download/v0.6.3/balam-shell-promo.mp4"><strong>Watch 1080p 60fps Video</strong></a>
 </p>
 
 <br>
 
-<a href="https://github.com/BanBalam/balam-shell/releases/download/v0.6.3/balam-shell-promo.mp4">
+<a href="https://github.com/BanBalam/BalamShell/releases/download/v0.6.3/balam-shell-promo.mp4">
   <img src="docs/images/demo.webp" width="100%" alt="Balam Shell animated preview: Hybrid Liquid Glass desktop, top Dynamic Island notch, magnifying dock, multi-monitor window drag, and adaptive wallpapers">
 </a>
 
-<p><sub>Click the preview above to watch the full <strong>1080p 60fps launch video with audio</strong> (<a href="https://github.com/BanBalam/balam-shell/releases/download/v0.6.3/balam-shell-promo.mp4">balam-shell-promo.mp4</a>).</sub></p>
+<p><sub>Click the preview above to watch the full <strong>1080p 60fps launch video with audio</strong> (<a href="https://github.com/BanBalam/BalamShell/releases/download/v0.6.3/balam-shell-promo.mp4">balam-shell-promo.mp4</a>).</sub></p>
 
 </div>
 
@@ -88,12 +88,12 @@ No Rust toolchain required. Works on **Windows 11 x64**.
 Run in PowerShell to install fresh or cleanly update an existing copy. It downloads the latest release, verifies the **SHA-256** digest, replaces the old `.exe`, keeps your `config.toml` and pins, cleans up temporary files, and restarts Balam Shell automatically:
 
 ```powershell
-irm https://raw.githubusercontent.com/BanBalam/balam-shell/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/BanBalam/BalamShell/main/install.ps1 | iex
 ```
 
 ### Manual Download from GitHub Releases
 
-Grab `balam-shell.exe` (and `SHA256SUMS.txt`) from [**Releases**](https://github.com/BanBalam/balam-shell/releases/latest):
+Grab `balam-shell.exe` (and `SHA256SUMS.txt`) from [**Releases**](https://github.com/BanBalam/BalamShell/releases/latest):
 
 ```powershell
 # 1. Try safely alongside your normal Windows taskbar first (changes nothing)
@@ -213,8 +213,8 @@ Measured live on Windows 11 x64 with dual 1080p monitors:
 Requires **Rust (`>= 1.90`)** and **Visual Studio 2022 C++ Build Tools + Windows 11 SDK**.
 
 ```powershell
-git clone https://github.com/BanBalam/balam-shell.git
-cd balam-shell
+git clone https://github.com/BanBalam/BalamShell.git
+cd BalamShell
 
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings

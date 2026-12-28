@@ -1,0 +1,32 @@
+name: Feature request
+description: Propose a new feature or improvement for Balam Shell
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Balam Shell prioritizes native Win32/Direct2D performance, 0% idle CPU, minimal dependencies, and strict security boundaries.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow or pain point does this address?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, UI, or configuration change you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives & constraints (optional)
+      description: Any alternatives considered, performance/memory trade-offs, or Windows API notes.
+    validations:
+      required: false
