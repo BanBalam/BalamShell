@@ -12,12 +12,14 @@ use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::util::{data_dir, hwnd, thread, to_local};
 use smooth_platform::Post;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
@@ -103,22 +105,52 @@ impl Link {
     }
 }
 
-/// Loads pictures on a single dedicated worker thread to keep idle COM/WIC memory minimal.
-pub struct Loader(Sender<(String, Option<isize>)>);
+#[derive(Default)]
+struct IconQueue {
+    items: VecDeque<(String, Option<isize>)>,
+}
+impl IconQueue {
+    fn push(&mut self, key: String, window: Option<isize>) {
+        // Deduplicate and prioritise the most recently visible icon (LIFO) so scrolling Start never stalls behind off-screen tiles.
+        if let Some(at) = self.items.iter().position(|(k, _)| *k == key) {
+            self.items.remove(at);
+        }
+        self.items.push_front((key, window));
+    }
+    fn pop(&mut self) -> Option<(String, Option<isize>)> {
+        self.items.pop_front()
+    }
+}
+
+/// Loads pictures on a single dedicated STA worker thread (required by `IShellItemImageFactory`
+/// and `IExtractIconW` for Store/UWP and Shell icon handlers) with LIFO deduplication.
+pub struct Loader(Arc<(Mutex<IconQueue>, Condvar)>);
 impl Loader {
     pub fn new(link: &Link) -> Loader {
-        let (tx, rx) = channel::<(String, Option<isize>)>();
+        let queue = Arc::new((Mutex::new(IconQueue::default()), Condvar::new()));
+        let worker = queue.clone();
         let link = link.clone();
-        thread("pictures", move || {
-            while let Ok((key, window)) = rx.recv() {
-                let p = crate::icons::load(&key, window);
-                link.send(Msg::Icon(key, p));
+        let _ = std::thread::Builder::new().name("pictures".into()).stack_size(256 * 1024).spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            loop {
+                let next = {
+                    let mut guard = worker.0.lock().unwrap();
+                    while guard.items.is_empty() {
+                        guard = worker.1.wait(guard).unwrap();
+                    }
+                    guard.pop()
+                };
+                if let Some((key, window)) = next {
+                    let p = crate::icons::load(&key, window);
+                    link.send(Msg::Icon(key, p));
+                }
             }
         });
-        Loader(tx)
+        Loader(queue)
     }
     pub fn load(&self, key: String, window: Option<isize>) {
-        let _ = self.0.send((key, window));
+        self.0 .0.lock().unwrap().push(key, window);
+        self.0 .1.notify_one();
     }
 }
 
@@ -541,4 +573,23 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod loader_tests {
+    use super::*;
+
+    #[test]
+    fn icon_queue_deduplicates_and_prioritizes_visible_items() {
+        let mut q = IconQueue::default();
+        q.push("a".into(), None);
+        q.push("b".into(), None);
+        q.push("c".into(), None);
+        // Re-requesting an earlier visible item moves it to the front without duplicating it.
+        q.push("a".into(), Some(42));
+        assert_eq!(q.pop(), Some(("a".into(), Some(42))));
+        assert_eq!(q.pop(), Some(("c".into(), None)));
+        assert_eq!(q.pop(), Some(("b".into(), None)));
+        assert_eq!(q.pop(), None);
+    }
 }

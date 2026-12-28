@@ -46,6 +46,10 @@ pub struct Cargo {
 
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(st: &State, w: &What) -> Option<Island> {
+    // Keep Start floating above the bottom Apps dock instead of attaching it to the top notch edge.
+    if matches!(w, What::Start) && layout::notch_active(st) {
+        return None;
+    }
     if st.cfg.bar.floating_panels && !(layout::notch_active(st) && panel_owner(w) == Some(Island::Pill)) {
         None
     } else {
@@ -445,7 +449,7 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                w if st.cfg.bar.floating_panels && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
+                w if (st.cfg.bar.floating_panels || matches!(w, What::Start) && layout::notch_active(st)) && panel_owner(w).is_some() => layout::popover(st, cx.ctx, p.from, s),
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
@@ -1053,6 +1057,7 @@ mod tests {
         st.cfg.bar.notch = true;
         st.cfg.bar.floating_panels = true;
         assert_eq!(grows_from(&st, &What::Home), Some(Island::Pill));
+        assert_eq!(grows_from(&st, &What::Start), None);
         assert_eq!(grows_from(&st, &What::Quick(Quick::Main)), None);
     }
     #[test]

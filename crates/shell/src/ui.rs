@@ -372,6 +372,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             IconRef::Glyph(gl) => self.p.icon(*gl, r, r.h * 0.56, self.c.text),
             IconRef::App(k) | IconRef::File(k) => match self.st.icon(k) {
                 Some(b) => self.p.image_fit(&b, r, 1.0),
+                None if self.st.icon_pending(k) => self.p.fill(r.inset(3.0, 3.0), r.h * 0.24, self.c.track.alpha(self.c.track.a * 0.55)),
                 None => letter(self.p, &self.c, &self.st.app_name(k), r),
             },
         }

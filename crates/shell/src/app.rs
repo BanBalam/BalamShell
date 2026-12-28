@@ -1073,9 +1073,20 @@ impl App {
             Msg::Taken(yes) => self.taken(yes),
             Msg::Icon(k, p) => {
                 st.icons_loading.borrow_mut().remove(&k);
-                // Whatever is still in use will be asked for again.
-                if st.icons.borrow().len() > 120 {
-                    st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
+                // Keep tray, dock tasks, active media/toast and in-flight keys intact when trimming large Start scrolls.
+                if st.icons.borrow().len() > 320 {
+                    let mut keep: std::collections::HashSet<String> = st.tasks.iter().map(|t| t.id.clone()).collect();
+                    for id in st.tasks.iter().filter_map(|t| st.cfg.bar.icons.get(&t.id)) {
+                        keep.insert(id.clone());
+                    }
+                    if let Some(t) = &st.track {
+                        keep.insert(t.app.clone());
+                    }
+                    if let Some(t) = &st.toast {
+                        keep.insert(t.note.aumid.clone());
+                    }
+                    let loading = st.icons_loading.borrow();
+                    st.icons.borrow_mut().retain(|id, _| id.starts_with("tray:") || keep.contains(id) || loading.contains(id));
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
@@ -1792,16 +1803,17 @@ impl App {
             Some(p) => p.monitor,
             None => self.here(),
         });
+        let float_start = matches!(what, What::Start) && crate::layout::notch_active(&self.st);
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
+            What::Start if self.st.cfg.bar.floating_panels || float_start => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
+            if !(self.st.cfg.bar.floating_panels || float_start) || crate::overlay::panel_owner(&what).is_none() {
                 return s.island(island).or_else(|| s.island(Island::Pill));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.

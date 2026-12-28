@@ -34,13 +34,16 @@ pub fn current(x: i32, y: i32) -> Picture {
             if path.is_empty() {
                 path = d.GetWallpaper(PCWSTR::null()).map(take).unwrap_or_default();
             }
+            if path.is_empty() {
+                path = crate::util::reg_text(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Control Panel\Desktop", "WallPaper").unwrap_or_default();
+            }
             if !path.is_empty() && std::path::Path::new(&path).is_file() {
                 return Ok(Picture::File(path));
             }
-            // Live wallpapers leave a copy of a frame here, and so does Windows itself.
+            // Live wallpapers, Slideshow, and Windows Spotlight keep a rendered copy here.
             if let Some(a) = std::env::var_os("APPDATA") {
                 let p = std::path::Path::new(&a).join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
-                if !path.is_empty() && p.is_file() {
+                if p.is_file() {
                     return Ok(Picture::File(p.to_string_lossy().into_owned()));
                 }
             }
