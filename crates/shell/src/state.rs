@@ -395,6 +395,7 @@ pub enum Pill {
         volume: f32,
     },
     Volume,
+    Downloads,
     Toast,
     Shot,
     Code,
@@ -468,6 +469,7 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub app_volume: Option<AppVolume>,
+    pub downloads: Vec<smooth_core::activity::Transfer>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -563,6 +565,7 @@ impl State {
             shot: None,
             volume_until: None,
             app_volume: None,
+            downloads: vec![],
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -696,6 +699,8 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if self.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Notch && !self.downloads.is_empty() {
+            Pill::Downloads
         } else if self.timer.is_some() {
             Pill::Timer
         } else if self.stopwatch.is_some() {

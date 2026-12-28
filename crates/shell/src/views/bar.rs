@@ -144,6 +144,10 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::AppVolume { app_id, volume } => (format!("{}: {}", st.app_name(&app_id), percent(volume)), Act::Toggle(What::Quick(Quick::Sound))),
+            Pill::Downloads => {
+                let first = st.downloads.first()?;
+                (format!("{} ({})", first.title, first.source.label()), Act::Toggle(What::Widget(Island::Downloads)))
+            }
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -156,6 +160,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Downloads => w("Downloads"),
+        Island::Call => w("Call"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
@@ -522,6 +528,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.gap(5.0);
             return;
         }
+        Island::Downloads => {
+            downloads_compact(f, st, 1.0);
+            return;
+        }
         _ => {}
     }
     f.gap(14.0);
@@ -800,6 +810,7 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(20.0 * k);
         }
+        Pill::Downloads => downloads_compact(f, st, k),
         Pill::Code => {
             let Some(kcode) = &st.code else { return };
             f.gap(18.0 * k);
@@ -1039,6 +1050,7 @@ fn notch_pill(f: &mut Flow, st: &State) {
             f.add(w, |ui, r| ui.text(title, r, 12.5 * k, 600, c.text));
             f.gap(14.0 * k);
         }
+        Pill::Downloads => downloads_compact(f, st, k),
         Pill::Code => {
             let Some(kcode) = &st.code else { return };
             f.gap(14.0 * k);
@@ -1129,6 +1141,22 @@ fn pill_counter(f: &mut Flow, k: f32, text: &str, like: &str, ring_v: f32, glyph
     f.gap(tokens::SPACE_1 * k);
     circle_btn(f, g::CLOSE, tr("End"), c.dim, stop);
     f.gap(tokens::SPACE_2 * k);
+}
+
+fn downloads_compact(f: &mut Flow, st: &State, k: f32) {
+    let c = f.c;
+    let Some(first) = st.downloads.first() else { return };
+    let frac = first.fraction().unwrap_or(0.25);
+    let label = first.percent().map(smooth_core::i18n::percent).unwrap_or_else(|| speed(first.speed_bps));
+    f.gap(12.0 * k);
+    let ring_s = (24.0 * k).round();
+    f.add(ring_s, |ui, r| {
+        ui.p.ring(r.cx(), r.cy(), 10.5 * k, 2.4 * k, frac, c.good, c.track);
+        ui.p.icon(g::DOWNLOAD, r, 10.0 * k, c.text);
+    });
+    f.gap(8.0 * k);
+    f.sized(&label, "100%", 13.0 * k, 600, c.text);
+    f.gap(14.0 * k);
 }
 
 /// `482913` → `482 913`.

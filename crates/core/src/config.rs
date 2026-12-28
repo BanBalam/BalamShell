@@ -66,6 +66,10 @@ choice!(
     /// Visual style of the Alt+Tab window switcher.
     SwitcherStyle { Carousel, Grid }
 );
+choice!(
+    /// Where a reactive activity indicator appears (100% hidden when idle).
+    ReactivePlacement { Notch, BarBubble, Off }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -113,6 +117,8 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Tray,
+    Downloads,
+    Call,
     ShowDesktop,
 }
 
@@ -234,6 +240,10 @@ pub struct Bar {
     pub classic_tray: bool,
     /// Show background tray icons behind the `^` popup or inline on the bar.
     pub tray_style: TrayStyle,
+    /// Placement of the reactive Downloads/Installations indicator.
+    pub downloads_island: ReactivePlacement,
+    /// Placement of the reactive Active Call indicator.
+    pub call_island: ReactivePlacement,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -416,6 +426,8 @@ impl Default for Bar {
             locked: vec![],
             classic_tray: true,
             tray_style: TrayStyle::Chevron,
+            downloads_island: ReactivePlacement::Notch,
+            call_island: ReactivePlacement::Notch,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -589,6 +601,8 @@ mod tests {
         c.look.menu_iris = false;
         c.look.dock_window_anim = false;
         c.bar.dock_scroll_volume = false;
+        c.bar.downloads_island = ReactivePlacement::BarBubble;
+        c.bar.call_island = ReactivePlacement::Off;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);

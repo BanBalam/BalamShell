@@ -34,6 +34,11 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Downloads => {
+                let extra = st.downloads.len().saturating_sub(1).min(4) as f32;
+                let extra_h = if extra > 0.0 { 14.0 + extra * 48.0 } else { 0.0 };
+                (344.0, (PAD * 2.0 + 74.0 + extra_h).min(max))
+            }
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
@@ -41,6 +46,48 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
+    }
+}
+
+fn downloads_panel(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(first) = st.downloads.first() else {
+        return ui.empty(a, g::DOWNLOAD, tr("Downloads"), "");
+    };
+    let hero = a.cut_top(74.0);
+    let mut row = hero;
+    let ring_box = row.cut_left(52.0);
+    let frac = first.fraction().unwrap_or(0.25);
+    ui.p.ring(ring_box.cx(), ring_box.cy(), 22.0, 3.6, frac, c.good, c.track);
+    ui.p.icon(g::DOWNLOAD, ring_box, 16.0, c.text);
+    row.cut_left(14.0);
+    ui.text(&first.title, rect(row.x, row.y + 6.0, row.w, 20.0), 14.0, 600, c.text);
+    let detail = match first.total {
+        Some(total) if total > 0 => format!("{} · {}", first.source.label(), tr("{} of {}").replacen("{}", &bytes(first.done), 1).replacen("{}", &bytes(total), 1)),
+        _ => format!("{} · {}", first.source.label(), bytes(first.done)),
+    };
+    ui.text(&detail, rect(row.x, row.y + 28.0, row.w, 18.0), 12.0, 400, c.dim);
+    if first.speed_bps > 1.0 {
+        ui.text(&speed(first.speed_bps), rect(row.x, row.y + 48.0, row.w, 18.0), 12.0, 600, c.accent);
+    }
+    if st.downloads.len() > 1 {
+        let div = a.cut_top(14.0);
+        ui.p.fill(rect(div.x, div.cy() - 0.5, div.w, 1.0), 0.0, c.line);
+        for item in st.downloads.iter().skip(1).take(4) {
+            let mut r = a.cut_top(48.0).inset(0.0, 3.0);
+            let rb = r.cut_left(30.0);
+            let f = item.fraction().unwrap_or(0.25);
+            ui.p.ring(rb.cx(), rb.cy(), 12.0, 2.5, f, c.good, c.track);
+            ui.p.icon(g::DOWNLOAD, rb, 10.5, c.dim);
+            r.cut_left(10.0);
+            let pct_str = item.percent().map(smooth_core::i18n::percent).unwrap_or_default();
+            if !pct_str.is_empty() {
+                ui.right(&pct_str, r.cut_right(46.0), 13.0, 600, c.text);
+            }
+            ui.text(&item.title, rect(r.x, r.y + 4.0, r.w, 18.0), 13.0, 600, c.text);
+            let sub = if item.speed_bps > 1.0 { format!("{} · {}", item.source.label(), speed(item.speed_bps)) } else { item.source.label().to_string() };
+            ui.text(&sub, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
+        }
     }
 }
 
@@ -141,6 +188,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.button(foot, None, tr("Personalisation"), Kind::Normal, Act::Url("ms-settings:personalization-background".into()));
             ui.out.body = Some((a, st.wallpapers.len().div_ceil(3) as f32 * 88.0));
         }
+        Island::Downloads => downloads_panel(ui, a),
         Island::Apps => {
             let tasks = st.tasks_on(ui.ctx.monitor);
             let rest = &tasks[ui.ctx.apps.min(tasks.len())..];

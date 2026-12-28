@@ -232,6 +232,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "panel-downloads" => {
+            demo_downloads(st);
+            What::Widget(Island::Downloads)
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-file" => What::Menu(Menu::File(r"C:\Users\Ada\Documents\Project\report.pdf".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
@@ -254,6 +258,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
+                    "downloads" => {
+                        demo_downloads(st);
+                        st.cfg.bar.downloads_island = smooth_core::config::ReactivePlacement::Notch;
+                    }
                     "volume" => st.volume_until = Some(soon),
                     "app-volume" => {
                         st.app_volume = Some(AppVolume { app_id: "MSEdge".into(), exe: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(), volume: 0.68, until: soon });
@@ -430,6 +438,32 @@ fn new_version(newer: bool) -> Update {
 
 fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
+}
+
+fn demo_downloads(st: &mut State) {
+    use smooth_core::activity::{Source, Transfer};
+    st.downloads = vec![
+        Transfer {
+            id: "dl:field-recording.zip".into(),
+            title: "field-recording.zip".into(),
+            source: Source::Edge,
+            done: 294 * 1024 * 1024,
+            total: Some(1_288_490_188),
+            speed_bps: 50.0 * 1024.0 * 1024.0,
+            progress: None,
+            updated_ms: 1000,
+        },
+        Transfer {
+            id: "steam:620".into(),
+            title: "Puzzle game".into(),
+            source: Source::Steam,
+            done: 400 * 1024 * 1024,
+            total: Some(1_000 * 1024 * 1024),
+            speed_bps: 34.0 * 1024.0 * 1024.0,
+            progress: None,
+            updated_ms: 1000,
+        },
+    ];
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {

@@ -124,10 +124,14 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
     let mut widgets: Vec<Item<Island>> = order
         .iter()
         .copied()
-        .filter(|i| !matches!(i, Island::Pill | Island::Status | Island::ShowDesktop | Island::Apps))
+        .filter(|i| !matches!(i, Island::Pill | Island::Status | Island::ShowDesktop | Island::Apps | Island::Downloads | Island::Call))
         .map(|i| Item { kind: i, w: bar::size(st, sh, *ctx, i).0 })
         .filter(|i| i.kind != Island::Tray || i.w > 0.0)
         .collect();
+    // Reactive BarBubble islands appear strictly when active (100% hidden when idle).
+    if st.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::BarBubble && !st.downloads.is_empty() {
+        widgets.push(Item { kind: Island::Downloads, w: bar::size(st, sh, *ctx, Island::Downloads).0 });
+    }
 
     let n = st.tasks_on(ctx.monitor).len();
     let status_blocks_dock = !places.contains_key(&Island::Status) && !places.contains_key(&Island::Apps);
@@ -197,7 +201,12 @@ fn islands_hybrid(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island,
 fn islands_classic(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
-    let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    let mut items: Vec<_> =
+        order.iter().filter(|i| !matches!(i, Island::Downloads | Island::Call)).map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    if st.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::BarBubble && !st.downloads.is_empty() {
+        let pos = items.iter().position(|i| i.kind == Island::Status).unwrap_or(items.len());
+        items.insert(pos, Item { kind: Island::Downloads, w: bar::size(st, sh, *ctx, Island::Downloads).0 });
+    }
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // The apps take what the others leave.

@@ -28,6 +28,7 @@ pub enum Msg {
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Sound(os::audio::Sound),
+    Downloads(Vec<smooth_core::activity::Transfer>),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),

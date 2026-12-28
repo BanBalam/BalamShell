@@ -127,6 +127,7 @@ struct Passing {
 
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
+    pub downloads: Sender<os::downloads::Cmd>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
@@ -297,6 +298,7 @@ impl App {
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
+            downloads: os::downloads::start(link.post(Msg::Downloads)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
@@ -306,6 +308,9 @@ impl App {
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
         };
+        if st.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Off {
+            let _ = to.downloads.send(os::downloads::Cmd::Enabled(false));
+        }
         let mut a = App {
             gfx,
             st,
@@ -1043,6 +1048,16 @@ impl App {
                     if turned && self.bubble.1.volume(Instant::now()) {
                         self.instead_of_bubble();
                     }
+                }
+            }
+            Msg::Downloads(list) => {
+                if st.downloads != list {
+                    let empty = list.is_empty();
+                    st.downloads = list;
+                    if empty && self.panel() == Some(&What::Widget(Island::Downloads)) {
+                        self.close(false);
+                    }
+                    self.dirty |= topic::PILL | topic::VIEW;
                 }
             }
             Msg::Net(n) => {
@@ -2528,6 +2543,13 @@ impl App {
         }
         if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Ai) {
             self.after(Tick::Limits, 0);
+        }
+        if was.bar.downloads_island != now.bar.downloads_island {
+            let on = now.bar.downloads_island != smooth_core::config::ReactivePlacement::Off;
+            let _ = self.to.downloads.send(os::downloads::Cmd::Enabled(on));
+            if !on {
+                self.st.downloads.clear();
+            }
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);

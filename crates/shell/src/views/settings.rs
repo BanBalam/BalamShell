@@ -191,6 +191,8 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Downloads => tr("Downloads"),
+        Island::Call => tr("Call"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
@@ -300,6 +302,16 @@ fn rows(l: &mut List, p: Page) {
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
             l.section(tr("Islands"));
+            l.pick(
+                tr("Downloads island"),
+                "",
+                picks!(cfg.bar.downloads_island, bar.downloads_island; tr("Notch") => ReactivePlacement::Notch, tr("Bar bubble") => ReactivePlacement::BarBubble, tr("Off") => ReactivePlacement::Off),
+            );
+            l.pick(
+                tr("Active call bubble"),
+                "",
+                picks!(cfg.bar.call_island, bar.call_island; tr("Notch") => ReactivePlacement::Notch, tr("Bar bubble") => ReactivePlacement::BarBubble, tr("Off") => ReactivePlacement::Off),
+            );
             l.note(tr("Drag islands along the bar to arrange them."));
             if !cfg.bar.places.is_empty() || !cfg.bar.locked.is_empty() {
                 l.button(
@@ -313,7 +325,7 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && !matches!(i, Island::Tray | Island::Downloads | Island::Call)) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
