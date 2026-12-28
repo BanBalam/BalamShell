@@ -1,0 +1,63 @@
+# Changelog
+
+All notable changes to **Balam Shell** are documented in this file.
+This project follows [Semantic Versioning](https://semver.org/) with **batched SemVer releases** audited on `dev` before merging to `main`.
+
+## [v1.0.0] - 2026-12-28
+
+First complete release of the 4-binary native Windows 11 Liquid Glass desktop ecosystem (`balam-boot.exe`, `balam-shell.exe`, `balam-files.exe`, `BalamShell-Setup-x64.exe`), capable of running either safely alongside `explorer.exe` or in Explorer-free **True Shell Mode**.
+
+### Added
+- **Native Liquid Glass GUI Installer & Uninstaller (`BalamShell-Setup-x64.exe`, `crates/setup`):**
+  - Per-user installation to `%LOCALAPPDATA%\Programs\BalamShell\` without requiring Administrator elevation or UPX packers.
+  - Detects existing installs to offer **Update (preserves `config.toml`)**, **Repair (`--repair`)**, or **Uninstall (`--uninstall`)**, registers cleanly under `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\BalamShell`, verifies SHA-256 of every binary, generates `BalamRescue.cmd`, and runs `balam-boot --restore-all` during uninstall.
+- **Minimal True Shell Supervisor & Recovery (`balam-boot.exe`, `crates/boot`, `platform/backup.rs`):**
+  - Zero-Direct2D / zero-WinRT Win32 session supervisor with `Shift` key bypass to `explorer.exe`, `ShellDesktopSwitchEvent` signaling, `startup.toml` launcher (`allow` / `delay_secs` / `block`), 8-second `Local\BalamShellReady` boot watchdog, and automatic rollback after 2 crashes in 60 seconds.
+  - Transactional backup snapshot (`%LOCALAPPDATA%\BalamShell\backups\balam-backup.json`), native Windows Restore Point hook (`SRSetRestorePointW`), standalone pure-Windows `BalamRescue.cmd`, and **Settings > System / True Shell** UI.
+- **Standalone Liquid Glass File Manager (`balam-files.exe`, `crates/files`):**
+  - Launched via `Win + E` (`general.balam_files_key`), inherits `config.toml` theme/finish/language live, supports animated tabs (`Ctrl+T`/`Ctrl+W`/`Ctrl+Tab`), clickable breadcrumbs, virtualized Details & Grid views (10,000+ entries in `< 5 ms`), hot USB drive detection (`WM_DEVICECHANGE`), and OneDrive-safe attribute checks.
+  - Built-in **QuickView (`Space`)** for images/text/audio, pure-Rust RFC 1951 ZIP compress/extract, iris-reveal right-click menu with static Registry verbs plus on-demand Windows `IContextMenu` fallback, and live transfer progress reporting over `\\.\pipe\balam-transfers`.
+- **Explorer-Free Balam Desktop & Autonomous Tray Host (`crates/core/src/desktop.rs`, `shell/desktop.rs`, `platform/tray.rs`):**
+  - Multi-monitor wallpaper & real Desktop icons (`%USERPROFILE%\Desktop`, `%PUBLIC%\Desktop`, dynamic Recycle Bin), OneDrive-safe icon extraction, lasso selection, magnetic snap grid persisted to `desktop.json`, inline `F2` rename, and iris right-click menus (`--try --desktop-preview` for safe testing).
+  - Direct `Shell_TrayWnd` / `SHAppBarMessage` ownership and `TaskbarCreated` broadcast when `explorer.exe` is absent, plus Explorer-free `Win + D` and `Win + R` (`run:`).
+- **Liquid Glass Motion & Interaction Upgrades:**
+  - Circular **Iris Reveal** context menu animation (`Glass::reveal_from_dot` / `collapse_to_dot`, `look.menu_iris`) and 4-action quick row (`Cut | Copy | Rename | Delete`) for file menus.
+  - Configurable **3D Carousel Alt+Tab** (`general.switcher_style = "carousel" | "grid"`) with GPU compositor springs, floating app title pill, pagination dots, type-to-filter, and `1–9` number jumps (`0 ms` open/close).
+  - **Per-app Dock Scroll Volume** (`bar.dock_scroll_volume`): scroll over any open dock icon (`±4%` WASAPI) with a transient notch OSD pill.
+  - **Dock Window Flight** (`look.dock_window_anim`): compositor DWM thumbnail animation to/from exact dock icon rects with `ANIMATIONINFO` backup/restore.
+- **Reactive Islands (100% hidden when idle, configurable `Notch` / `BarBubble` / `Off`):**
+  - **Downloads & Transfers Island (`bar.downloads_island`):** combines `%USERPROFILE%\Downloads` watcher + read-only SQLite metadata, Steam `appmanifest_*.acf`, Win32 `ITaskbarList3` progress, and `\\.\pipe\balam-transfers`.
+  - **Active Call Bubble + Optional Discord RPC (`bar.call_island`):** detects live WASAPI microphone sessions with duration timer, live `You` / `Others` peak VU meters (polled only while expanded), mic/output switchers, and optional 1-click DPAPI-backed Discord IPC mute/deafen/hang-up sync.
+- **Local File Search, Native Emoji Picker, Memory Guard & System Diet:**
+  - Pure-Rust local file index (`fileindex.bin`, OneDrive-safe background scan + `ReadDirectoryChangesW`, `< 2 ms` multi-word fuzzy search) replacing Windows `SearchHost`.
+  - Native `Win + .` **Emoji & Symbol Picker** (`general.emoji_key`) with bilingual (`es`/`en`) search, recents, and `SendInput` Unicode injection replacing `TextInputHost.exe`.
+  - **Memory Guard + Mini Task Manager** in the RAM/CPU island (top-10 live processes with 1-click End / EcoQoS / Trim RAM), idle EcoQoS + Working Set trim, and **Auto Game Mode** throttling tied to per-monitor fullscreen detection.
+  - **Reversible System Diet** in **Settings > Performance** backed by `balam-backup.json` and `BalamRescue.cmd`.
+- **16-Language Complete Localization:**
+  - Completed all 148 new keys across all 16 locales (`en`, `es`, `cs`, `de`, `fr`, `hu`, `it`, `ja`, `ko`, `pl`, `pt`, `ru`, `tr`, `vi`, `zh-cn`, `zh-tw`) with strict parity enforced by `i18n::tests::catalogs_are_whole`.
+- **Read-Only RAM Benchmark Script:** added `scripts/benchmark-ram.ps1` printing reproducible Markdown tables comparing Windows UI hosts against Balam ecosystem binaries.
+
+### Changed
+- **Multi-Binary Auto-Updater (`crates/core/src/release.rs`, `crates/shell/src/update.rs`, `install.ps1`):** upgraded in-place updates to prefer `balam-shell-bundle-x64.zip` with SHA-256 verification and atomic updates for `balam-shell.exe`, `balam-boot.exe`, `balam-files.exe`, and `BalamRescue.cmd` (preserving the 20-second `--handover` rollback and legacy single-binary fallback).
+- **Batched SemVer Release Pipeline (`.github/workflows/release.yml`, `ci.yml`):** builds all 4 hardened binaries, packages `balam-shell-bundle-x64.zip`, embeds the bundle into `BalamShell-Setup-x64.exe`, generates master `SHA256SUMS.txt`, extracts categorized notes from `CHANGELOG.md`, and attaches **GitHub Build Provenance Attestations** (`actions/attest-build-provenance@v2`).
+- **Repository Identity & Community Templates:** migrated release/updater/documentation endpoints to `BanBalam/BalamShell` and added `.github/ISSUE_TEMPLATE/` and `PULL_REQUEST_TEMPLATE.md`.
+
+### Fixed
+- Tightened 3D Alt+Tab carousel title pill padding and removed occluded badge artifacts.
+- Eliminated dark-mode glass surface alpha washout in `balam-files.exe` and hoisted WinRT `DispatcherQueueController` lifetime across GUI crates.
+- Enforced strict catalog formatting and zero missing keys across all 16 language catalogs.
+
+### Performance
+Measured live on Windows 11 Pro x64 (Build 26300) with hardened release builds (`0%` idle CPU across all processes via `GetMessageW`):
+- **Balam Desktop RAM optimization:** separated wallpaper and icon layers, freed CPU wallpaper buffers immediately after upload, and trimmed WARP staging — reducing `--try --desktop-preview` idle Working Set from **133.5 MB** down to **37.3 MB WS**.
+- **`balam-shell.exe` (main + guard live idle):** **36.6 MB WS** (`5.17 MB` binary) vs. **909.4 MB WS** combined across active Windows UI hosts (`explorer`, `SearchHost`, `6× msedgewebview2`, `StartMenuExperienceHost`, `TextInputHost`, `CrossDeviceResume`).
+- **`balam-files.exe`:** **27.9 MB WS** / **18.5 MB Private** while open, **0 MB** when closed (`1.76 MB` binary).
+- **`balam-boot.exe`:** **264 KB** (`0.25 MB`) minimal Win32 binary, `0%` CPU.
+- **`BalamShell-Setup-x64.exe`:** **4.48 MB** total including the embedded 3-binary + `BalamRescue.cmd` ZIP bundle (`2.90 MB`), zero UPX packers.
+
+### Security
+- **Hardened Release Binaries:** Control Flow Guard (`-C control-flow-guard`), stripped debug symbols (`/DEBUG:NONE`, `strip = true`), and remapped build paths (`--remap-path-prefix`) across all 4 executables.
+- **CI & Supply-Chain Security:** added `gitleaks/gitleaks-action@v2` secret scanning, `rustsec/audit-check@v2` dependency auditing, and `actions/attest-build-provenance@v2` on release assets.
+- **Pure-Rust SHA-256 & Anti-Zip-Slip Verification (`crates/core/src/sha256.rs`, `zip.rs`):** rejects absolute paths, drive letters, and `..` traversal while capping uncompressed payload sizes against zip bombs.
+- **Least Privilege & OS Safety:** True Shell Mode writes exclusively to `HKCU\...\Winlogon\Shell` (never `HKLM`); Memory Guard and System Diet enforce an immutable protected process list (never touching Windows Defender `MsMpEng`, Firewall, Windows Update, `csrss`, `lsass`, or `dwm`).
+- **Local IPC & Secret Hygiene:** `\\.\pipe\balam-transfers` enforces a current-user SID DACL with bounded JSON frames; optional local tokens (Discord RPC) are encrypted at rest via Windows DPAPI (`CryptProtectData`, `CRYPTPROTECT_UI_FORBIDDEN`) in dedicated files outside `config.toml`; `crash.txt` and `crash-update.log` automatically redact `%USERPROFILE%`, `%USERNAME%`, and `%COMPUTERNAME%` to `<USER>` and `<HOST>`.
