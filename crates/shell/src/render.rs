@@ -166,7 +166,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.update = new_version(true);
             What::Home
         }
-        "switcher" => What::Switcher,
+        "switcher" | "switcher-carousel" => {
+            st.cfg.general.switcher_style = smooth_core::config::SwitcherStyle::Carousel;
+            st.selected = 2.min(st.switch.len().saturating_sub(1));
+            What::Switcher
+        }
+        "switcher-grid" => {
+            st.cfg.general.switcher_style = smooth_core::config::SwitcherStyle::Grid;
+            What::Switcher
+        }
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
@@ -389,7 +397,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                 "ring": out.ring.map(|(r, q)| serde_json::json!([r.x, r.y, r.w, r.h, q])),
                 "wave": out.wave.map(|(r, c)| serde_json::json!({ "at": four(r), "colour": hex(c) })),
                 "caret": out.caret.map(four),
-                "windows": out.thumbs.iter().map(|(h, r)| serde_json::json!({ "id": h, "at": four(*r) })).collect::<Vec<_>>(),
+                "windows": out.thumbs.iter().map(|t| serde_json::json!({ "id": t.source, "at": four(t.rect), "opacity": t.opacity })).collect::<Vec<_>>(),
                 "spots": out.spots.iter().map(|s| serde_json::json!({ "name": s.label, "at": four(s.r) })).collect::<Vec<_>>(),
             });
             all.insert(key, view);
@@ -498,8 +506,14 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some(r) = out.caret {
             p.fill(r, 0.8, st.pal.accent);
         }
-        for (_, r) in &out.thumbs {
-            p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
+        for t in &out.thumbs {
+            let top = if t.opacity >= 0.95 { rgb(0x323d60) } else { rgb(0x232a42) };
+            let bot = if t.opacity >= 0.95 { rgb(0x141826) } else { rgb(0x0d101b) };
+            p.fill_gradient(t.rect, 9.0, &[(0.0, top), (1.0, bot)], false);
+            if t.opacity < 0.99 {
+                p.fill(t.rect, 9.0, Color::BLACK.alpha((1.0 - t.opacity) * 0.72));
+            }
+            p.stroke(t.rect, 9.0, 1.0, if t.opacity >= 0.95 { st.pal.rim } else { st.pal.line });
         }
         if let Some((r, h)) = out.body {
             p.clip(r);

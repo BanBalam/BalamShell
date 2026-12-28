@@ -1,12 +1,29 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
+use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
-use windows_numerics::Matrix3x2;
+
+/// One requested live window thumbnail in back-to-front Z-order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThumbItem {
+    pub source: isize,
+    pub rect: Rect,
+    pub opacity: f32,
+}
+
+impl ThumbItem {
+    pub fn new(source: isize, rect: Rect) -> Self {
+        Self { source, rect, opacity: 1.0 }
+    }
+    pub fn with_opacity(source: isize, rect: Rect, opacity: f32) -> Self {
+        Self { source, rect, opacity: opacity.clamp(0.0, 1.0) }
+    }
+}
 
 type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 
@@ -53,18 +70,28 @@ pub struct Thumbs {
     tree: Option<Tree>,
     shown: Vec<Pic>,
     /// The last list applied on the current tree, including windows DWM refused to register.
-    wanted: Vec<(isize, Rect)>,
+    wanted: Vec<ThumbItem>,
+}
+
+struct Rounded {
+    page: IDCompositionVisual2,
+    clip: IDCompositionRectangleClip,
+    fx: IDCompositionEffectGroup,
+    scale: IDCompositionScaleTransform,
+    translate: IDCompositionTranslateTransform,
 }
 
 struct Pic {
     source: isize,
+    src_size: (f32, f32),
     /// The place it was given, and the part of it that it fills.
     at: Rect,
     fills: Rect,
     k: f32,
+    opacity: f32,
     id: isize,
     /// Only with rounded corners.
-    page: Option<IDCompositionVisual2>,
+    rounded: Option<Rounded>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -87,8 +114,26 @@ fn after_commit(ok: bool, rebuilt: bool) -> Recovery {
     }
 }
 
-fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -> bool {
+fn settled(tree_valid: bool, wanted: &[ThumbItem], list: &[ThumbItem]) -> bool {
     tree_valid && wanted == list
+}
+
+fn fit_rect(at: Rect, src: (f32, f32)) -> (Rect, f32) {
+    let k = (at.w / src.0).min(at.h / src.1).clamp(0.01, 1.0);
+    let q = at.center((src.0 * k).round(), (src.1 * k).round());
+    (rect(q.x.round(), q.y.round(), q.w, q.h), k)
+}
+
+/// Smooth GPU cubic ease-out `f(t) = a + (b - a)*(3u - 3u^2 + u^3)` (`u = t / dur`).
+fn ease_out_anim(dev: &IDCompositionDesktopDevice, from: f32, to: f32, dur: Duration) -> Result<IDCompositionAnimation> {
+    let t = dur.as_secs_f32().max(0.001);
+    let d = to - from;
+    unsafe {
+        let anim = dev.CreateAnimation()?;
+        anim.AddCubic(0.0, from, 3.0 * d / t, -3.0 * d / (t * t), d / (t * t * t))?;
+        anim.End(t as f64, to)?;
+        Ok(anim)
+    }
 }
 
 impl Thumbs {
@@ -109,7 +154,7 @@ impl Thumbs {
         self.tree.as_ref()
     }
     /// Whether this exact list has already been applied on a healthy device.
-    pub fn shows(&self, list: &[(isize, Rect)]) -> bool {
+    pub fn shows(&self, list: &[ThumbItem]) -> bool {
         settled(self.healthy(), &self.wanted, list)
     }
     /// Drop the composition device so the next preview builds a fresh one after a display or DWM reset.
@@ -117,15 +162,20 @@ impl Thumbs {
         self.clear();
         self.tree = None;
     }
-    /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
+    /// Show exactly these windows at these places (opaque, instant), in pixels of our window.
     pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
+        let items: Vec<ThumbItem> = list.iter().map(|&(h, r)| ThumbItem::new(h, r)).collect();
+        self.show_styled(&items, radius, None);
+    }
+    /// Show live window thumbnails in back-to-front Z-order with per-item opacity and optional GPU motion.
+    pub fn show_styled(&mut self, list: &[ThumbItem], radius: f32, animate: Option<Duration>) {
         if !self.healthy() {
             self.recover();
         }
         if self.wanted == list {
             return;
         }
-        self.apply(list, radius, true);
+        self.apply(list, radius, true, animate);
         let mut rebuilt = false;
         loop {
             let ok = self.tree.as_ref().is_none_or(|t| unsafe { t.dev.Commit() }.is_ok());
@@ -134,11 +184,11 @@ impl Thumbs {
                 Recovery::Rebuild => {
                     rebuilt = true;
                     self.recover();
-                    self.apply(list, radius, true);
+                    self.apply(list, radius, true, None);
                 }
                 Recovery::Plain => {
                     self.recover();
-                    self.apply(list, radius, false);
+                    self.apply(list, radius, false, None);
                     break;
                 }
             }
@@ -146,15 +196,33 @@ impl Thumbs {
         self.wanted.clear();
         self.wanted.extend_from_slice(list);
     }
-    fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool) {
+    fn apply(&mut self, list: &[ThumbItem], radius: f32, rounded: bool, animate: Option<Duration>) {
         let mut old = std::mem::take(&mut self.shown);
-        for (source, at) in list {
-            // Starting over makes it blink, so one that has only moved is moved. Rounding to whole
-            // pixels may have changed its size by one.
-            let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
-            let pic = match old.iter().position(same) {
-                Some(i) => Some(old.remove(i).moved(*at)),
-                None => self.add(*source, *at, radius, rounded),
+        // Remove kept visuals from host first so we can re-insert in exact back-to-front Z-order.
+        if let Some(t) = &self.tree {
+            for p in &old {
+                if let Some(r) = &p.rounded {
+                    unsafe {
+                        let _ = t.host.RemoveVisual(&r.page);
+                    }
+                }
+            }
+        }
+        for item in list {
+            let pic = match old.iter().position(|p| p.source == item.source) {
+                Some(i) => {
+                    let mut p = old.remove(i);
+                    if let Some(t) = &self.tree {
+                        if let Some(r) = &p.rounded {
+                            unsafe {
+                                let _ = t.host.AddVisual(&r.page, false, None);
+                            }
+                        }
+                    }
+                    p.retarget(self.tree.as_ref(), item.rect, item.opacity, radius, animate);
+                    Some(p)
+                }
+                None => self.add(*item, radius, rounded),
             };
             self.shown.extend(pic);
         }
@@ -163,8 +231,8 @@ impl Thumbs {
         }
     }
     /// Whether any of these windows is on show.
-    pub fn any(&self, list: &[(isize, Rect)]) -> bool {
-        self.shown.iter().any(|p| list.iter().any(|l| l.0 == p.source))
+    pub fn any(&self, list: &[ThumbItem]) -> bool {
+        self.shown.iter().any(|p| list.iter().any(|l| l.source == p.source))
     }
     pub fn clear(&mut self) {
         self.wanted.clear();
@@ -186,14 +254,14 @@ impl Thumbs {
     fn drop_pic(&self, p: Pic) {
         unsafe {
             let _ = DwmUnregisterThumbnail(p.id);
-            if let (Some(v), Some(t)) = (p.page, &self.tree) {
-                let _ = t.host.RemoveVisual(&v);
+            if let (Some(r), Some(t)) = (p.rounded, &self.tree) {
+                let _ = t.host.RemoveVisual(&r.page);
             }
         }
     }
-    fn add(&mut self, src: isize, at: Rect, radius: f32, rounded: bool) -> Option<Pic> {
+    fn add(&mut self, item: ThumbItem, radius: f32, rounded: bool) -> Option<Pic> {
         let win = self.win;
-        let source = HWND(src as _);
+        let source = HWND(item.source as _);
         unsafe {
             let plain = DwmRegisterThumbnail(win, source).ok()?;
             let size = DwmQueryThumbnailSourceSize(plain).unwrap_or_default();
@@ -201,10 +269,8 @@ impl Thumbs {
                 let _ = DwmUnregisterThumbnail(plain);
                 return None;
             }
-            let (w, h) = (size.cx as f32, size.cy as f32);
-            let k = (at.w / w).min(at.h / h).min(1.0);
-            let q = at.center((w * k).round(), (h * k).round());
-            let q = rect(q.x.round(), q.y.round(), q.w, q.h);
+            let src_size = (size.cx as f32, size.cy as f32);
+            let (q, k) = fit_rect(item.rect, src_size);
             let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
             if rounded {
                 if let (Some(f), Some(t)) = (shared(), self.tree()) {
@@ -220,44 +286,86 @@ impl Thumbs {
                     let (mut v, mut id) = (std::ptr::null_mut(), 0isize);
                     if f(win, source, 2, &p, t.dev.as_raw(), &mut v, &mut id).is_ok() && !v.is_null() {
                         let v = IUnknown::from_raw(v);
-                        if let Ok(page) = place(t, &v, q, k, (w, h), radius) {
+                        if let Ok(rnd) = place(t, &v, q, k, src_size, radius, item.opacity) {
                             let _ = DwmUnregisterThumbnail(plain);
-                            return Some(Pic { source: src, at, fills: q, k, id, page: Some(page) });
+                            return Some(Pic { source: item.source, src_size, at: item.rect, fills: q, k, opacity: item.opacity, id, rounded: Some(rnd) });
                         }
                         let _ = DwmUnregisterThumbnail(id);
                     }
                 }
             }
-            let p = Pic { source: src, at, fills: q, k, id: plain, page: None };
-            p.put();
+            let p = Pic { source: item.source, src_size, at: item.rect, fills: q, k, opacity: item.opacity, id: plain, rounded: None };
+            p.put_plain();
             Some(p)
         }
     }
 }
 
 impl Pic {
-    fn moved(mut self, at: Rect) -> Pic {
-        self.fills = self.fills.offset(at.x - self.at.x, at.y - self.at.y);
+    fn retarget(&mut self, tree: Option<&Tree>, at: Rect, opacity: f32, radius: f32, animate: Option<Duration>) {
+        let (prev_q, prev_k, prev_op) = (self.fills, self.k, self.opacity);
+        let (q, k) = fit_rect(at, self.src_size);
         self.at = at;
-        self.put();
-        self
-    }
-    fn put(&self) {
-        let q = self.fills;
-        unsafe {
-            let _ = match &self.page {
-                Some(v) => v.SetTransform2(&Matrix3x2 { M11: self.k, M12: 0.0, M21: 0.0, M22: self.k, M31: q.x, M32: q.y }),
-                None => {
-                    let to = RECT { left: q.x as i32, top: q.y as i32, right: q.right() as i32, bottom: q.bottom() as i32 };
-                    let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION, rcDestination: to, fVisible: true.into(), ..Default::default() };
-                    DwmUpdateThumbnailProperties(self.id, &p)
+        self.fills = q;
+        self.k = k;
+        self.opacity = opacity;
+        match (&self.rounded, tree) {
+            (Some(r), Some(t)) => unsafe {
+                let rad = radius / k;
+                let _ = r.clip.SetTopLeftRadiusX2(rad);
+                let _ = r.clip.SetTopLeftRadiusY2(rad);
+                let _ = r.clip.SetTopRightRadiusX2(rad);
+                let _ = r.clip.SetTopRightRadiusY2(rad);
+                let _ = r.clip.SetBottomLeftRadiusX2(rad);
+                let _ = r.clip.SetBottomLeftRadiusY2(rad);
+                let _ = r.clip.SetBottomRightRadiusX2(rad);
+                let _ = r.clip.SetBottomRightRadiusY2(rad);
+                if let Some(dur) = animate.filter(|d| !d.is_zero()) {
+                    if let Ok(ax) = ease_out_anim(&t.dev, prev_q.x, q.x, dur) {
+                        let _ = r.translate.SetOffsetX(&ax);
+                    }
+                    if let Ok(ay) = ease_out_anim(&t.dev, prev_q.y, q.y, dur) {
+                        let _ = r.translate.SetOffsetY(&ay);
+                    }
+                    if let Ok(ak) = ease_out_anim(&t.dev, prev_k, k, dur) {
+                        let _ = r.scale.SetScaleX(&ak);
+                        let _ = r.scale.SetScaleY(&ak);
+                    }
+                    if (prev_op - opacity).abs() > 0.005 {
+                        if let Ok(ao) = ease_out_anim(&t.dev, prev_op, opacity, dur) {
+                            let _ = r.fx.SetOpacity(&ao);
+                        }
+                    } else {
+                        let _ = r.fx.SetOpacity2(opacity);
+                    }
+                } else {
+                    let _ = r.translate.SetOffsetX2(q.x);
+                    let _ = r.translate.SetOffsetY2(q.y);
+                    let _ = r.scale.SetScaleX2(k);
+                    let _ = r.scale.SetScaleY2(k);
+                    let _ = r.fx.SetOpacity2(opacity);
                 }
-            };
+            },
+            _ => self.put_plain(),
+        }
+    }
+    fn put_plain(&self) {
+        let q = self.fills;
+        let to = RECT { left: q.x as i32, top: q.y as i32, right: q.right() as i32, bottom: q.bottom() as i32 };
+        let p = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_OPACITY,
+            rcDestination: to,
+            opacity: (self.opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
+            fVisible: true.into(),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = DwmUpdateThumbnailProperties(self.id, &p);
         }
     }
 }
 
-fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32) -> Result<IDCompositionVisual2> {
+fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32, opacity: f32) -> Result<Rounded> {
     unsafe {
         let v: IDCompositionVisual2 = v.cast()?;
         let clip = t.dev.CreateRectangleClip()?;
@@ -274,12 +382,25 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32
         clip.SetBottomLeftRadiusY2(q)?;
         clip.SetBottomRightRadiusX2(q)?;
         clip.SetBottomRightRadiusY2(q)?;
+
+        let scale = t.dev.CreateScaleTransform()?;
+        scale.SetScaleX2(k)?;
+        scale.SetScaleY2(k)?;
+        let translate = t.dev.CreateTranslateTransform()?;
+        translate.SetOffsetX2(at.x)?;
+        translate.SetOffsetY2(at.y)?;
+        let group = t.dev.CreateTransformGroup(&[Some(scale.cast::<IDCompositionTransform>()?), Some(translate.cast::<IDCompositionTransform>()?)])?;
+
+        let fx = t.dev.CreateEffectGroup()?;
+        fx.SetOpacity2(opacity)?;
+
         let page = t.dev.CreateVisual()?;
-        page.SetTransform2(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: at.x, M32: at.y })?;
+        page.SetTransform(&group)?;
         page.SetClip(&clip)?;
+        page.SetEffect(&fx)?;
         page.AddVisual(&v, false, None)?;
         t.host.AddVisual(&page, false, None)?;
-        Ok(page)
+        Ok(Rounded { page, clip, fx, scale, translate })
     }
 }
 
@@ -303,8 +424,8 @@ mod tests {
 
     #[test]
     fn settled_list_requires_a_healthy_device_and_matching_targets() {
-        let a = [(1, rect(0.0, 0.0, 100.0, 60.0))];
-        let b = [(2, rect(0.0, 0.0, 100.0, 60.0))];
+        let a = [ThumbItem::new(1, rect(0.0, 0.0, 100.0, 60.0))];
+        let b = [ThumbItem::new(2, rect(0.0, 0.0, 100.0, 60.0))];
         assert!(settled(true, &a, &a));
         assert!(!settled(false, &a, &a), "a lost device must rebuild even for the same list");
         assert!(!settled(true, &a, &b));

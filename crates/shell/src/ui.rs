@@ -170,7 +170,7 @@ pub struct Out {
     pub ring: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
-    pub thumbs: Vec<(isize, Rect)>,
+    pub thumbs: Vec<smooth_compose::ThumbItem>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.

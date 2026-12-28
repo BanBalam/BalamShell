@@ -62,6 +62,10 @@ choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
+choice!(
+    /// Visual style of the Alt+Tab window switcher.
+    SwitcherStyle { Carousel, Grid }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -159,6 +163,7 @@ pub struct General {
     pub replace_taskbar: bool,
     pub win_key: bool,
     pub alt_tab: bool,
+    pub switcher_style: SwitcherStyle,
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
@@ -366,6 +371,7 @@ impl Default for General {
             replace_taskbar: true,
             win_key: true,
             alt_tab: true,
+            switcher_style: SwitcherStyle::Carousel,
             media_keys: true,
             clips_key: true,
             clock: Clock::Auto,

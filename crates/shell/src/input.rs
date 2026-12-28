@@ -1242,6 +1242,7 @@ impl App {
             VK_ESCAPE => return self.end_switch(true),
             VK_LEFT => return self.choose(-1),
             VK_RIGHT => return self.choose(1),
+            VK_UP | VK_DOWN if self.st.cfg.general.switcher_style == smooth_core::config::SwitcherStyle::Carousel => return self.choose(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
