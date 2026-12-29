@@ -33,9 +33,9 @@
 
 ---
 
-**Balam Shell** is a complete native desktop shell ecosystem for Windows 11 built on `Win32`, `Direct2D WARP`, and `Windows.UI.Composition`. It can run safely on top of `explorer.exe` (**Safe Mode**, default) or replace the Windows 11 desktop shell end-to-end (**True Shell Mode**) with an Explorer-free Desktop, autonomous system tray, local file search index, `Win+.` emoji picker, Memory Guard, and a dedicated Liquid Glass file manager (`balam-files.exe`).
+**Balam Shell** is a native Liquid Glass desktop shell ecosystem for Windows 11 built on `Win32`, `Direct2D WARP`, and `Windows.UI.Composition`. It boots instantaneously over standard `explorer.exe` via an ultralight Rust launcher/watchdog (`balam-launcher.exe`, zero-delay Scheduled Task) while keeping your native Windows desktop, wallpaper, icons, and `Winlogon` shell **100% untouched**.
 
-No Electron. No WebView2. No DLL injection. No system file patching. Every process sleeps in `GetMessageW` at **0% idle CPU**.
+No Electron. No WebView2. No DLL injection. No `Winlogon` tampering. No system file patching. Every process sleeps at **0% idle CPU**.
 
 ---
 
@@ -85,8 +85,8 @@ Balam Shell ships as four focused, hardened native executables (zero UPX packers
 | Binary | Role | Idle Footprint |
 |---|---|---|
 | `BalamShell-Setup-x64.exe` | Native Liquid Glass installer, updater, repair & uninstaller wizard (`HKCU` Uninstall entry, per-user, no UAC required) | Only runs during setup/uninstall |
-| `balam-boot.exe` | Minimal Win32 session supervisor for True Shell Mode (`Shift` bypass to Explorer, 8 s boot watchdog, `startup.toml` manager, zero D2D/WinRT dependencies) | `0%` CPU, `< 2 MB` RAM |
-| `balam-shell.exe` | Main desktop shell: Top Notch, Magnifying Dock, Tray Host, 3D Alt+Tab, Reactive Islands, Balam Desktop, Local Search, Emoji Picker, Memory Guard | `0%` CPU, `~30–40 MB` RAM |
+| `balam-launcher.exe` | Ultralight Win32 launcher & crash watchdog (`AtLogOn` Scheduled Task with `Delay=0`, `Priority=4`, flicker-free taskbar hide, one-shot RAM trim, zero D2D/WinRT dependencies) | `0%` CPU, `< 1.5 MB` RAM |
+| `balam-shell.exe` | Main desktop shell (`~3.1 MB` binary): Top Notch with Downloads tab, Magnifying Dock, Tray Host, 3D Alt+Tab, Reactive Islands, Local Search, Emoji Picker, Memory Guard | `0%` CPU, `~30–40 MB` RAM |
 | `balam-files.exe` | Standalone Liquid Glass file manager (`Win+E`): tabs, virtualized Details/Grid, QuickView (`Space`), native ZIP, iris context menus, live transfer pipe | `~25–35 MB` open, `0 MB` closed |
 
 ---
@@ -116,14 +116,11 @@ irm https://raw.githubusercontent.com/BanBalam/BalamShell/main/install.ps1 | iex
 ```powershell
 # Preview safely alongside the native Windows taskbar (changes nothing)
 .\balam-shell.exe --try
-
-# Preview Explorer-free Balam Desktop safely without logging out
-.\balam-shell.exe --try --desktop-preview
 ```
 
 ### In-Place Multi-Binary Auto-Updater
 
-- **Inside the app (1 click):** open **Settings > About > Look for a new one** -> **Update now**. Downloads `balam-shell-bundle-x64.zip`, verifies SHA-256, atomically updates `balam-shell.exe`, `balam-boot.exe`, `balam-files.exe`, and `BalamRescue.cmd`, and preserves the **20-second `--handover` crash rollback**.
+- **Inside the app (1 click):** open **Settings > About > Look for a new one** -> **Update now**. Downloads `balam-shell-bundle-x64.zip`, verifies SHA-256, atomically updates `balam-shell.exe`, `balam-launcher.exe`, `balam-files.exe`, and `BalamRescue.cmd`, and preserves the **20-second `--handover` crash rollback**.
 - **From PowerShell:** run `balam-shell.exe --update` (`--force` to reinstall) or re-run `install.ps1`.
 
 ### CLI Flags & Recovery
@@ -131,16 +128,15 @@ irm https://raw.githubusercontent.com/BanBalam/BalamShell/main/install.ps1 | iex
 | Command | Action |
 |---|---|
 | `balam-shell.exe --try` | Preview safely next to the native Windows taskbar |
-| `balam-shell.exe --try --desktop-preview` | Preview Balam Desktop wallpaper & icons in Safe Mode |
-| `balam-shell.exe --shell-mode` | Run in True Shell Mode (launched by `balam-boot.exe`) |
 | `balam-shell.exe --update` | Self-update all binaries in place from GitHub Releases |
 | `balam-shell.exe --restore` | Immediately restore the native Windows taskbar and `ANIMATIONINFO` |
-| `balam-boot.exe --status` | Show True Shell status, backup snapshot, and Windows build |
-| `balam-boot.exe --restore-all` | Revert `HKCU\...\Winlogon\Shell`, `iMinAnimate`, and System Diet from `balam-backup.json` |
+| `balam-launcher.exe --daemon` | Launch Balam Shell immediately, hide native taskbar flicker-free, watch for crashes, and run one-shot RAM trim |
+| `balam-launcher.exe --register-task` | Register zero-delay `BalamShellAutostart` Scheduled Task (`AtLogOn`, `Delay=0`, `Priority=4`) |
+| `balam-launcher.exe --restore-default` | Stop Balam Shell/watchdog, restore native taskbar, ensure native `explorer.exe` Winlogon, and remove autostart task |
 | `balam-setup.exe --uninstall` | Open the Liquid Glass uninstaller (restores Windows state cleanly) |
 | `BalamRescue.cmd` | Standalone pure-Windows recovery script (`Ctrl+Shift+Esc` -> Run new task -> restore in 2 s) |
 
-> **Windows Update & Crash Safety Net:** True Shell Mode only touches `HKCU\...\Winlogon\Shell` (never `HKLM`), so Safe Mode and other accounts always boot `explorer.exe`. Holding **`Shift`** at login bypasses directly to `explorer.exe`. If `balam-shell.exe` fails to signal `Local\BalamShellReady` within 8 seconds or crashes twice in 60 seconds, `balam-boot.exe` automatically reverts `Winlogon\Shell`, launches `explorer.exe`, and writes a sanitized `crash-update.log`.
+> **Zero-Grey-Screen & Native Desktop Guarantee:** Balam Shell never alters `HKLM` or `HKCU` `Winlogon\Shell` (`explorer.exe` always boots normally), never modifies `Progman`/`WorkerW`, wallpaper, desktop icons, or native window corners, and never kills `explorer.exe`. If you ever want to revert to stock Windows, run `balam-launcher.exe --restore-default`, `scripts/restore-default.ps1`, or `BalamRescue.cmd`.
 
 ---
 
@@ -153,16 +149,17 @@ irm https://raw.githubusercontent.com/BanBalam/BalamShell/main/install.ps1 | iex
   - **Per-App Dock Scroll Volume:** scroll the mouse wheel over any open dock icon to adjust that app's WASAPI volume (`±4%`) with a transient notch volume pill.
   - **Dock Window Flight:** native compositor thumbnail flight to/from the exact dock icon on minimize/restore (automatically skipped for fullscreen games and elevated windows).
 - **Reactive Islands (100% Hidden When Idle):**
-  - **Downloads & Transfers Island:** tracks browser downloads (`%USERPROFILE%\Downloads` + read-only SQLite metadata), Steam (`appmanifest_*.acf`), Win32 `ITaskbarList3` progress, and live `balam-files.exe` transfers over `\\.\pipe\balam-transfers`. Configurable placement: `Notch`, `BarBubble`, or `Off`.
+  - **Downloads & Transfers Island + Notch Downloads Tab:** tracks browser downloads (`%USERPROFILE%\Downloads` + read-only SQLite metadata), real-time synced Steam downloads (`logs/content_log.txt` + `appmanifest_*.acf` + live I/O counters, clearing instantly when paused or closed), Win32 `ITaskbarList3` progress, and live `balam-files.exe` transfers over `\\.\pipe\balam-transfers`. Configurable placement: `Notch`, `BarBubble`, or `Off`.
   - **Active Call Bubble + Optional Discord RPC:** detects active microphone sessions (Discord, Teams, Zoom, Meet/Brave) via WASAPI with live timer, `You` / `Others` peak meters (polled only while expanded), input/output device switchers, and optional 1-click DPAPI-encrypted Discord IPC mute/deafen/hang-up sync.
-- **Explorer-Free True Shell Mode:**
-  - **Balam Desktop:** multi-monitor wallpaper + real Desktop icons (`%USERPROFILE%\Desktop` + `%PUBLIC%\Desktop` + dynamic Recycle Bin), OneDrive-safe attribute checks (never triggers cloud hydration), lasso selection, snap grid persisted to `desktop.json`, inline `F2` rename, and iris context menus.
-  - **Autonomous Tray & AppBar Host:** owns `Shell_TrayWnd` / `SHAppBarMessage` directly when `explorer.exe` is absent and broadcasts `TaskbarCreated` for tray apps; native `Win+D` and `Win+R` (`run:`) without Explorer.
+- **Instant Native-Windows Boot & Untouched Desktop:**
+  - **Zero-Delay Task Scheduler Launch:** `balam-launcher.exe` starts immediately at logon (`Delay = PT0S`, `Priority = 4`) over native `explorer.exe`, hides the native taskbar without flicker, and leaves your desktop wallpaper, icons, and shortcuts (`Win+I`, `Win+R`, `Win+Shift+S`, context menus) 100% native.
+  - **One-Shot Post-Boot RAM Trim:** selectively closes redundant UI auxiliaries (`Widgets.exe`, `WidgetService.exe`, `CrossDeviceResume.exe`) and trims idle shell working sets once after boot (automatically skipped during fullscreen games).
+  - **One-Click Lock All Bubbles:** right-click any bubble or the clock to lock/unlock a single island or lock/unlock all islands in their current positions at once.
 - **Extreme Performance & Memory Discipline:**
   - **Local File Search (`fileindex.bin`):** pure-Rust background indexer (OneDrive-safe, `< 2 ms` multi-word fuzzy search, `ReadDirectoryChangesW` updates) replacing Windows `SearchHost` + WebView2.
   - **Native `Win + .` Emoji & Symbol Picker:** bilingual (`es`/`en`) search + recents, Unicode injection via `SendInput`, replacing `TextInputHost.exe`.
   - **Memory Guard + Mini Task Manager:** click the CPU/RAM island for top-10 live processes with 1-click *End*, *EcoQoS*, and *Trim RAM* (strictly protecting critical OS and Windows Defender processes), plus idle EcoQoS and **Auto Game Mode** throttling when a fullscreen game is active.
-  - **Reversible System Diet:** optional switches in **Settings > Performance** (with transactional snapshots in `balam-backup.json` and full rollback via `balam-boot --restore-all` or `BalamRescue.cmd`). Never touches Windows Defender, Firewall, or Windows Update.
+  - **Reversible System Diet:** optional switches in **Settings > Performance** (with transactional snapshots in `balam-backup.json` and full rollback via `balam-launcher --restore-default`, `scripts/restore-default.ps1`, or `BalamRescue.cmd`). Never touches Windows Defender, Firewall, or Windows Update.
 - **Balam Files (`balam-files.exe` on `Win + E`):**
   - Standalone tabbed Liquid Glass file manager sharing `config.toml` themes, virtualized Details/Grid views (10,000+ entries in `< 5 ms`), instant `fileindex.bin` search, QuickView (`Space`) for images/text/audio, pure-Rust anti-Zip-Slip ZIP compress/extract, static Registry verbs + on-demand Windows `IContextMenu` fallback, and hot USB drive detection.
 - **16 Languages:**
@@ -257,7 +254,7 @@ $env:CARGO_ENCODED_RUSTFLAGS = @(
   "--remap-path-prefix=$env:USERPROFILE=/u",
   "--remap-path-prefix=$pwd=/src"
 ) -join $sep
-cargo build --release --locked -p balam-boot -p smooth-shell -p balam-files -p balam-setup
+cargo build --release --locked -p balam-launcher -p smooth-shell -p balam-files -p balam-setup
 
 .\target\release\balam-shell.exe --try
 ```
@@ -273,10 +270,10 @@ To embed a release bundle inside `BalamShell-Setup-x64.exe`, set `BALAM_SETUP_PA
 | `crates/motion` | Interruptible physics springs (zero dependencies) | MIT / Apache-2.0 |
 | `crates/shapes` | Palettes, WCAG contrast, design tokens, wallpaper sampling | MIT / Apache-2.0 |
 | `crates/compose` | `Windows.UI.Composition` glass, iris morph, Direct2D WARP layers | MIT / Apache-2.0 |
-| `crates/core` | Pure Win32-free state, config, SHA-256, ZIP, `fileindex`, `emoji`, `memguard`, `desktop`, 16 locales | GPL-3.0 |
+| `crates/core` | Pure Win32-free state, config, SHA-256, ZIP, `fileindex`, `emoji`, `memguard`, 16 locales | GPL-3.0 |
 | `crates/platform` | Win32 hooks, audio/mic/Discord RPC, tray host, backup/diet, downloads, indexer, DPAPI secrets | GPL-3.0 |
-| `crates/shell` | `balam-shell.exe` event-driven `GetMessageW` loop, views, desktop, guard, offline renderer | GPL-3.0 |
-| `crates/boot` | `balam-boot.exe` minimal True Shell supervisor, 8 s watchdog, `startup.toml` launcher | GPL-3.0 |
+| `crates/shell` | `balam-shell.exe` event-driven `GetMessageW` loop, views, guard | GPL-3.0 |
+| `crates/launcher` | `balam-launcher.exe` ultralight instant-boot launcher, crash watchdog, Scheduled Task & one-shot RAM trim | GPL-3.0 |
 | `crates/files` | `balam-files.exe` standalone Liquid Glass file manager (`Win+E`) | GPL-3.0 |
 | `crates/setup` | `BalamShell-Setup-x64.exe` native Liquid Glass GUI installer, repair & uninstaller | GPL-3.0 |
 

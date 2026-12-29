@@ -3,6 +3,37 @@
 All notable changes to **Balam Shell** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) with **batched SemVer releases** audited on `dev` before merging to `main`.
 
+## [v1.3.0] - 2026-12-29
+
+Instant zero-grey-screen startup over native Windows (`balam-launcher.exe`), untouched native Windows desktop, ~45% smaller binary footprint, real-time synced Steam downloads, direct Notch Downloads tab, and one-click Lock All Islands.
+
+### Added
+- **Ultralight Launcher & Watchdog (`balam-launcher.exe`, `crates/launcher`):**
+  - Zero-dependency ~310 KB Win32 launcher (`~0.2 MB` Working Set / `~1.2 MB` private RAM, `0%` idle CPU) that boots over standard `explorer.exe` with zero grey screen.
+  - Hides `Shell_TrayWnd` and `Shell_SecondaryTrayWnd` on the very first line before UI startup to eliminate native taskbar flicker, spawns `balam-shell.exe --managed`, and restarts crashes automatically (up to 3 restarts in 30 s) while restoring the native taskbar cleanly on controlled exit or `--restore` / `--restore-default`.
+  - Registers a zero-delay per-user Windows Scheduled Task (`BalamShellAutostart`, trigger `AtLogOn`, `Delay = PT0S`, `Priority = 4`, `ExecutionTimeLimit = PT0S`) replacing delayed `HKCU\...\Run` / Startup folder entries.
+  - One-shot post-boot selective cleanup of redundant UI auxiliaries (`Widgets.exe`, `WidgetService.exe`, `CrossDeviceResume.exe`, Widgets-owned `msedgewebview2.exe`) and gentle one-shot `K32EmptyWorkingSet` trim on native shell hosts (strictly skipped if a fullscreen app or game is active, and never touching `explorer.exe` termination).
+  - PowerShell automation & recovery scripts: `scripts/register-autostart.ps1` and `scripts/restore-default.ps1`.
+- **Notch Downloads Section (`crates/shell/src/views/home.rs`, `bar.rs`, `widgets.rs`):**
+  - Clicking the Notch during an active download now opens the Notch directly on the new **Downloads** tab (progress ring, linear bar, synced `%`, bytes transferred, and live speed).
+  - Removed the redundant *"Open notch"* and *"Minimize"* buttons from the taskbar downloads popup so it stays focused on clean progress cards.
+  - Compact downloads indicator in both Notch and Taskbar now shows synced percentage alongside live speed (`11%  34.2 MB/s`).
+- **Lock All Positions (`crates/core/src/config.rs`, `crates/shell/src/views/menu.rs`, 16 locales):**
+  - Added **Lock all positions** / **Unlock all positions** right beneath *Lock position* in bubble and clock right-click menus, fully localized across all 16 languages.
+
+### Changed
+- **Native Windows Desktop Strictly Untouched (Phase 1 Cleanup):**
+  - Removed all code that replaced or overlaid the Windows desktop (`BalamDesktop`, `Progman`/`WorkerW` hooks, desktop wallpaper/icon rendering, artificial work-area margins/padding, and `HKCU\...\Winlogon\Shell` replacement / `crates/boot`).
+  - Removed offline renderers (`render.rs` across `shell`, `files`, `setup`), legacy `probe.rs`, `serde_json/preserve_order`, and 9 unused `windows` crate features.
+  - Optimized `[profile.release]` (`opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`), reducing `balam-shell.exe` from **~5.5 MB** down to **~3.1 MB**.
+  - Updated `BalamShell-Setup-x64.exe`, `install.ps1`, `BalamRescue.cmd`, and `release.yml` / `staging.yml` to verify `HKCU\...\Winlogon\Shell` remains on native `explorer.exe` and ship `balam-launcher.exe`.
+
+### Fixed
+- **Real-Time Steam Download Sync & Instant Cleanup on Pause/Close (`crates/core/src/activity.rs`, `crates/platform/src/downloads.rs`):**
+  - Removed the preallocated `steamapps/downloading/<appid>` directory-size heuristic that caused downloads to jump immediately to `100%`.
+  - Added live `steam.exe` process validation (`CreateToolhelp32Snapshot`) and real-time `logs/content_log.txt` directory watching + chronological parsing so paused, canceled, or closed-Steam downloads disappear within `< 1 s`.
+  - Added self-calibrating per-second progress & speed sync via `GetProcessIoCounters` (`WriteTransferCount`) scaled by `BytesToDownload / BytesToStage` and re-anchored on every `appmanifest_*.acf` checkpoint, clamping active transfers to `<= 99%` until completed.
+
 ## [v1.2.0] - 2026-12-28
 
 Full True Shell Windows shortcuts & Start account profile photo, exact Windows Task Manager startup & boot DPI/work-area fidelity, classic BalamDesktop parity (`ShellNew` + real Recycle Bin icon + shadowed Segoe UI labels), low-opacity Liquid Glass WCAG readability, `BalamFiles` v3 native video/folder thumbnails & Explorer parity, and advanced 100% reversible System Diet.
