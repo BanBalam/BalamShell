@@ -34,6 +34,7 @@ pub const WAIT_TIMEOUT: DWORD = 0x0000_0102;
 pub const INFINITE: DWORD = 0xFFFF_FFFF;
 pub const ATTACH_PARENT_PROCESS: DWORD = 0xFFFF_FFFF;
 pub const SW_SHOWNORMAL: i32 = 1;
+pub const STARTF_USESHOWWINDOW: DWORD = 0x0000_0001;
 pub const SPI_GETANIMATION: DWORD = 0x0048;
 pub const SPI_SETANIMATION: DWORD = 0x0049;
 pub const SPIF_UPDATEINIFILE: DWORD = 0x01;
@@ -249,6 +250,23 @@ pub fn trim_working_set() {
     }
 }
 
+/// Ensures `balam-boot.exe` runs as Per-Monitor DPI Aware v2 so launched startup apps
+/// inherit real monitor coordinates on HiDPI displays.
+pub fn enable_per_monitor_dpi() {
+    type SetDpiCtxFn = unsafe extern "system" fn(isize) -> BOOL;
+    unsafe {
+        let u32_mod = GetModuleHandleW(wide("user32.dll").as_ptr());
+        if !u32_mod.is_null() {
+            let p = GetProcAddress(u32_mod, c"SetProcessDpiAwarenessContext".as_ptr().cast());
+            if !p.is_null() {
+                let f: SetDpiCtxFn = std::mem::transmute(p);
+                // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+                let _ = f(-4);
+            }
+        }
+    }
+}
+
 pub fn reg_write_sz(hive: HKEY, subkey: &str, value: &str, data: &str) -> Result<(), LONG> {
     let sub = wide(subkey);
     let val = wide(value);
@@ -436,6 +454,8 @@ pub fn spawn_command_line(cmdline: &str, keep_handle: bool) -> Option<HANDLE> {
     let mut wcmd = wide(&expanded);
     let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
     si.cb = size_of::<STARTUPINFOW>() as DWORD;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNORMAL as u16;
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let ok = unsafe { CreateProcessW(ptr::null(), wcmd.as_mut_ptr(), ptr::null(), ptr::null(), 0, 0, ptr::null(), ptr::null(), &si, &mut pi) != 0 };
     if !ok {

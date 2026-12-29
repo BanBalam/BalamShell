@@ -19,8 +19,6 @@ pub const STATUS_H: f32 = 30.0;
 pub const SIDEBAR_W: f32 = 224.0;
 pub const HEADER_H: f32 = 32.0;
 pub const ROW_H: f32 = 36.0;
-pub const GRID_W: f32 = 128.0;
-pub const GRID_H: f32 = 128.0;
 
 pub mod g {
     pub const BACK: char = '\u{E72B}';
@@ -61,6 +59,9 @@ pub mod g {
     pub const MORE: char = '\u{E712}';
     pub const PLAY: char = '\u{F5B0}';
     pub const PAUSE: char = '\u{F8AE}';
+    pub const SHIELD: char = '\u{E72E}';
+    pub const EJECT: char = '\u{F847}';
+    pub const PANE: char = '\u{E8A0}';
     pub const CHEVRON_UP: char = '\u{E70E}';
     pub const CHEVRON_DOWN: char = '\u{E70D}';
 }
@@ -80,12 +81,14 @@ pub enum Hit {
     Crumb(String),
     EditPath,
     ViewMode(ViewMode),
+    CycleView,
     SearchBox,
     SidebarPath(String),
     SidebarUnpin(String),
     SortBy(SortColumn),
     Entry(usize),
     DriveCard(String),
+    EjectDrive(char),
     EmptyRecycleBin,
     RestoreRecycle(usize),
     CmdNewFolder,
@@ -95,6 +98,7 @@ pub enum Hit {
     CmdRename,
     CmdDelete,
     CmdToggleHidden,
+    CmdPreviewPane,
     CmdProperties,
     CmdTerminal,
     ViewportEmpty,
@@ -108,10 +112,12 @@ pub enum MenuAct {
     Rename,
     Delete,
     Open,
+    RunAdmin(String),
     OpenWith(String),
     OpenNewTab,
     QuickView,
     NewFolder,
+    NewShell(usize),
     PinToggle(String),
     CompressZip,
     ExtractZip(String),
@@ -131,6 +137,7 @@ pub struct ContextMenuState {
     pub is_pinned: bool,
     pub is_zip: bool,
     pub verbs: Vec<StaticVerb>,
+    pub shell_new: Vec<smooth_platform::shell_new::ShellNewItem>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +162,9 @@ pub struct UiState<'a> {
     pub folders: &'a [UserFolder],
     pub pinned: &'a [String],
     pub show_hidden: bool,
+    pub show_preview_pane: bool,
+    pub cut_paths: &'a [String],
+    pub lasso: Option<Rect>,
     pub recycle_info: (u64, u64),
     pub recycle_items: &'a [RecycleItem],
     pub hover: Option<Hit>,
@@ -183,7 +193,11 @@ pub fn paint_window(p: &mut Painter, st: &UiState<'_>) -> FrameOut {
     let c = st.pal;
     let full = rect(0.0, 0.0, st.w, st.h);
 
-    // Subtle interior wash (window Glass provides real backdrop + rim).
+    // Readable interior scrim when glass opacity is very low, preserving translucent Liquid Glass depth.
+    let scrim = c.panel_scrim();
+    if scrim.a > 0.01 {
+        p.fill(full, 0.0, scrim);
+    }
     p.fill(full, 0.0, c.tint.0.alpha(if c.dark { 0.35 } else { 0.28 }));
 
     // 1. Integrated Titlebar + Tabs.
@@ -208,9 +222,15 @@ pub fn paint_window(p: &mut Painter, st: &UiState<'_>) -> FrameOut {
     paint_sidebar(p, st, side_r, &mut out);
     p.fill(rect(SIDEBAR_W, body_top, 1.0, body_h), 0.0, c.line);
 
-    let view_r = rect(SIDEBAR_W + 1.0, body_top, (st.w - SIDEBAR_W - 1.0).max(200.0), body_h);
+    let preview_w = if st.show_preview_pane && st.w >= 760.0 { 260.0 } else { 0.0 };
+    let view_r = rect(SIDEBAR_W + 1.0, body_top, (st.w - SIDEBAR_W - 1.0 - preview_w).max(200.0), body_h);
     out.viewport = view_r;
     paint_viewport(p, st, view_r, &mut out);
+    if preview_w > 0.0 {
+        let prev_r = rect(view_r.right(), body_top, preview_w, body_h);
+        p.fill(rect(prev_r.x, prev_r.y, 1.0, prev_r.h), 0.0, c.line);
+        paint_preview_pane(p, st, rect(prev_r.x + 1.0, prev_r.y, prev_r.w - 1.0, prev_r.h), &mut out);
+    }
 
     // 4. Status Bar.
     let status_r = rect(0.0, st.h - STATUS_H, st.w, STATUS_H);
@@ -318,22 +338,28 @@ fn paint_toolbar(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut)
     }
     x += 6.0;
 
-    // Right side: Search box + View mode segmented toggle.
+    // Right side: Search box + View mode switcher (Details / Icons cycle).
     let search_w = (r.w * 0.24).clamp(170.0, 250.0);
     let search_r = rect(r.right() - search_w - 12.0, y, search_w, 32.0);
-    let toggle_r = rect(search_r.x - 76.0, y, 68.0, 32.0);
+    let toggle_r = rect(search_r.x - 108.0, y, 100.0, 32.0);
 
-    // Segmented Details / Grid toggle.
+    // Segmented Details / Grid + CycleView button (Medium -> Large -> Extra Large -> Tiles -> List).
     p.fill(toggle_r, tokens::RADIUS_XS, c.track);
-    for (i, (mode, glyph)) in [(ViewMode::Details, g::LIST), (ViewMode::Grid, g::GRID)].into_iter().enumerate() {
+    for (i, (mode, glyph)) in [(ViewMode::Details, g::LIST), (ViewMode::Large, g::GRID)].into_iter().enumerate() {
         let sr = rect(toggle_r.x + 2.0 + i as f32 * 32.0, toggle_r.y + 2.0, 32.0, 28.0);
-        let on = st.view == mode;
+        let on = if i == 0 { st.view == ViewMode::Details || st.view == ViewMode::List } else { st.view.is_grid() };
         if on {
             p.fill(sr, 6.0, c.card);
         }
         p.icon(glyph, sr, 13.0, if on { c.accent } else { c.dim });
         out.spots.push((sr, Hit::ViewMode(mode)));
     }
+    let cyc_r = rect(toggle_r.x + 66.0, toggle_r.y + 2.0, 32.0, 28.0);
+    if st.hover == Some(Hit::CycleView) {
+        p.fill(cyc_r, 6.0, c.card);
+    }
+    p.icon(g::CHEVRON_DOWN, cyc_r, 10.5, c.dim);
+    out.spots.push((cyc_r, Hit::CycleView));
 
     // Search field.
     let editing_search = st.edit_mode == ActiveEdit::Search;
@@ -515,7 +541,15 @@ fn paint_viewport(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut
 
     match st.view {
         ViewMode::Details => paint_details(p, st, r, out),
-        ViewMode::Grid => paint_grid(p, st, r, out),
+        ViewMode::List => paint_compact_list(p, st, r, out),
+        ViewMode::Tiles => paint_tiles(p, st, r, out),
+        ViewMode::Grid | ViewMode::Large | ViewMode::ExtraLarge => paint_grid(p, st, r, out),
+    }
+    if let Some(lasso) = st.lasso {
+        if lasso.w > 2.0 && lasso.h > 2.0 {
+            p.fill(lasso, 4.0, st.pal.accent.alpha(0.20));
+            p.stroke(lasso, 4.0, 1.25, st.pal.accent.alpha(0.85));
+        }
     }
     p.unclip();
 }
@@ -555,6 +589,15 @@ fn paint_this_pc(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut)
         let sub = format!("{} {} {}", fmt_bytes(d.free), tr("free of"), fmt_bytes(d.total));
         p.text(&sub, rect(cr.x + 56.0, cr.y + 52.0, cr.w - 68.0, 18.0), TextStyle { size: 11.5, weight: 400, align: Align::Left, color: c.dim, wrap: false });
         out.spots.push((cr, hit));
+        if d.removable {
+            let ej = rect(cr.right() - 28.0, cr.y + 8.0, 22.0, 22.0);
+            let ej_hit = Hit::EjectDrive(d.letter);
+            if st.hover.as_ref() == Some(&ej_hit) {
+                p.fill(ej, 6.0, c.accent.alpha(0.22));
+            }
+            p.icon(g::EJECT, ej, 11.0, c.dim);
+            out.spots.push((ej, ej_hit));
+        }
     }
     let rows = st.drives.len().div_ceil(cols);
     out.content_h = rows as f32 * (card_h + gap) + 60.0;
@@ -625,6 +668,7 @@ fn paint_command_bar(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut Frame
         Some((g::TRASH, "", 32.0, has_sel && real_dir, false, true, Hit::CmdDelete)),
         None,
         Some((g::EYE, tr("Hidden"), 80.0, real_dir, st.show_hidden, false, Hit::CmdToggleHidden)),
+        Some((g::PANE, tr("Preview"), 84.0, real_dir, st.show_preview_pane, false, Hit::CmdPreviewPane)),
         Some((g::INFO, tr("Properties"), 98.0, has_sel && real_dir, false, false, Hit::CmdProperties)),
         Some((g::TERMINAL, "Terminal", 88.0, real_dir, false, false, Hit::CmdTerminal)),
     ];
@@ -716,8 +760,9 @@ fn paint_details(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut)
         }
 
         // Icon or cached bitmap.
+        let cut = is_cut_entry(st, entry);
         let icon_r = rect(row_r.x + 10.0, row_r.cy() - 10.0, 20.0, 20.0);
-        paint_entry_icon(p, st, entry, icon_r, 16.0);
+        paint_entry_icon(p, st, entry, icon_r, 16.0, if cut { 0.48 } else { 1.0 });
 
         let name_box = rect(row_r.x + 38.0, row_r.y, (name_w - 46.0).max(60.0), row_r.h);
         if st.edit_mode == ActiveEdit::Rename(idx) {
@@ -759,23 +804,27 @@ fn paint_grid(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut) {
     let c = st.pal;
     let tab = st.tabs.current();
     let pad = 14.0;
-    let inner = rect(r.x + pad, r.y + pad, (r.w - pad * 2.0).max(GRID_W), (r.h - pad).max(GRID_H));
-    let (start, end, cols) = visible_grid_range(st.entries.len(), tab.scroll, inner.h, inner.w, GRID_W, GRID_H);
+    let (cw, ch) = st.view.cell_size();
+    let inner = rect(r.x + pad, r.y + pad, (r.w - pad * 2.0).max(cw), (r.h - pad).max(ch));
+    let (start, end, cols) = visible_grid_range(st.entries.len(), tab.scroll, inner.h, inner.w, cw, ch);
     let total_rows = st.entries.len().div_ceil(cols);
-    out.content_h = total_rows as f32 * GRID_H + pad * 2.0;
+    out.content_h = total_rows as f32 * ch + pad * 2.0;
 
     if st.entries.is_empty() {
         p.text(tr("This folder is empty"), inner, TextStyle { size: 13.5, weight: 400, align: Align::Center, color: c.faint, wrap: false });
         return;
     }
 
+    let thumb_h = (ch - 56.0).max(56.0);
+    let glyph_sz = (thumb_h * 0.56).clamp(38.0, 88.0);
     for idx in start..end {
         let entry = &st.entries[idx];
         let col = idx % cols;
         let row = idx / cols;
-        let cell = rect(inner.x + col as f32 * GRID_W, inner.y + row as f32 * GRID_H - tab.scroll, GRID_W - 8.0, GRID_H - 8.0);
+        let cell = rect(inner.x + col as f32 * cw, inner.y + row as f32 * ch - tab.scroll, cw - 8.0, ch - 8.0);
         let selected = tab.selected.contains(&idx);
         let hovered = st.hover == Some(Hit::Entry(idx));
+        let cut = is_cut_entry(st, entry);
         if selected {
             p.fill(cell, tokens::RADIUS_MD, c.accent.alpha(if c.dark { 0.24 } else { 0.16 }));
             p.stroke(cell, tokens::RADIUS_MD, 1.25, c.accent.alpha(0.65));
@@ -783,32 +832,135 @@ fn paint_grid(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut) {
             p.fill(cell, tokens::RADIUS_MD, c.card);
         }
 
-        let thumb_r = rect(cell.x + 22.0, cell.y + 10.0, cell.w - 44.0, 64.0);
-        paint_entry_icon(p, st, entry, thumb_r, 42.0);
+        let thumb_r = rect(cell.x + 10.0, cell.y + 8.0, cell.w - 20.0, thumb_h);
+        paint_entry_icon(p, st, entry, thumb_r, glyph_sz, if cut { 0.48 } else { 1.0 });
         if entry.cloud_only {
             p.icon(g::CLOUD, rect(cell.right() - 22.0, cell.y + 6.0, 16.0, 16.0), 12.0, c.accent);
         }
 
-        let lbl_r = rect(cell.x + 6.0, cell.y + 78.0, cell.w - 12.0, 36.0);
+        let lbl_r = rect(cell.x + 6.0, thumb_r.bottom() + 4.0, cell.w - 12.0, (cell.bottom() - thumb_r.bottom() - 6.0).max(28.0));
         if st.edit_mode == ActiveEdit::Rename(idx) {
             p.fill(lbl_r, 6.0, c.card);
             p.stroke(lbl_r, 6.0, 1.5, c.accent);
             let ta = lbl_r.inset(4.0, 0.0);
             p.text(&st.edit_box.text, ta, TextStyle { size: 11.5, weight: 400, align: Align::Center, color: c.text, wrap: false });
         } else {
-            p.text(&entry.name, lbl_r, TextStyle { size: 11.5, weight: 400, align: Align::Center, color: c.text, wrap: true });
+            let txt_col = if cut || entry.hidden { c.dim } else { c.text };
+            p.text(&entry.name, lbl_r, TextStyle { size: 11.5, weight: 400, align: Align::Center, color: txt_col, wrap: true });
         }
         out.spots.push((cell, Hit::Entry(idx)));
     }
 }
 
-fn paint_entry_icon(p: &mut Painter, st: &UiState<'_>, entry: &FileEntry, r: Rect, glyph_size: f32) {
+fn paint_compact_list(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut) {
+    let c = st.pal;
+    let tab = st.tabs.current();
+    let pad = 10.0;
+    let (cw, ch) = ViewMode::List.cell_size();
+    let inner = rect(r.x + pad, r.y + pad, (r.w - pad * 2.0).max(cw), (r.h - pad).max(ch));
+    let (start, end, cols) = visible_grid_range(st.entries.len(), tab.scroll, inner.h, inner.w, cw, ch);
+    let total_rows = st.entries.len().div_ceil(cols);
+    out.content_h = total_rows as f32 * ch + pad * 2.0;
+    for idx in start..end {
+        let entry = &st.entries[idx];
+        let col = idx % cols;
+        let row = idx / cols;
+        let cell = rect(inner.x + col as f32 * cw, inner.y + row as f32 * ch - tab.scroll, cw - 6.0, ch - 3.0);
+        let selected = tab.selected.contains(&idx);
+        let hovered = st.hover == Some(Hit::Entry(idx));
+        let cut = is_cut_entry(st, entry);
+        if selected {
+            p.fill(cell, tokens::RADIUS_XS, c.accent.alpha(if c.dark { 0.25 } else { 0.18 }));
+        } else if hovered {
+            p.fill(cell, tokens::RADIUS_XS, c.card);
+        }
+        paint_entry_icon(p, st, entry, rect(cell.x + 6.0, cell.cy() - 9.0, 18.0, 18.0), 14.0, if cut { 0.48 } else { 1.0 });
+        p.text(
+            &entry.name,
+            rect(cell.x + 28.0, cell.y, cell.w - 34.0, cell.h),
+            TextStyle { size: 12.0, weight: if entry.is_dir { 500 } else { 400 }, align: Align::Left, color: if cut || entry.hidden { c.dim } else { c.text }, wrap: false },
+        );
+        out.spots.push((cell, Hit::Entry(idx)));
+    }
+}
+
+fn paint_tiles(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut) {
+    let c = st.pal;
+    let tab = st.tabs.current();
+    let pad = 12.0;
+    let (cw, ch) = ViewMode::Tiles.cell_size();
+    let inner = rect(r.x + pad, r.y + pad, (r.w - pad * 2.0).max(cw), (r.h - pad).max(ch));
+    let (start, end, cols) = visible_grid_range(st.entries.len(), tab.scroll, inner.h, inner.w, cw, ch);
+    let total_rows = st.entries.len().div_ceil(cols);
+    out.content_h = total_rows as f32 * ch + pad * 2.0;
+    for idx in start..end {
+        let entry = &st.entries[idx];
+        let col = idx % cols;
+        let row = idx / cols;
+        let cell = rect(inner.x + col as f32 * cw, inner.y + row as f32 * ch - tab.scroll, cw - 8.0, ch - 6.0);
+        let selected = tab.selected.contains(&idx);
+        let hovered = st.hover == Some(Hit::Entry(idx));
+        let cut = is_cut_entry(st, entry);
+        if selected {
+            p.fill(cell, tokens::RADIUS_SM, c.accent.alpha(if c.dark { 0.24 } else { 0.16 }));
+            p.stroke(cell, tokens::RADIUS_SM, 1.0, c.accent.alpha(0.6));
+        } else if hovered {
+            p.fill(cell, tokens::RADIUS_SM, c.card);
+        }
+        paint_entry_icon(p, st, entry, rect(cell.x + 8.0, cell.cy() - 24.0, 48.0, 48.0), 34.0, if cut { 0.48 } else { 1.0 });
+        let tx = cell.x + 64.0;
+        let tw = (cell.w - 72.0).max(40.0);
+        p.text(&entry.name, rect(tx, cell.y + 8.0, tw, 18.0), TextStyle { size: 12.5, weight: 500, align: Align::Left, color: if cut || entry.hidden { c.dim } else { c.text }, wrap: false });
+        let kind = if entry.is_dir { tr("Folder").into() } else { entry.kind_label() };
+        p.text(&kind, rect(tx, cell.y + 26.0, tw, 16.0), TextStyle { size: 11.0, weight: 400, align: Align::Left, color: c.dim, wrap: false });
+        if !entry.is_dir {
+            p.text(&fmt_bytes(entry.size), rect(tx, cell.y + 42.0, tw, 15.0), TextStyle { size: 11.0, weight: 400, align: Align::Left, color: c.faint, wrap: false });
+        }
+        out.spots.push((cell, Hit::Entry(idx)));
+    }
+}
+
+fn paint_preview_pane(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut) {
+    let c = st.pal;
+    let a = r.inset(14.0, 14.0);
+    let sel = st.tabs.current().selected.first().and_then(|&i| st.entries.get(i));
+    let Some(entry) = sel else {
+        p.text(tr("Select an item to preview"), a, TextStyle { size: 12.5, weight: 400, align: Align::Center, color: c.faint, wrap: true });
+        return;
+    };
+    let thumb_box = rect(a.x, a.y, a.w, 164.0);
+    p.fill(thumb_box, tokens::RADIUS_MD, c.card);
+    paint_entry_icon(p, st, entry, thumb_box.inset(10.0, 10.0), 56.0, 1.0);
+    let mut y = thumb_box.bottom() + 12.0;
+    p.text(&entry.name, rect(a.x, y, a.w, 36.0), TextStyle { size: 13.5, weight: 600, align: Align::Left, color: c.text, wrap: true });
+    y += 40.0;
+    let meta = [
+        (tr("Type"), if entry.is_dir { tr("Folder").to_string() } else { entry.kind_label() }),
+        (tr("Size"), if entry.is_dir { "—".into() } else { fmt_bytes(entry.size) }),
+        (tr("Date modified"), fmt_date(entry.modified_utc)),
+    ];
+    for (k, v) in meta {
+        p.text(k, rect(a.x, y, a.w, 15.0), TextStyle { size: 11.0, weight: 600, align: Align::Left, color: c.dim, wrap: false });
+        p.text(&v, rect(a.x, y + 15.0, a.w, 18.0), TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.text, wrap: false });
+        y += 38.0;
+    }
+    let prop_btn = rect(a.x, (y + 6.0).min(a.bottom() - 32.0), a.w, 30.0);
+    p.fill(prop_btn, tokens::RADIUS_XS, c.accent.alpha(0.20));
+    p.text(tr("Properties"), prop_btn, TextStyle { size: 12.0, weight: 600, align: Align::Center, color: c.text, wrap: false });
+    out.spots.push((prop_btn, Hit::CmdProperties));
+}
+
+fn is_cut_entry(st: &UiState<'_>, entry: &FileEntry) -> bool {
+    st.cut_paths.iter().any(|p| p.eq_ignore_ascii_case(&entry.path))
+}
+
+fn paint_entry_icon(p: &mut Painter, st: &UiState<'_>, entry: &FileEntry, r: Rect, glyph_size: f32, opacity: f32) {
     let c = st.pal;
     if let Some(Some(bmp)) = st.thumbs.get(&entry.path) {
         let aspect = bmp.w as f32 / bmp.h.max(1) as f32;
         let (dw, dh) = if r.w / r.h.max(1.0) > aspect { (r.h * aspect, r.h) } else { (r.w, r.w / aspect.max(0.01)) };
         let dst = r.center(dw.min(r.w), dh.min(r.h));
-        p.image(bmp, dst, if glyph_size > 24.0 { 6.0 } else { 3.0 }, 1.0);
+        p.image(bmp, dst, if glyph_size > 24.0 { 6.0 } else { 3.0 }, opacity);
     } else {
         let (gl, col) = if entry.is_dir {
             (g::FOLDER, c.accent)
@@ -816,12 +968,14 @@ fn paint_entry_icon(p: &mut Painter, st: &UiState<'_>, entry: &FileEntry, r: Rec
             (g::ZIP, c.warn)
         } else if matches!(entry.ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
             (g::PICTURE, c.good)
+        } else if matches!(entry.ext.as_str(), "mp4" | "mkv" | "mov" | "avi" | "webm") {
+            (g::VIDEO, c.accent)
         } else if matches!(entry.ext.as_str(), "mp3" | "wav" | "flac" | "m4a") {
             (g::MUSIC, c.accent)
         } else {
             (g::FILE, c.dim)
         };
-        p.icon(gl, r, glyph_size, col);
+        p.icon(gl, r, glyph_size, col.alpha(col.a * opacity));
     }
 }
 
@@ -838,18 +992,26 @@ fn paint_status(p: &mut Painter, st: &UiState<'_>, r: Rect) {
             left.push_str(&format!(" ({})", fmt_bytes(sel_bytes)));
         }
     }
-    p.text(&left, rect(r.x + 14.0, r.y, r.w * 0.65, r.h), TextStyle { size: 11.5, weight: 400, align: Align::Left, color: c.dim, wrap: false });
-    if !st.status_msg.is_empty() {
-        p.text(st.status_msg, rect(r.x + r.w * 0.5, r.y, r.w * 0.5 - 14.0, r.h), TextStyle { size: 11.5, weight: 500, align: Align::Right, color: c.accent, wrap: false });
+    if let Some(d_letter) = tab.path.chars().next().filter(|_| tab.path.as_bytes().get(1) == Some(&b':')) {
+        if let Some(drv) = st.drives.iter().find(|d| d.letter.eq_ignore_ascii_case(&d_letter)) {
+            left.push_str(&format!("  ·  {} {}", fmt_bytes(drv.free), tr("free")));
+        }
     }
+    p.text(&left, rect(r.x + 14.0, r.y, r.w * 0.68, r.h), TextStyle { size: 11.5, weight: 400, align: Align::Left, color: c.dim, wrap: false });
+    let right_msg = if st.status_msg.is_empty() { tr(st.view.label_key()) } else { st.status_msg };
+    p.text(right_msg, rect(r.x + r.w * 0.65, r.y, r.w * 0.35 - 14.0, r.h), TextStyle { size: 11.5, weight: 500, align: Align::Right, color: c.accent, wrap: false });
 }
 
 /// Computes the size and item list of the Iris Reveal context menu (`right click.mp4` 4-button top row + static verbs + Windows fallback).
 pub fn menu_layout(menu: &ContextMenuState) -> (f32, f32, Vec<MenuItem>) {
     let mut items = Vec::new();
     if let Some(path) = &menu.target_path {
+        let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         items.push(MenuItem::Action(g::EYE, tr("QuickView").into(), MenuAct::QuickView, false));
         items.push(MenuItem::Action(g::FOLDER, tr("Open").into(), MenuAct::Open, false));
+        if !menu.target_is_dir && matches!(ext.as_str(), "exe" | "lnk" | "bat" | "cmd" | "msi") {
+            items.push(MenuItem::Action(g::SHIELD, tr("Run as administrator").into(), MenuAct::RunAdmin(path.clone()), false));
+        }
         if !menu.target_is_dir {
             items.push(MenuItem::Action(g::MORE, tr("Open with…").into(), MenuAct::OpenWith(path.clone()), false));
         }
@@ -872,6 +1034,10 @@ pub fn menu_layout(menu: &ContextMenuState) -> (f32, f32, Vec<MenuItem>) {
     } else {
         items.push(MenuItem::Action(g::PASTE, tr("Paste").into(), MenuAct::Paste, false));
         items.push(MenuItem::Action(g::ADD, tr("New folder").into(), MenuAct::NewFolder, false));
+        for (idx, sn) in menu.shell_new.iter().take(6).enumerate() {
+            items.push(MenuItem::Action(g::FILE, format!("{}: {}", tr("New"), sn.label), MenuAct::NewShell(idx), false));
+        }
+        items.push(MenuItem::Sep);
         items.push(MenuItem::Action(g::TERMINAL, tr("Open in Terminal").into(), MenuAct::TerminalHere, false));
     }
 

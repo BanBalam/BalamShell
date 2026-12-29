@@ -17,7 +17,7 @@ use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::{Color, GlassFinish, Palette};
 use smooth_core::config::{Config, Glass as CfgGlass, MotionSpeed, MotionStyle, Theme};
 use smooth_core::edit::{Move, TextBox};
-use smooth_core::files_model::{sort_entries, FileEntry, FilesPrefs, SortColumn, SortDir, TabManager, ViewMode, RECYCLE_BIN, THIS_PC};
+use smooth_core::files_model::{sort_entries, FileEntry, FilesPrefs, SortColumn, SortDir, TabManager, RECYCLE_BIN, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, tokens};
 use smooth_motion::{Motion, Speed, Style};
@@ -151,6 +151,11 @@ struct App {
     qv: Option<QuickViewState>,
     qv_bitmap: Option<Rc<Bitmap>>,
     undo: Vec<UndoAction>,
+    cut_paths: Vec<String>,
+    shell_new: Vec<os::shell_new::ShellNewItem>,
+    lasso_start: Option<(f32, f32)>,
+    lasso_rect: Option<smooth_core::Rect>,
+    drag_paths: Option<(Vec<String>, f32, f32)>,
 
     thumbs: HashMap<String, Option<Rc<Bitmap>>>,
     loader: ThumbLoader,
@@ -268,6 +273,11 @@ fn run_app(initial_arg: Option<String>, select_file: Option<String>) -> Result<(
         qv: None,
         qv_bitmap: None,
         undo: vec![],
+        cut_paths: vec![],
+        shell_new: os::shell_new::discover_shell_new(),
+        lasso_start: None,
+        lasso_rect: None,
+        drag_paths: None,
         thumbs: HashMap::new(),
         loader,
         watcher: None,
@@ -361,7 +371,9 @@ fn apply_config(gfx: &Gfx, cfg: &Config) -> (Palette, Motion) {
 
 fn resolve_backdrop(cfg: &Config) -> Backdrop {
     let look = os::util::system_look();
-    if cfg.look.glass == CfgGlass::Solid || cfg.look.finish == GlassFinish::Obsidian || !os::util::win11() || !look.transparency {
+    // In Explorer-free True Shell Mode, HostBackdropBrush can render solid black; use clean Solid/scrim backdrop.
+    let no_explorer = os::taskbar::explorer_bars().is_empty();
+    if no_explorer || cfg.look.glass == CfgGlass::Solid || cfg.look.finish == GlassFinish::Obsidian || !os::util::win11() || !look.transparency {
         Backdrop::Solid
     } else {
         Backdrop::Live
@@ -427,13 +439,15 @@ impl App {
     }
 
     fn request_visible_thumbs(&mut self) {
-        let want_thumb = self.prefs.view == ViewMode::Grid;
+        let want_thumb = self.prefs.view.is_grid() || self.prefs.show_preview_pane;
+        let thumb_px = if self.prefs.show_preview_pane { self.prefs.view.thumb_px().max(192) } else { self.prefs.view.thumb_px() };
         let max_req = if want_thumb { 48 } else { 32 };
-        let start = (self.tabs.current().scroll / ui::ROW_H).floor().max(0.0) as usize;
+        let (_, row_h) = self.prefs.view.cell_size();
+        let start = (self.tabs.current().scroll / row_h.max(24.0)).floor().max(0.0) as usize;
         for entry in self.entries.iter().skip(start).take(max_req) {
             if !self.thumbs.contains_key(&entry.path) {
                 self.thumbs.insert(entry.path.clone(), None);
-                self.loader.request(entry.path.clone(), entry.is_dir, entry.cloud_only, want_thumb);
+                self.loader.request(entry.path.clone(), entry.is_dir, entry.cloud_only, want_thumb, thumb_px);
             }
         }
     }
@@ -473,6 +487,9 @@ impl App {
             folders: &self.folders,
             pinned: &self.prefs.pinned,
             show_hidden: self.prefs.show_hidden,
+            show_preview_pane: self.prefs.show_preview_pane,
+            cut_paths: &self.cut_paths,
+            lasso: self.lasso_rect,
             recycle_info: self.recycle_info,
             recycle_items: &self.recycle_items,
             hover: self.hover.clone(),
@@ -564,6 +581,24 @@ impl App {
                 self.restyle();
             }
             WinEvent::Move(x, y) => {
+                if let Some((x0, y0)) = self.lasso_start {
+                    let lx = x0.min(x);
+                    let ly = y0.min(y);
+                    let lr = rect(lx, ly, (x - x0).abs(), (y - y0).abs());
+                    self.lasso_rect = Some(lr);
+                    let mut picked = Vec::new();
+                    for (sr, hit) in &self.frame.spots {
+                        if let Hit::Entry(idx) = hit {
+                            let intersects = sr.x < lr.right() && sr.right() > lr.x && sr.y < lr.bottom() && sr.bottom() > lr.y;
+                            if intersects && !picked.contains(idx) {
+                                picked.push(*idx);
+                            }
+                        }
+                    }
+                    self.tabs.current_mut().selected = picked;
+                    self.dirty = true;
+                    return;
+                }
                 if self.menu.is_some() {
                     let lx = x - self.menu_rect.x;
                     let ly = y - self.menu_rect.y;
@@ -581,6 +616,28 @@ impl App {
                 }
             }
             WinEvent::Down(btn, x, y, dbl) => self.on_mouse_down(btn, x, y, dbl),
+            WinEvent::Up(MouseBtn::Left, x, y) => {
+                if self.lasso_start.take().is_some() {
+                    self.lasso_rect = None;
+                    self.dirty = true;
+                }
+                if let Some((paths, sx, sy)) = self.drag_paths.take() {
+                    if (x - sx).hypot(y - sy) > 10.0 {
+                        let target_dir = match self.frame.hit_at(x, y) {
+                            Some(Hit::Entry(idx)) => self.entries.get(idx).filter(|e| e.is_dir).map(|e| e.path.clone()),
+                            Some(Hit::SidebarPath(p)) | Some(Hit::DriveCard(p)) if !p.starts_with("balam://") => Some(p),
+                            _ => None,
+                        };
+                        if let Some(dest) = target_dir {
+                            if !paths.iter().any(|p| p.eq_ignore_ascii_case(&dest)) {
+                                let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+                                self.start_transfer(paths, dest, !ctrl);
+                            }
+                        }
+                    }
+                }
+            }
+            WinEvent::Up(..) => {}
             WinEvent::Wheel(delta, _x, _y) => {
                 let step = -(delta as f32 / 120.0) * 96.0;
                 if let Some(qv) = &mut self.qv {
@@ -718,7 +775,25 @@ impl App {
             (MouseBtn::Left, Some(Hit::ViewMode(m))) => {
                 self.prefs.view = m;
                 fs_ops::save_prefs(&self.prefs);
+                self.thumbs.clear();
                 self.request_visible_thumbs();
+                self.dirty = true;
+            }
+            (MouseBtn::Left, Some(Hit::CycleView)) => {
+                self.prefs.view = self.prefs.view.next();
+                fs_ops::save_prefs(&self.prefs);
+                self.thumbs.clear();
+                self.request_visible_thumbs();
+                self.dirty = true;
+            }
+            (MouseBtn::Left, Some(Hit::EjectDrive(letter))) => {
+                match fs_ops::eject_removable_drive(letter) {
+                    Ok(()) => {
+                        self.status_msg = format!("Ejected {letter}:");
+                        self.drives = fs_ops::list_drives();
+                    }
+                    Err(e) => self.status_msg = e,
+                }
                 self.dirty = true;
             }
             (MouseBtn::Left, Some(Hit::SortBy(col))) => {
@@ -763,6 +838,12 @@ impl App {
                 fs_ops::save_prefs(&self.prefs);
                 self.reload_dir();
             }
+            (MouseBtn::Left, Some(Hit::CmdPreviewPane)) => {
+                self.prefs.show_preview_pane ^= true;
+                fs_ops::save_prefs(&self.prefs);
+                self.request_visible_thumbs();
+                self.dirty = true;
+            }
             (MouseBtn::Left, Some(Hit::CmdProperties)) => {
                 if let Some(p) = self.selected_paths().into_iter().next() {
                     fs_ops::open_properties(p);
@@ -779,10 +860,19 @@ impl App {
                     self.open_entry(idx);
                 } else {
                     self.select_entry(idx);
+                    let paths = self.selected_paths();
+                    if !paths.is_empty() {
+                        self.drag_paths = Some((paths, x, y));
+                    }
+                    if self.prefs.show_preview_pane {
+                        self.request_visible_thumbs();
+                    }
                 }
             }
             (MouseBtn::Left, Some(Hit::ViewportEmpty)) => {
                 self.tabs.current_mut().selected.clear();
+                self.lasso_start = Some((x, y));
+                self.lasso_rect = None;
                 self.dirty = true;
             }
             (MouseBtn::Right, Some(Hit::Entry(idx))) => {
@@ -844,7 +934,7 @@ impl App {
             }
             None => (None, false, false, false, context_menu::static_verbs_for(None)),
         };
-        let state = ContextMenuState { x, y, target_path, target_is_dir, is_pinned, is_zip, verbs };
+        let state = ContextMenuState { x, y, target_path, target_is_dir, is_pinned, is_zip, verbs, shell_new: self.shell_new.clone() };
         let (mw, mh, _) = ui::menu_layout(&state);
         let mx = x.min((self.w_dip() - mw - 10.0).max(8.0)).max(8.0);
         let my = y.min((self.h_dip() - mh - 10.0).max(8.0)).max(8.0);
@@ -953,6 +1043,7 @@ impl App {
                     self.open_entry(idx);
                 }
             }
+            MenuAct::RunAdmin(p) => fs_ops::run_as_admin(p),
             MenuAct::OpenWith(p) => fs_ops::open_with(p),
             MenuAct::OpenNewTab => {
                 if let Some(e) = self.tabs.current().selected.first().and_then(|&i| self.entries.get(i)) {
@@ -964,6 +1055,20 @@ impl App {
             }
             MenuAct::QuickView => self.toggle_quickview(),
             MenuAct::NewFolder => self.do_new_folder(),
+            MenuAct::NewShell(idx) => {
+                if !dir.starts_with("balam://") {
+                    if let Some(item) = self.shell_new.get(idx).cloned() {
+                        if let Ok(Some(created)) = os::shell_new::create_shell_new(Path::new(&dir), &item) {
+                            let target = created.to_string_lossy().into_owned();
+                            self.reload_dir();
+                            if let Some(pos) = self.entries.iter().position(|e| e.path.eq_ignore_ascii_case(&target)) {
+                                self.tabs.current_mut().selected = vec![pos];
+                                self.begin_rename();
+                            }
+                        }
+                    }
+                }
+            }
             MenuAct::PinToggle(path) => {
                 if self.prefs.pinned.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
                     self.prefs.pinned.retain(|p| !p.eq_ignore_ascii_case(&path));
@@ -1024,6 +1129,7 @@ impl App {
     fn do_copy(&mut self) {
         let paths = self.selected_paths();
         if !paths.is_empty() {
+            self.cut_paths.clear();
             os::clipboard::write(self.hwnd.0 as isize, &os::clipboard::Clip::Files(paths));
             self.status_msg = tr("Copied").into();
             self.dirty = true;
@@ -1033,6 +1139,7 @@ impl App {
     fn do_cut(&mut self) {
         let paths = self.selected_paths();
         if !paths.is_empty() {
+            self.cut_paths = paths.clone();
             os::clipboard::cut_files(self.hwnd.0 as isize, &paths);
             self.status_msg = tr("Cut").into();
             self.dirty = true;
@@ -1045,6 +1152,9 @@ impl App {
             return;
         }
         if let Some((paths, is_move)) = os::clipboard::read_file_drop(self.hwnd.0 as isize) {
+            if is_move {
+                self.cut_paths.clear();
+            }
             self.start_transfer(paths, dir, is_move);
         }
     }
@@ -1186,6 +1296,12 @@ impl App {
                     self.dirty = true;
                 }
                 VK_RETURN => self.commit_edit(),
+                VK_TAB if self.edit_mode == ActiveEdit::Path => {
+                    if let Some(done) = fs_ops::autocomplete_path(&self.edit_box.text) {
+                        self.edit_box = TextBox::new(&done);
+                        self.dirty = true;
+                    }
+                }
                 VK_LEFT => {
                     self.edit_box.go(if ctrl { Move::WordLeft } else { Move::Left }, shift);
                     self.dirty = true;
@@ -1263,6 +1379,12 @@ impl App {
                 self.dirty = true;
             }
             VK_N if ctrl && shift => self.do_new_folder(),
+            VK_P if alt => {
+                self.prefs.show_preview_pane ^= true;
+                fs_ops::save_prefs(&self.prefs);
+                self.request_visible_thumbs();
+                self.dirty = true;
+            }
             VK_H if ctrl => {
                 self.prefs.show_hidden ^= true;
                 fs_ops::save_prefs(&self.prefs);

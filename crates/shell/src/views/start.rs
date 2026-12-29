@@ -49,6 +49,10 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
+    let scrim = c.panel_scrim();
+    if scrim.a > 0.01 {
+        ui.p.fill(ui.p.area(), 0.0, scrim);
+    }
     let mut a = ui.p.area().inset(PAD, PAD);
     let top = a.cut_top(48.0);
     ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
@@ -66,11 +70,17 @@ pub fn draw(ui: &mut Ui) {
 
     let me = foot.cut_left(260.0);
     let pic = rect(me.x, me.cy() - 15.0, 30.0, 30.0);
-    ui.p.fill(pic, 15.0, c.accent);
     let name = if st.user.is_empty() { &st.cfg.general.name } else { &st.user };
-    let initial: String = name.chars().next().unwrap_or('S').to_uppercase().collect();
-    ui.center(&initial, pic, 13.5, 600, c.on_accent);
-    ui.text(name, rect(pic.right() + 10.0, me.y, me.w - 40.0, me.h), 13.0, 600, c.text);
+    let shown_name = if name.trim().is_empty() { "Balam" } else { name };
+    if let Some(avatar) = st.icon(crate::icons::USER_AVATAR) {
+        ui.p.image(&avatar, pic, 15.0, 1.0);
+        ui.p.stroke(pic, 15.0, 1.0, c.line);
+    } else {
+        ui.p.fill(pic, 15.0, c.accent);
+        let initial: String = shown_name.chars().next().unwrap_or('B').to_uppercase().collect();
+        ui.center(&initial, pic, 13.5, 600, c.on_accent);
+    }
+    ui.text(shown_name, rect(pic.right() + 10.0, me.y, me.w - 40.0, me.h), 13.0, 600, c.text);
     ui.spot(me.inset(-4.0, 1.0), tr("Account settings"), 16.0, Act::Url("ms-settings:yourinfo".into()));
     for (gl, l, act) in [
         // Behind a menu, so that no single click turns the computer off.

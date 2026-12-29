@@ -423,6 +423,9 @@ pub fn minimize(h: isize) {
 pub fn resize(h: isize, up: bool) {
     unsafe {
         let w = hwnd(h);
+        if h == 0 || is_shell(pid(w)) {
+            return;
+        }
         let style = GetWindowLongW(w, GWL_STYLE) as u32;
         let (needs, to) = match (up, IsZoomed(w).as_bool()) {
             (true, _) => (WS_MAXIMIZEBOX, SW_MAXIMIZE),
@@ -432,6 +435,53 @@ pub fn resize(h: isize, up: bool) {
         if style & needs.0 != 0 {
             let _ = ShowWindowAsync(w, to);
         }
+    }
+}
+
+/// Pure half-screen snap rectangle calculation for Win+Left / Win+Right.
+pub fn snap_rect(work: (i32, i32, i32, i32), left: bool) -> (i32, i32, i32, i32) {
+    let (l, t, r, b) = work;
+    let mid = l + (r - l) / 2;
+    if left {
+        (l, t, mid, b)
+    } else {
+        (mid, t, r, b)
+    }
+}
+
+/// Win+Left and Win+Right half-screen window snapping (essential in Explorer-free True Shell Mode).
+pub fn snap_side(h: isize, left: bool) {
+    unsafe {
+        let w = hwnd(h);
+        if h == 0 || is_shell(pid(w)) {
+            return;
+        }
+        let style = GetWindowLongW(w, GWL_STYLE) as u32;
+        if (style & WS_THICKFRAME.0) == 0 {
+            return;
+        }
+        let mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return;
+        }
+        if IsZoomed(w).as_bool() {
+            let _ = ShowWindow(w, SW_RESTORE);
+        }
+        let (sl, st, sr, sb) = snap_rect((mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom), left);
+        // Compensate for invisible DWM drop-shadow borders so snapped windows sit flush to monitor edges.
+        let mut wr = RECT::default();
+        let mut fr = RECT::default();
+        let (dx_l, dx_r, dy_b) = if GetWindowRect(w, &mut wr).is_ok() && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut fr as *mut RECT).cast(), size_of::<RECT>() as u32).is_ok() {
+            ((fr.left - wr.left).max(0), (wr.right - fr.right).max(0), (wr.bottom - fr.bottom).max(0))
+        } else {
+            (0, 0, 0)
+        };
+        let x = sl - dx_l;
+        let y = st;
+        let width = (sr - sl) + dx_l + dx_r;
+        let height = (sb - st) + dy_b;
+        let _ = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 pub fn close(h: isize) {
@@ -824,6 +874,13 @@ mod tests {
         assert!(!bubble_size(screen, screen), "Task View");
         assert!(!bubble_size(RECT { left: 2200, top: 300, right: 3500, bottom: 700 }, screen), "Alt+Tab");
         assert!(!bubble_size(RECT::default(), screen));
+    }
+    #[test]
+    fn snap_rect_splits_work_area_cleanly() {
+        assert_eq!(snap_rect((0, 0, 1920, 1040), true), (0, 0, 960, 1040));
+        assert_eq!(snap_rect((0, 0, 1920, 1040), false), (960, 0, 1920, 1040));
+        assert_eq!(snap_rect((1920, 0, 3840, 1080), true), (1920, 0, 2880, 1080));
+        assert_eq!(snap_rect((1920, 0, 3840, 1080), false), (2880, 0, 3840, 1080));
     }
     #[test]
     fn click_through_and_overlay_styles() {

@@ -23,6 +23,14 @@ pub struct DietStatus {
     pub widgets_disabled: bool,
     pub cross_device_disabled: bool,
     pub edge_autolaunch_blocked: bool,
+    pub ai_workloads_installed: bool,
+    pub ai_workloads_disabled: bool,
+    pub pc_manager_installed: bool,
+    pub pc_manager_disabled: bool,
+    pub play_games_service: Option<String>,
+    pub play_games_disabled: bool,
+    pub telemetry_services: Vec<String>,
+    pub telemetry_disabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,12 +40,44 @@ pub enum DietOutcome {
     Failed(String),
 }
 
+const SERVICES_ROOT: &str = r"SYSTEM\CurrentControlSet\Services";
+const AI_WORKLOADS_SVC: &str = "WSAIFabricSvc";
+const PC_MANAGER_SVC: &str = "PCManager Service Store";
+const TELEMETRY_SVCS: &[&str] = &["DSAService", "DSAUpdateService", "IntelTelemetryAgent", "PresentMonSharedService"];
+
+fn service_start_type(name: &str) -> Option<u32> {
+    util::reg_u32(HKEY_LOCAL_MACHINE, &format!("{SERVICES_ROOT}\\{name}"), "Start")
+}
+
+fn find_play_games_service() -> Option<String> {
+    util::reg_keys(HKEY_LOCAL_MACHINE, SERVICES_ROOT).into_iter().find(|k| k.to_ascii_lowercase().starts_with("googleplaygamesservices"))
+}
+
 pub fn current_status() -> DietStatus {
     let wsearch_disabled = util::reg_u32(HKEY_LOCAL_MACHINE, WSEARCH_KEY, "Start") == Some(4);
     let widgets_disabled = util::reg_u32(HKEY_CURRENT_USER, ADV_KEY, "TaskbarDa") == Some(0);
     let cross_device_disabled = util::reg_u32(HKEY_CURRENT_USER, CDP_KEY, "CrossDeviceResumeEnabled") == Some(0) || util::reg_u32(HKEY_CURRENT_USER, CDP_KEY, "CdpSessionUserAuthzPolicy") == Some(0);
     let edge_autolaunch_blocked = load_startup_config().block_edge_autolaunch;
-    DietStatus { wsearch_disabled, widgets_disabled, cross_device_disabled, edge_autolaunch_blocked }
+    let ai_start = service_start_type(AI_WORKLOADS_SVC);
+    let pc_start = service_start_type(PC_MANAGER_SVC);
+    let play_games_service = find_play_games_service();
+    let play_games_disabled = play_games_service.as_deref().and_then(service_start_type) == Some(4);
+    let telemetry_services: Vec<String> = TELEMETRY_SVCS.iter().filter(|s| service_start_type(s).is_some()).map(|s| (*s).to_string()).collect();
+    let telemetry_disabled = !telemetry_services.is_empty() && telemetry_services.iter().all(|s| service_start_type(s) == Some(4));
+    DietStatus {
+        wsearch_disabled,
+        widgets_disabled,
+        cross_device_disabled,
+        edge_autolaunch_blocked,
+        ai_workloads_installed: ai_start.is_some(),
+        ai_workloads_disabled: ai_start == Some(4),
+        pc_manager_installed: pc_start.is_some(),
+        pc_manager_disabled: pc_start == Some(4),
+        play_games_service,
+        play_games_disabled,
+        telemetry_services,
+        telemetry_disabled,
+    }
 }
 
 /// Records an original registry value inside `snap.system_diet.registry_values` idempotently
@@ -162,22 +202,25 @@ fn sc_start_mode(start_type: u32) -> &'static str {
     }
 }
 
-/// Toggles the Windows Search (`WSearch`) service safely.
-/// Requires UAC elevation to modify service config; returns `DietOutcome::NeedsElevation` cleanly if non-admin.
-pub fn set_wsearch_disabled(disable: bool) -> DietOutcome {
+/// Toggles any vetted non-critical service safely with idempotent backup in `balam-backup.json`.
+/// Enforces `is_safe_diet_service` at the trust boundary — never touches Defender, Firewall, or Update.
+pub fn set_service_disabled(service: &str, disable: bool) -> DietOutcome {
+    if !smooth_core::boot::is_safe_diet_service(service) {
+        return DietOutcome::Failed("protected service refused".into());
+    }
     let sp = backup_path();
     let rp = crate::backup::rescue_script_path();
     let Ok(mut snap) = ensure_snapshot_at(&sp) else {
         return DietOutcome::Failed("backup failed".into());
     };
     if disable {
-        let orig = util::reg_u32(HKEY_LOCAL_MACHINE, WSEARCH_KEY, "Start").unwrap_or(2);
-        record_service_backup(&mut snap, "WSearch", orig);
+        let orig = service_start_type(service).unwrap_or(2);
+        record_service_backup(&mut snap, service, orig);
         let _ = save_snapshot_and_rescue(&sp, &rp, &snap);
-        let out = Command::new("sc.exe").args(["config", "WSearch", "start=", "disabled"]).creation_flags(CREATE_NO_WINDOW.0).output();
+        let out = Command::new("sc.exe").args(["config", service, "start=", "disabled"]).creation_flags(CREATE_NO_WINDOW.0).output();
         match out {
             Ok(o) if o.status.success() => {
-                let _ = Command::new("sc.exe").args(["stop", "WSearch"]).creation_flags(CREATE_NO_WINDOW.0).status();
+                let _ = Command::new("sc.exe").args(["stop", service]).creation_flags(CREATE_NO_WINDOW.0).status();
                 DietOutcome::Applied
             }
             Ok(o) if o.status.code() == Some(5) => DietOutcome::NeedsElevation,
@@ -192,13 +235,13 @@ pub fn set_wsearch_disabled(disable: bool) -> DietOutcome {
             Err(e) => DietOutcome::Failed(e.to_string()),
         }
     } else {
-        let orig = snap.system_diet.services.iter().find(|s| s.name.eq_ignore_ascii_case("WSearch")).map_or(2, |s| s.original_start_type);
+        let orig = snap.system_diet.services.iter().find(|s| s.name.eq_ignore_ascii_case(service)).map_or(3, |s| s.original_start_type);
         let mode = sc_start_mode(orig);
-        let out = Command::new("sc.exe").args(["config", "WSearch", "start=", mode]).creation_flags(CREATE_NO_WINDOW.0).output();
+        let out = Command::new("sc.exe").args(["config", service, "start=", mode]).creation_flags(CREATE_NO_WINDOW.0).output();
         match out {
             Ok(o) if o.status.success() => {
-                if orig != 4 {
-                    let _ = Command::new("sc.exe").args(["start", "WSearch"]).creation_flags(CREATE_NO_WINDOW.0).status();
+                if orig == 2 {
+                    let _ = Command::new("sc.exe").args(["start", service]).creation_flags(CREATE_NO_WINDOW.0).status();
                 }
                 DietOutcome::Applied
             }
@@ -216,16 +259,56 @@ pub fn set_wsearch_disabled(disable: bool) -> DietOutcome {
     }
 }
 
+/// Toggles the Windows Search (`WSearch`) service safely.
+pub fn set_wsearch_disabled(disable: bool) -> DietOutcome {
+    set_service_disabled("WSearch", disable)
+}
+
+/// Toggles Windows AI Components Host (`WSAIFabricSvc` / `WorkloadsSessionHost`, up to ~3.5 GB RAM).
+pub fn set_ai_workloads_disabled(disable: bool) -> DietOutcome {
+    set_service_disabled(AI_WORKLOADS_SVC, disable)
+}
+
+/// Toggles Microsoft PC Manager background service (`PCManager Service Store`, ~120 MB RAM).
+pub fn set_pc_manager_disabled(disable: bool) -> DietOutcome {
+    set_service_disabled(PC_MANAGER_SVC, disable)
+}
+
+/// Toggles Google Play Games background service (only if installed).
+pub fn set_play_games_disabled(disable: bool) -> DietOutcome {
+    match find_play_games_service() {
+        Some(svc) => set_service_disabled(&svc, disable),
+        None => DietOutcome::Applied,
+    }
+}
+
+/// Toggles optional third-party Intel/PresentMon telemetry & updater services (only those installed).
+pub fn set_telemetry_services_disabled(disable: bool) -> DietOutcome {
+    let mut last = DietOutcome::Applied;
+    for svc in TELEMETRY_SVCS {
+        if service_start_type(svc).is_some() {
+            let out = set_service_disabled(svc, disable);
+            if out != DietOutcome::Applied {
+                last = out;
+                if matches!(last, DietOutcome::NeedsElevation) {
+                    return last;
+                }
+            }
+        }
+    }
+    last
+}
+
 /// Restores every `system_diet` registry value and service recorded in `balam-backup.json`.
 pub fn restore_all_from_backup(snap: &BackupSnapshot) {
     for entry in &snap.system_diet.registry_values {
         restore_hkcu_entry(entry);
     }
     for svc in &snap.system_diet.services {
-        // Guardrail: only restore safe non-security services we explicitly manage.
-        if svc.name.eq_ignore_ascii_case("WSearch") {
+        // Guardrail: only restore vetted non-security services we explicitly manage.
+        if smooth_core::boot::is_safe_diet_service(&svc.name) {
             let mode = sc_start_mode(svc.original_start_type);
-            let _ = Command::new("sc.exe").args(["config", "WSearch", "start=", mode]).creation_flags(CREATE_NO_WINDOW.0).status();
+            let _ = Command::new("sc.exe").args(["config", &svc.name, "start=", mode]).creation_flags(CREATE_NO_WINDOW.0).status();
         }
     }
 }
@@ -255,9 +338,11 @@ mod tests {
         save_snapshot_and_rescue(&sp, &rp, &snap).expect("save");
         let cmd = render_rescue_cmd(&snap);
         assert!(cmd.contains("TaskbarDa"));
-        assert!(cmd.contains("sc config WSearch start= auto"));
+        assert!(cmd.contains("sc config \"WSearch\" start= auto"));
         assert!(!cmd.to_ascii_lowercase().contains("msmpeng"));
         assert!(!cmd.to_ascii_lowercase().contains("wuauserv"));
+        assert_eq!(set_service_disabled("WinDefend", true), DietOutcome::Failed("protected service refused".into()));
+        assert_eq!(set_service_disabled("wuauserv", true), DietOutcome::Failed("protected service refused".into()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

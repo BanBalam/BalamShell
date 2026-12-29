@@ -29,6 +29,11 @@ pub fn icon_area(w: f32, h: f32) -> Rect {
 }
 
 pub fn entry_icon_key(entry: &DesktopEntry) -> Option<String> {
+    match entry.kind {
+        EntryKind::RecycleBin { full: true } => return Some(crate::icons::RECYCLE_FULL.into()),
+        EntryKind::RecycleBin { full: false } => return Some(crate::icons::RECYCLE_EMPTY.into()),
+        _ => {}
+    }
     if entry.path.is_empty() {
         return None;
     }
@@ -133,10 +138,16 @@ pub fn draw_icons_only(p: &mut Painter, st: &State, args: &PaintArgs<'_>, origin
                 continue;
             }
         }
-        let (halo_col, label_col) = if pal.dark { (Color::BLACK.alpha(0.78), Color::WHITE) } else { (Color::WHITE.alpha(0.72), pal.text) };
-        let shadow_style = TextStyle { size: 11.5, weight: 500, color: halo_col, align: Align::Center, wrap: true };
-        let label_style = TextStyle { size: 11.5, weight: 500, color: label_col, align: Align::Center, wrap: true };
-        p.text(&entry.name, label_r.offset(0.0, 1.1), shadow_style);
+        // Classic Windows Desktop typography: crisp white Segoe UI with multi-pass dark drop shadow
+        // so icon labels remain effortlessly readable over both bright skies and dark wallpapers.
+        let halo_near = TextStyle { size: 12.0, weight: 400, color: Color::BLACK.alpha(0.62), align: Align::Center, wrap: true };
+        let halo_drop = TextStyle { size: 12.0, weight: 400, color: Color::BLACK.alpha(0.78), align: Align::Center, wrap: true };
+        let label_style = TextStyle { size: 12.0, weight: 400, color: Color::WHITE, align: Align::Center, wrap: true };
+        for (dx, dy) in [(-0.9, 0.0), (0.9, 0.0), (0.0, -0.8), (0.0, 0.9)] {
+            p.text(&entry.name, label_r.offset(dx, dy), halo_near);
+        }
+        p.text(&entry.name, label_r.offset(0.0, 1.5), halo_drop);
+        p.text(&entry.name, label_r.offset(0.8, 1.5), halo_near);
         p.text(&entry.name, label_r, label_style);
     }
 

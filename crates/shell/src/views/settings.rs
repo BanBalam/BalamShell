@@ -38,6 +38,10 @@ fn page(p: Page) -> (char, &'static str) {
 pub fn draw(ui: &mut Ui, p: Page) {
     let c = ui.c;
     let mut a = ui.p.area();
+    let scrim = c.panel_scrim();
+    if scrim.a > 0.01 {
+        ui.p.fill(a, 0.0, scrim);
+    }
     let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
     let mut top = nav.cut_top(46.0);
     top.cut_left(8.0);
@@ -578,6 +582,38 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Disable Windows Widgets"), tr("Turns off taskbar widgets and news feeds (TaskbarDa)"), diet.widgets_disabled, Act::DietWidgets(!diet.widgets_disabled));
             l.switch(tr("Disable Cross-Device Resume"), tr("Stops background CrossDeviceResume host (~43 MB)"), diet.cross_device_disabled, Act::DietCrossDevice(!diet.cross_device_disabled));
             l.switch(tr("Block Microsoft Edge auto-launch"), tr("Stops Edge from preloading at sign-in"), diet.edge_autolaunch_blocked, Act::DietEdge(!diet.edge_autolaunch_blocked));
+            if diet.ai_workloads_installed {
+                l.switch(
+                    tr("Disable Windows AI Components Host"),
+                    tr("Stops WorkloadsSessionHost background AI processes (saves up to 3.5 GB, requires admin)"),
+                    diet.ai_workloads_disabled,
+                    Act::DietAiWorkloads(!diet.ai_workloads_disabled),
+                );
+            }
+            if diet.pc_manager_installed {
+                l.switch(
+                    tr("Disable Microsoft PC Manager Service"),
+                    tr("Stops PC Manager background service (~120 MB, requires admin)"),
+                    diet.pc_manager_disabled,
+                    Act::DietPcManager(!diet.pc_manager_disabled),
+                );
+            }
+            if diet.play_games_service.is_some() {
+                l.switch(
+                    tr("Disable Google Play Games background service"),
+                    tr("Stops auto-start Play Games service (~129 MB, requires admin)"),
+                    diet.play_games_disabled,
+                    Act::DietPlayGames(!diet.play_games_disabled),
+                );
+            }
+            if !diet.telemetry_services.is_empty() {
+                l.switch(
+                    tr("Disable optional third-party telemetry services"),
+                    tr("Stops Intel DSA/Telemetry & PresentMon background services (never touches drivers, requires admin)"),
+                    diet.telemetry_disabled,
+                    Act::DietTelemetry(!diet.telemetry_disabled),
+                );
+            }
         }
         Page::System => {
             use smooth_core::boot::StartupRule;

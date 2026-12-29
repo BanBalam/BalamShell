@@ -12,6 +12,7 @@ use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,8 @@ pub enum Ev {
     Ending,
     /// Another instance was started with this request.
     Call(Call),
+    /// External files dropped onto a window (`WM_DROPFILES`, e.g. BalamDesktop).
+    DropFiles(isize, Vec<String>),
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
     Drop(isize, Vec<String>, Option<String>),
@@ -299,6 +302,23 @@ unsafe extern "system" fn desktop_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
             pos.hwndInsertAfter = HWND_BOTTOM;
             pos.flags &= !SWP_NOZORDER;
         }
+        if m == WM_DROPFILES {
+            let hdrop = HDROP(w.0 as *mut _);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            let mut paths = Vec::with_capacity(count.min(256) as usize);
+            let mut buf = [0u16; 520];
+            for idx in 0..count.min(256) {
+                let len = DragQueryFileW(hdrop, idx, Some(&mut buf));
+                if len > 0 {
+                    paths.push(String::from_utf16_lossy(&buf[..len as usize]));
+                }
+            }
+            DragFinish(hdrop);
+            if !paths.is_empty() {
+                push(Ev::DropFiles(id(h), paths));
+            }
+            return LRESULT(0);
+        }
         proc(h, m, w, l)
     }
 }
@@ -373,6 +393,7 @@ pub fn desktop_window(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
         let hi = GetModuleHandleW(None)?;
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let win = CreateWindowExW(ex, DESKTOP_CLASS, w!(""), WS_POPUP | WS_CLIPSIBLINGS, x, y, w, h, None, None, Some(hi.into()), None)?;
+        DragAcceptFiles(win, true);
         mark_overlay(win);
         let _ = SetWindowPos(win, Some(HWND_BOTTOM), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         Ok(id(win))

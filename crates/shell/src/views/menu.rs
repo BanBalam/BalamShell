@@ -121,16 +121,21 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             sub(g::DOWN, tr("Sort by"), Act::OpenSubmenu(Menu::DesktopSort)),
             i(g::REFRESH, tr("Refresh"), Act::DesktopRefresh),
             None,
+            i(g::PASTE, tr("Paste"), Act::DesktopPaste),
             sub(g::ADD, tr("New"), Act::OpenSubmenu(Menu::DesktopNew)),
+            i(g::CODE, tr("Open in Terminal"), Act::DesktopTerminal),
             None,
             i(g::SCREEN, tr("Display settings"), Act::Url("ms-settings:display".into())),
             i(g::PICTURE, tr("Personalize Windows"), Act::Url("ms-settings:personalization".into())),
             i(g::BRUSH, tr("Personalize Balam"), Act::Open(What::Settings(Page::Look))),
+            None,
+            i(g::MORE, tr("More options (Windows)"), Act::DesktopMoreWindows(None)),
         ],
         Menu::DesktopView => {
             use smooth_core::desktop::IconSize;
             vec![
                 i(if st.desktop_show_icons { g::CHECK } else { NONE }, tr("Show desktop icons"), Act::DesktopToggleIcons),
+                i(g::APPS, tr("Auto arrange icons"), Act::DesktopAutoArrange),
                 None,
                 i(if st.desktop_icon_size == IconSize::Small { g::CHECK } else { NONE }, tr("Small icons"), Act::DesktopIconSize(IconSize::Small)),
                 i(if st.desktop_icon_size == IconSize::Medium { g::CHECK } else { NONE }, tr("Medium icons"), Act::DesktopIconSize(IconSize::Medium)),
@@ -146,14 +151,52 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 i(g::FILE, tr("Type"), Act::DesktopSort(SortBy::Kind)),
             ]
         }
-        Menu::DesktopNew => vec![i(g::FOLDER, tr("Folder"), Act::DesktopNewFolder), i(g::FILE, tr("Text Document"), Act::DesktopNewText)],
-        Menu::DesktopFile(path) => vec![
-            i(g::WINDOW, tr("Open"), Act::Url(path.clone())),
-            i(g::FOLDER, tr("Open file location"), Act::Reveal(path.clone())),
-            i(g::DOWNLOAD, tr("Compress to ZIP"), Act::DesktopCompress(path.clone())),
-            None,
-            i(g::INFO, tr("Properties"), Act::DesktopProperties(path.clone())),
-        ],
+        Menu::DesktopNew => {
+            let mut v = vec![i(g::FOLDER, tr("Folder"), Act::DesktopNewFolder), None];
+            if st.shell_new_items.is_empty() {
+                v.push(i(g::FILE, tr("Text Document"), Act::DesktopNewText));
+            } else {
+                for (idx, item) in st.shell_new_items.iter().enumerate() {
+                    let gl = match item.ext.as_str() {
+                        ".lnk" => g::LINK,
+                        ".zip" | ".rar" => g::DOWNLOAD,
+                        ".bmp" => g::PICTURE,
+                        _ => g::FILE,
+                    };
+                    v.push(i(gl, &item.label, Act::DesktopNewShell(idx)));
+                }
+            }
+            v
+        }
+        Menu::DesktopFile(path) => {
+            let is_dir = std::path::Path::new(path).is_dir();
+            let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let can_admin = !is_dir && matches!(ext.as_str(), "exe" | "lnk" | "bat" | "cmd" | "msi");
+            let mut v = vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone()))];
+            if can_admin {
+                v.push(i(g::SHIELD, tr("Run as administrator"), Act::DesktopRunAdmin(path.clone())));
+            }
+            if !is_dir {
+                v.push(i(g::APPS, tr("Open with…"), Act::DesktopOpenWith(path.clone())));
+            }
+            v.push(i(g::FOLDER, tr("Open file location"), Act::Reveal(path.clone())));
+            v.push(i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())));
+            if matches!(ext.as_str(), "exe" | "lnk") {
+                v.push(i(g::PIN, tr("Pin to the bar"), Act::Pin(path.clone())));
+            }
+            v.push(i(g::DOWNLOAD, tr("Compress to ZIP"), Act::DesktopCompress(path.clone())));
+            let verbs = smooth_platform::shell_new::static_verbs_for(Some((path.as_str(), is_dir)));
+            if !verbs.is_empty() {
+                v.push(None);
+                for verb in verbs.into_iter().take(4) {
+                    v.push(i(g::CODE, &verb.label, Act::DesktopStaticVerb(verb.command, path.clone())));
+                }
+            }
+            v.push(None);
+            v.push(i(g::INFO, tr("Properties"), Act::DesktopProperties(path.clone())));
+            v.push(i(g::MORE, tr("More options (Windows)"), Act::DesktopMoreWindows(Some(path.clone()))));
+            v
+        }
         Menu::RecycleBin => vec![i(g::WINDOW, tr("Open"), Act::RecycleOpen), None, bad(g::DELETE, tr("Empty Recycle Bin"), Act::RecycleEmpty)],
         Menu::Bar(island) => {
             let mut v = vec![];
@@ -270,6 +313,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
     let c = ui.c;
+    let scrim = c.panel_scrim();
+    if scrim.a > 0.01 {
+        ui.p.fill(ui.p.area(), 0.0, scrim);
+    }
     let mut a = ui.p.area().inset(7.0, 7.0);
     let quick = quick_actions(m);
     if !quick.is_empty() {

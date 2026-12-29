@@ -29,6 +29,10 @@ fn grid(st: &State) -> bool {
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
+    let scrim = c.panel_scrim();
+    if scrim.a > 0.01 {
+        ui.p.fill(ui.p.area(), 0.0, scrim);
+    }
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut top = a.cut_top(TOP);
     let sorts: Vec<_> = Sort::ALL.iter().map(|s| (sort_name(*s).to_string(), *s == st.sort, Act::Sort(*s))).collect();

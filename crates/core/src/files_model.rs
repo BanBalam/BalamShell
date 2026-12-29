@@ -12,7 +12,110 @@ pub const RECYCLE_BIN: &str = "balam://recycle-bin";
 pub enum ViewMode {
     #[default]
     Details,
+    List,
+    Tiles,
+    #[serde(alias = "medium")]
     Grid,
+    Large,
+    ExtraLarge,
+}
+
+impl ViewMode {
+    pub const ALL: &'static [ViewMode] = &[ViewMode::Details, ViewMode::List, ViewMode::Tiles, ViewMode::Grid, ViewMode::Large, ViewMode::ExtraLarge];
+
+    pub fn is_grid(self) -> bool {
+        matches!(self, ViewMode::Grid | ViewMode::Large | ViewMode::ExtraLarge | ViewMode::Tiles)
+    }
+
+    pub fn cell_size(self) -> (f32, f32) {
+        match self {
+            ViewMode::Grid => (128.0, 128.0),
+            ViewMode::Large => (168.0, 168.0),
+            ViewMode::ExtraLarge => (228.0, 224.0),
+            ViewMode::Tiles => (240.0, 68.0),
+            ViewMode::List => (220.0, 30.0),
+            ViewMode::Details => (0.0, 36.0),
+        }
+    }
+
+    pub fn thumb_px(self) -> i32 {
+        match self {
+            ViewMode::ExtraLarge => 256,
+            ViewMode::Large => 192,
+            ViewMode::Grid => 144,
+            ViewMode::Tiles => 96,
+            ViewMode::Details | ViewMode::List => 64,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            ViewMode::Details => "Details",
+            ViewMode::List => "List",
+            ViewMode::Tiles => "Tiles",
+            ViewMode::Grid => "Medium icons",
+            ViewMode::Large => "Large icons",
+            ViewMode::ExtraLarge => "Extra large icons",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            ViewMode::Details => ViewMode::Grid,
+            ViewMode::Grid => ViewMode::Large,
+            ViewMode::Large => ViewMode::ExtraLarge,
+            ViewMode::ExtraLarge => ViewMode::Tiles,
+            ViewMode::Tiles => ViewMode::List,
+            ViewMode::List => ViewMode::Details,
+        }
+    }
+}
+
+/// Strategy when pasting a file whose destination name already exists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConflictChoice {
+    Replace,
+    Skip,
+    #[default]
+    KeepBoth,
+}
+
+/// Pure file search filter supporting `ext:<ext>` and `kind:video|image|audio|doc|archive|folder`
+/// plus multi-word case-insensitive substring matching.
+pub fn matches_search_query(entry: &FileEntry, query: &str) -> bool {
+    let q = query.trim();
+    if q.is_empty() {
+        return true;
+    }
+    let name_low = entry.name.to_ascii_lowercase();
+    let ext_low = entry.ext.to_ascii_lowercase();
+    for tok in q.split_whitespace() {
+        let t = tok.to_ascii_lowercase();
+        if let Some(want_ext) = t.strip_prefix("ext:") {
+            let clean = want_ext.trim_start_matches('.');
+            if entry.is_dir || ext_low != clean {
+                return false;
+            }
+        } else if let Some(kind) = t.strip_prefix("kind:") {
+            let ok = match kind {
+                "folder" | "dir" | "carpeta" => entry.is_dir,
+                "video" | "videos" => !entry.is_dir && matches!(ext_low.as_str(), "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "wmv" | "flv" | "3gp" | "ts"),
+                "image" | "images" | "img" | "photo" | "imagen" => !entry.is_dir && matches!(ext_low.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "ico" | "heic" | "avif" | "svg"),
+                "audio" | "music" | "musica" => !entry.is_dir && matches!(ext_low.as_str(), "mp3" | "wav" | "flac" | "m4a" | "ogg" | "opus" | "aac" | "wma"),
+                "doc" | "docs" | "document" | "documento" => {
+                    !entry.is_dir && matches!(ext_low.as_str(), "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "rtf" | "md" | "csv" | "odt")
+                }
+                "archive" | "zip" => !entry.is_dir && matches!(ext_low.as_str(), "zip" | "rar" | "7z" | "tar" | "gz" | "xz"),
+                _ => name_low.contains(&t),
+            };
+            if !ok {
+                return false;
+            }
+        } else if !name_low.contains(&t) {
+            return false;
+        }
+    }
+    true
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -435,6 +538,7 @@ pub struct FilesPrefs {
     pub width: i32,
     pub height: i32,
     pub show_hidden: bool,
+    pub show_preview_pane: bool,
 }
 
 /// Parses a Windows Recycle Bin `$I*` metadata file (both v1 24-byte header and v2 Win10/11 28-byte
@@ -495,6 +599,22 @@ mod tests {
         assert_eq!(parent_location(r"C:\Users\Ada"), r"C:\Users");
         assert_eq!(parent_location(r"C:\Users"), r"C:\");
         assert_eq!(parent_location(r"C:\"), THIS_PC);
+    }
+
+    #[test]
+    fn view_modes_and_search_filters_work() {
+        assert_eq!(ViewMode::Details.next(), ViewMode::Grid);
+        assert!(ViewMode::ExtraLarge.is_grid());
+        assert_eq!(ViewMode::ExtraLarge.thumb_px(), 256);
+        let vid = FileEntry { name: "VLOG_55.mp4".into(), path: r"C:\Videos\VLOG_55.mp4".into(), is_dir: false, size: 1000, modified_utc: 0, ext: "mp4".into(), cloud_only: false, hidden: false };
+        let img = FileEntry { name: "cover.png".into(), path: r"C:\Videos\cover.png".into(), is_dir: false, size: 200, modified_utc: 0, ext: "png".into(), cloud_only: false, hidden: false };
+        let dir = FileEntry { name: "Clips".into(), path: r"C:\Videos\Clips".into(), is_dir: true, size: 0, modified_utc: 0, ext: String::new(), cloud_only: false, hidden: false };
+        assert!(matches_search_query(&vid, "kind:video vlog"));
+        assert!(!matches_search_query(&img, "kind:video"));
+        assert!(matches_search_query(&vid, "ext:mp4"));
+        assert!(!matches_search_query(&vid, "ext:mkv"));
+        assert!(matches_search_query(&dir, "kind:folder"));
+        assert!(matches_search_query(&img, "kind:image cover"));
     }
 
     #[test]

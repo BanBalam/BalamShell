@@ -299,6 +299,24 @@ pub fn strip_uncovered(work: (i32, i32, i32, i32), m: &crate::util::Monitor, top
     }
 }
 
+/// Initializes valid monitor work areas (`SPI_SETWORKAREA`) when running without `explorer.exe`
+/// so apps launched at logon know the real screen bounds and DPI before creating windows.
+pub fn init_work_areas(monitors: &[crate::util::Monitor]) {
+    if !explorer_bars().is_empty() {
+        return;
+    }
+    if let Some(primary) = monitors.iter().find(|m| m.primary).or_else(|| monitors.first()) {
+        let mut r = RECT { left: primary.x, top: primary.y, right: primary.x + primary.w, bottom: primary.y + primary.h };
+        let cur = work_area(primary.id);
+        let invalid = cur.is_none_or(|(l, t, right, b)| right <= l || b <= t || (right - l) > primary.w + 16 || (b - t) > primary.h + 16);
+        if invalid || cur == Some((0, 0, 0, 0)) {
+            unsafe {
+                let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some((&mut r as *mut RECT).cast()), SPIF_SENDCHANGE);
+            }
+        }
+    }
+}
+
 /// Current work area of `monitor` as `(left, top, right, bottom)`.
 pub fn work_area(monitor: isize) -> Option<(i32, i32, i32, i32)> {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };

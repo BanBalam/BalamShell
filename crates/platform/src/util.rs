@@ -401,6 +401,21 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         r.0 as isize > 32
     }
 }
+/// Runs a raw Windows Registry command line via `CreateProcessW` (never routes through `cmd.exe`).
+pub fn run_command_line(cmdline: &str) -> bool {
+    use windows::Win32::System::Threading::{CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW};
+    let mut wide: Vec<u16> = cmdline.encode_utf16().chain([0]).collect();
+    let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESHOWWINDOW, wShowWindow: SW_SHOWNORMAL.0 as u16, ..Default::default() };
+    let mut pi = PROCESS_INFORMATION::default();
+    let ok = unsafe { CreateProcessW(None, Some(PWSTR(wide.as_mut_ptr())), None, None, false, PROCESS_CREATION_FLAGS(0), None, None, &si, &mut pi).is_ok() };
+    if ok {
+        unsafe {
+            let _ = CloseHandle(pi.hThread);
+            let _ = CloseHandle(pi.hProcess);
+        }
+    }
+    ok
+}
 /// Open a file with the program that changes such files.
 pub fn edit(path: &str) -> bool {
     unsafe { ShellExecuteW(None, w!("edit"), &HSTRING::from(path), None, None, SW_SHOWNORMAL).0 as isize > 32 }
@@ -436,11 +451,23 @@ pub fn foreground(w: HWND) {
         // Windows grants the right to do so to whoever sent the last input. While some games run it takes no input from
         // programs; then only the way Alt+Tab goes is open.
         let nothing = [INPUT { r#type: INPUT_MOUSE, ..Default::default() }];
-        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 {
-            let _ = SetForegroundWindow(w);
-        } else {
-            SwitchToThisWindow(w, true);
+        if SendInput(&nothing, size_of::<INPUT>() as i32) == 1 && SetForegroundWindow(w).as_bool() {
+            return;
         }
+        let fg = GetForegroundWindow();
+        if !fg.is_invalid() && fg != w {
+            let fg_tid = GetWindowThreadProcessId(fg, None);
+            let my_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != my_tid && AttachThreadInput(fg_tid, my_tid, true).as_bool() {
+                let _ = SetForegroundWindow(w);
+                let _ = BringWindowToTop(w);
+                let _ = AttachThreadInput(fg_tid, my_tid, false);
+                if GetForegroundWindow() == w {
+                    return;
+                }
+            }
+        }
+        SwitchToThisWindow(w, true);
     }
 }
 
@@ -489,10 +516,104 @@ pub fn user_name() -> String {
     unsafe {
         let (mut b, mut n) = ([0u16; 256], 256u32);
         if GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) && n > 0 {
-            return text(&b);
+            let s = text(&b);
+            if !s.trim().is_empty() {
+                return s;
+            }
         }
     }
     std::env::var("USERNAME").unwrap_or_default()
+}
+
+/// Returns the current user's SID string (e.g. `S-1-5-21-...`) using the process token.
+pub fn current_user_sid() -> Option<String> {
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    unsafe {
+        let mut tok = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).ok()?;
+        let mut need = 0u32;
+        let _ = GetTokenInformation(tok, TokenUser, None, 0, &mut need);
+        if need == 0 || need > 4096 {
+            let _ = CloseHandle(tok);
+            return None;
+        }
+        let mut buf = vec![0u8; need as usize];
+        let ok = GetTokenInformation(tok, TokenUser, Some(buf.as_mut_ptr().cast()), need, &mut need).is_ok();
+        let _ = CloseHandle(tok);
+        if !ok {
+            return None;
+        }
+        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut pstr = PWSTR::null();
+        if ConvertSidToStringSidW(tu.User.Sid, &mut pstr).is_err() || pstr.is_null() {
+            return None;
+        }
+        let sid = pstr.to_string().ok();
+        let _ = LocalFree(Some(HLOCAL(pstr.0 as *mut _)));
+        sid
+    }
+}
+
+/// Resolves the current Windows account profile picture path without relying on `explorer.exe`.
+/// Checks `HKLM\...\AccountPicture\Users\<SID>` first, then `shell32.dll` ordinal 261, then user temp/AccountPictures.
+pub fn user_picture_path() -> Option<PathBuf> {
+    if let Some(sid) = current_user_sid() {
+        let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\{sid}");
+        for val in ["Image192", "Image448", "Image96", "Image240", "Image208", "Image1080", "Image64", "Image40"] {
+            if let Some(p) = reg_text(HKEY_LOCAL_MACHINE, &key, val) {
+                let pb = PathBuf::from(p.trim());
+                if pb.is_file() {
+                    return Some(pb);
+                }
+            }
+        }
+    }
+    // Fallback 1: shell32.dll ordinal 261 (`SHGetUserPicturePathW` / `SHGetUserPicturePathEx`).
+    unsafe {
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        if let Ok(lib) = LoadLibraryW(w!("shell32.dll")) {
+            if let Some(proc) = GetProcAddress(lib, PCSTR(261 as *const u8)) {
+                type GetPicFn = unsafe extern "system" fn(PCWSTR, u32, PWSTR, u32) -> HRESULT;
+                let f: GetPicFn = std::mem::transmute(proc);
+                let mut buf = [0u16; 520];
+                if f(PCWSTR::null(), 0x8000_0000, PWSTR(buf.as_mut_ptr()), buf.len() as u32).is_ok() {
+                    let s = text(&buf);
+                    let pb = PathBuf::from(s.trim());
+                    if pb.is_file() {
+                        return Some(pb);
+                    }
+                }
+            }
+        }
+    }
+    // Fallback 2: `%LOCALAPPDATA%\Temp\<USERNAME>.bmp` or `%APPDATA%\Microsoft\Windows\AccountPictures`.
+    if let (Some(local), Ok(user)) = (std::env::var_os("LOCALAPPDATA"), std::env::var("USERNAME")) {
+        let bmp = PathBuf::from(local).join("Temp").join(format!("{user}.bmp"));
+        if bmp.is_file() {
+            return Some(bmp);
+        }
+    }
+    if let Some(roaming) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(roaming).join(r"Microsoft\Windows\AccountPictures");
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().and_then(|s| s.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "bmp")) {
+                    if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+                        if best.as_ref().is_none_or(|(bt, _)| t > *bt) {
+                            best = Some((t, p));
+                        }
+                    }
+                }
+            }
+            if let Some((_, p)) = best {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 pub mod session {

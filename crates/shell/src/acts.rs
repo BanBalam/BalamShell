@@ -570,6 +570,54 @@ impl App {
                     self.desktop.begin_rename_path(&created.to_string_lossy());
                 }
             }
+            Act::DesktopNewShell(idx) => {
+                if let (Some(item), Some(dir)) = (self.st.shell_new_items.get(idx).cloned(), smooth_platform::desktop_fs::user_desktop_dir()) {
+                    if let Ok(Some(created)) = smooth_platform::shell_new::create_shell_new(&dir, &item) {
+                        self.desktop.set_entries(smooth_platform::desktop_fs::scan_desktop());
+                        self.desktop.begin_rename_path(&created.to_string_lossy());
+                    }
+                }
+            }
+            Act::DesktopPaste => {
+                if !self.run.hands_off {
+                    let owner = self.link_host();
+                    let link = self.link.clone();
+                    util::thread("desktop-paste", move || {
+                        if smooth_platform::desktop_fs::paste_files_to_desktop(owner) > 0 {
+                            link.send(crate::jobs::Msg::DesktopChanged);
+                        }
+                    });
+                }
+            }
+            Act::DesktopAutoArrange => {
+                self.desktop.sort(smooth_core::desktop::SortBy::Name);
+            }
+            Act::DesktopTerminal => {
+                if let Some(dir) = smooth_platform::desktop_fs::user_desktop_dir() {
+                    let d = dir.to_string_lossy().into_owned();
+                    util::thread("terminal", move || smooth_platform::shell_new::open_terminal_at(&d));
+                }
+            }
+            Act::DesktopMoreWindows(target) => {
+                let path = target.or_else(|| smooth_platform::desktop_fs::user_desktop_dir().map(|p| p.to_string_lossy().into_owned()));
+                if let Some(p) = path {
+                    let (sx, sy) = self.pointer();
+                    let hwnd = self.desktop.surfaces.first().map_or(self.link_host(), |s| s.hwnd);
+                    self.close_menu();
+                    smooth_platform::shell_new::show_windows_context_menu(hwnd, &p, sx, sy);
+                }
+            }
+            Act::DesktopOpenWith(path) => {
+                util::thread("open-with", move || smooth_platform::shell_new::open_with_dialog(&path));
+            }
+            Act::DesktopRunAdmin(path) => {
+                util::thread("run-admin", move || {
+                    let _ = util::run(&path, "", true);
+                });
+            }
+            Act::DesktopStaticVerb(template, path) => {
+                util::thread("verb", move || smooth_platform::shell_new::run_static_verb(&template, &path));
+            }
             Act::DesktopRename(path) => {
                 self.desktop.begin_rename_path(&path);
             }
@@ -586,7 +634,8 @@ impl App {
                 });
             }
             Act::RecycleOpen => {
-                util::thread("recycle-open", smooth_platform::desktop_fs::open_recycle_bin);
+                let use_files = self.st.cfg.general.balam_files_key;
+                util::thread("recycle-open", move || smooth_platform::desktop_fs::open_recycle_bin(use_files));
             }
             Act::RecycleEmpty => {
                 let link = self.link.clone();
@@ -644,6 +693,12 @@ impl App {
             Act::StartupRule(name, rule) => {
                 self.st.startup_cfg.set_rule(&name, rule);
                 let _ = smooth_platform::backup::save_startup_config(&self.st.startup_cfg);
+                if let Some(entry) = self.st.startup_entries.iter_mut().find(|e| e.name.eq_ignore_ascii_case(&name) && e.source == smooth_core::boot::StartupSource::MsixTask) {
+                    let on = rule != smooth_core::boot::StartupRule::Block;
+                    if smooth_platform::backup::set_msix_startup_enabled(&entry.command, on) {
+                        entry.windows_enabled = on;
+                    }
+                }
                 self.dirty |= topic::VIEW;
             }
             Act::StartupBlockEdge(on) => {
@@ -736,6 +791,42 @@ impl App {
             Act::DietEdge(block) => {
                 let _ = smooth_platform::diet::set_edge_autolaunch_blocked(block);
                 self.st.startup_cfg.block_edge_autolaunch = block;
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietAiWorkloads(disable) => {
+                match smooth_platform::diet::set_ai_workloads_disabled(disable) {
+                    smooth_platform::diet::DietOutcome::Applied => self.say(tr("System Diet"), tr("Windows AI Host updated")),
+                    smooth_platform::diet::DietOutcome::NeedsElevation => self.say(tr("Administrator permission required"), tr("Run Balam Shell as administrator to change Windows services")),
+                    smooth_platform::diet::DietOutcome::Failed(_) => self.say(tr("System Diet"), tr("That did not work")),
+                }
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietPcManager(disable) => {
+                match smooth_platform::diet::set_pc_manager_disabled(disable) {
+                    smooth_platform::diet::DietOutcome::Applied => self.say(tr("System Diet"), tr("PC Manager service updated")),
+                    smooth_platform::diet::DietOutcome::NeedsElevation => self.say(tr("Administrator permission required"), tr("Run Balam Shell as administrator to change Windows services")),
+                    smooth_platform::diet::DietOutcome::Failed(_) => self.say(tr("System Diet"), tr("That did not work")),
+                }
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietPlayGames(disable) => {
+                match smooth_platform::diet::set_play_games_disabled(disable) {
+                    smooth_platform::diet::DietOutcome::Applied => self.say(tr("System Diet"), tr("Play Games service updated")),
+                    smooth_platform::diet::DietOutcome::NeedsElevation => self.say(tr("Administrator permission required"), tr("Run Balam Shell as administrator to change Windows services")),
+                    smooth_platform::diet::DietOutcome::Failed(_) => self.say(tr("System Diet"), tr("That did not work")),
+                }
+                self.st.diet_status = smooth_platform::diet::current_status();
+                self.dirty |= topic::VIEW;
+            }
+            Act::DietTelemetry(disable) => {
+                match smooth_platform::diet::set_telemetry_services_disabled(disable) {
+                    smooth_platform::diet::DietOutcome::Applied => self.say(tr("System Diet"), tr("Background telemetry services updated")),
+                    smooth_platform::diet::DietOutcome::NeedsElevation => self.say(tr("Administrator permission required"), tr("Run Balam Shell as administrator to change Windows services")),
+                    smooth_platform::diet::DietOutcome::Failed(_) => self.say(tr("System Diet"), tr("That did not work")),
+                }
                 self.st.diet_status = smooth_platform::diet::current_status();
                 self.dirty |= topic::VIEW;
             }

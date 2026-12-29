@@ -27,6 +27,7 @@ pub enum WinEvent {
     Resize(i32, i32, f32),
     Move(f32, f32),
     Down(MouseBtn, f32, f32, bool),
+    Up(MouseBtn, f32, f32),
     Wheel(i32, f32, f32),
     Key(u16),
     Char(char),
@@ -210,7 +211,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             push(WinEvent::Down(MouseBtn::Left, x, y, true));
             LRESULT(0)
         }
-        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => LRESULT(0),
+        WM_LBUTTONUP => {
+            let (x, y) = xy(lparam);
+            push(WinEvent::Up(MouseBtn::Left, x, y));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP | WM_MBUTTONUP => LRESULT(0),
         WM_RBUTTONDOWN => {
             let (x, y) = xy(lparam);
             push(WinEvent::Down(MouseBtn::Right, x, y, false));

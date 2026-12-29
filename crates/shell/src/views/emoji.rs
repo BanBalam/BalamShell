@@ -16,6 +16,10 @@ pub fn items(st: &State) -> Vec<String> {
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
+    let scrim = c.panel_scrim();
+    if scrim.a > 0.01 {
+        ui.p.fill(ui.p.area(), 0.0, scrim);
+    }
     let mut a = ui.p.area().inset(PAD, PAD);
 
     // Search bar.

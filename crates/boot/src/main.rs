@@ -18,9 +18,9 @@ use logic::{
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use win32::{
-    create_named_event, create_restore_point, get_min_animate, launch_explorer, reg_delete_value, reg_enum_sz, reg_read_binary, reg_read_sz, reg_write_sz, set_min_animate, shell_open, shift_held,
-    signal_desktop_switch_event, spawn_command_line, trim_working_set, windows_build, AttachConsole, CloseHandle, GetExitCodeProcess, ResetEvent, TerminateProcess, WaitForMultipleObjects,
-    WaitForSingleObject, ATTACH_PARENT_PROCESS, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, INFINITE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    create_named_event, create_restore_point, enable_per_monitor_dpi, get_min_animate, launch_explorer, reg_delete_value, reg_enum_sz, reg_read_binary, reg_read_sz, reg_write_sz, set_min_animate,
+    shell_open, shift_held, signal_desktop_switch_event, spawn_command_line, trim_working_set, windows_build, AttachConsole, CloseHandle, GetExitCodeProcess, ResetEvent, TerminateProcess,
+    WaitForMultipleObjects, WaitForSingleObject, ATTACH_PARENT_PROCESS, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, INFINITE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 
 const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -198,9 +198,13 @@ enum LaunchTarget {
 const APPROVED_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const APPROVED_RUN32_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32";
 const APPROVED_FOLDER_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+const RUN32_KEY: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
 
 fn windows_startup_enabled(hive: HKEY, key: &str, name: &str) -> bool {
-    reg_read_binary(hive, key, name).is_none_or(|b| !is_startup_approved_disabled(&b))
+    // Check both the source hive AND per-user HKCU override (Task Manager disables HKLM items in either).
+    let hive_ok = reg_read_binary(hive, key, name).is_none_or(|b| !is_startup_approved_disabled(&b));
+    let hkcu_ok = hive == HKEY_CURRENT_USER || reg_read_binary(HKEY_CURRENT_USER, key, name).is_none_or(|b| !is_startup_approved_disabled(&b));
+    hive_ok && hkcu_ok
 }
 
 fn launch_startup_items() {
@@ -209,12 +213,13 @@ fn launch_startup_items() {
     let mut immediate: Vec<LaunchTarget> = Vec::new();
     let mut delayed: Vec<(u32, LaunchTarget)> = Vec::new();
 
-    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        for (name, cmd) in reg_enum_sz(hive, RUN_KEY) {
+    for (hive, subkey, approved) in [(HKEY_CURRENT_USER, RUN_KEY, APPROVED_RUN_KEY), (HKEY_LOCAL_MACHINE, RUN_KEY, APPROVED_RUN_KEY), (HKEY_LOCAL_MACHINE, RUN32_KEY, APPROVED_RUN32_KEY)] {
+        for (name, cmd) in reg_enum_sz(hive, subkey) {
             if is_self_startup(&name, &cmd) {
                 continue;
             }
-            let win_enabled = windows_startup_enabled(hive, APPROVED_RUN_KEY, &name) && (hive == HKEY_CURRENT_USER || windows_startup_enabled(hive, APPROVED_RUN32_KEY, &name));
+            let win_enabled =
+                windows_startup_enabled(hive, approved, &name) && (approved == APPROVED_RUN32_KEY || hive == HKEY_CURRENT_USER || windows_startup_enabled(hive, APPROVED_RUN32_KEY, &name));
             match cfg.effective_rule_with_windows(&name, &cmd, win_enabled) {
                 StartupRule::Allow => immediate.push(LaunchTarget::Command(cmd)),
                 StartupRule::Delay(secs) => delayed.push((secs, LaunchTarget::Command(cmd))),
@@ -255,35 +260,37 @@ fn launch_startup_items() {
         }
     }
 
-    let fire = |target: &LaunchTarget| match target {
-        LaunchTarget::Command(cmd) => {
-            let _ = spawn_command_line(cmd, false);
-        }
-        LaunchTarget::File(path) => shell_open(path),
-    };
+    if immediate.is_empty() && delayed.is_empty() {
+        trim_working_set();
+        return;
+    }
 
-    for item in &immediate {
-        fire(item);
-    }
-    if !delayed.is_empty() {
-        delayed.sort_by_key(|(s, _)| *s);
-        let _ = std::thread::Builder::new().name("balam-startup".into()).spawn(move || {
-            let mut elapsed = 0u32;
-            for (secs, target) in delayed {
-                let wait = secs.saturating_sub(elapsed);
-                if wait > 0 {
-                    std::thread::sleep(Duration::from_secs(wait as u64));
-                    elapsed = secs;
-                }
-                match target {
-                    LaunchTarget::Command(cmd) => {
-                        let _ = spawn_command_line(&cmd, false);
-                    }
-                    LaunchTarget::File(path) => shell_open(&path),
-                }
+    delayed.sort_by_key(|(s, _)| *s);
+    let _ = std::thread::Builder::new().name("balam-startup".into()).spawn(move || {
+        // Wait briefly so DWM and SPI_SETWORKAREA propagate before startup windows compute their size/position.
+        std::thread::sleep(Duration::from_millis(600));
+        let fire = |target: &LaunchTarget| match target {
+            LaunchTarget::Command(cmd) => {
+                let _ = spawn_command_line(cmd, false);
             }
-        });
-    }
+            LaunchTarget::File(path) => shell_open(path),
+        };
+        for item in &immediate {
+            fire(item);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let mut elapsed = 0u32;
+        for (secs, target) in delayed {
+            let wait = secs.saturating_sub(elapsed);
+            if wait > 0 {
+                std::thread::sleep(Duration::from_secs(wait as u64));
+                elapsed = secs;
+            }
+            fire(&target);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        trim_working_set();
+    });
 }
 
 fn supervise(cmdline: &str, timeout_ms: u32, dry_run: bool, run_startup: bool) -> i32 {
@@ -367,6 +374,7 @@ fn run_session() -> i32 {
 }
 
 fn main() {
+    enable_per_monitor_dpi();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map_or("", |s| s.as_str());
     if !first.is_empty() && !matches!(first, "--drill-sleep" | "--drill-crash") {

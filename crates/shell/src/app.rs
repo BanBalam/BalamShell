@@ -412,6 +412,10 @@ impl App {
             os::apps::WatchEvent::Pins => Msg::PinsChanged,
         }));
         a.refresh_apps();
+        a.request_icon(crate::icons::USER_AVATAR.into());
+        a.request_icon(crate::icons::RECYCLE_EMPTY.into());
+        a.request_icon(crate::icons::RECYCLE_FULL.into());
+        a.st.shell_new_items = os::shell_new::discover_shell_new();
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -462,6 +466,8 @@ impl App {
             let next = self.settle();
             if !ready_signaled {
                 ready_signaled = true;
+                let mons: Vec<_> = self.screens.iter().map(|s| s.m.clone()).collect();
+                taskbar::init_work_areas(&mons);
                 os::backup::signal_shell_ready();
             }
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
@@ -790,7 +796,13 @@ impl App {
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Rebind => self.rebind_backdrop(),
-            Tick::Display => self.rebuild(),
+            Tick::Display => {
+                self.rebuild();
+                if self.run.shell_mode {
+                    let mons: Vec<_> = self.screens.iter().map(|s| s.m.clone()).collect();
+                    taskbar::init_work_areas(&mons);
+                }
+            }
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -882,6 +894,18 @@ impl App {
                     self.look();
                 }
                 self.after(Tick::Rebind, 800);
+            }
+            Ev::DropFiles(h, paths) => {
+                if self.desktop.owns(h) && !self.run.hands_off {
+                    if let Some(dir) = os::desktop_fs::user_desktop_dir() {
+                        let link = self.link.clone();
+                        util::thread("desktop-drop", move || {
+                            if os::desktop_fs::paste_paths_into_desktop(&paths, false, &dir) > 0 {
+                                link.send(Msg::DesktopChanged);
+                            }
+                        });
+                    }
+                }
             }
             Ev::Visible(on) => {
                 self.screen_time();
@@ -1625,7 +1649,9 @@ impl App {
         keys::EMOJI.store(on && g.emoji_key, Relaxed);
         keys::FILES.store(on && files, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.emoji_key || files) {
+        let shell_mode = self.run.shell_mode || taskbar::explorer_bars().is_empty();
+        keys::SHELL_MODE.store(on && shell_mode, Relaxed);
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.emoji_key || files || shell_mode) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -2181,7 +2207,8 @@ impl App {
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
-        if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
+        let on_desktop = self.desktop.owns(wins::foreground());
+        if !self.run.hands_off && (!switcher || on_desktop || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
