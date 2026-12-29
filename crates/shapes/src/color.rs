@@ -186,7 +186,7 @@ pub enum GlassFinish {
     Obsidian,
     /// 15 — Neo-Brutalist Glass & Ink (2px solid ink outline, hard offset shadow, Acid Lime + Cobalt).
     Brutalist,
-    /// Classic Smooth glass finish.
+    /// Classic glass finish.
     Classic,
 }
 impl GlassFinish {

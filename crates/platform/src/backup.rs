@@ -151,7 +151,7 @@ pub fn backup_path() -> PathBuf {
 }
 
 pub fn rescue_script_path() -> PathBuf {
-    if std::env::var_os("BALAM_HOME").is_some() || std::env::var_os("SMOOTH_HOME").is_some() {
+    if std::env::var_os("BALAM_HOME").is_some() {
         return util::data_dir().join("BalamRescue.cmd");
     }
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\BalamShell\BalamRescue.cmd")

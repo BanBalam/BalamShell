@@ -124,7 +124,7 @@ pub fn text_cursor(on: bool) {
 }
 
 fn call_message() -> u32 {
-    unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
+    unsafe { RegisterWindowMessageW(w!("BalamShellCall")) }
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -288,9 +288,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     }
 }
 
-pub const CLASS: PCWSTR = w!("SmoothShell");
+pub const CLASS: PCWSTR = w!("BalamShell");
 pub const DESKTOP_CLASS: PCWSTR = w!("BalamDesktop");
-const HOST: PCWSTR = w!("SmoothShellHost");
+const HOST: PCWSTR = w!("BalamShellHost");
 
 unsafe extern "system" fn desktop_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {

@@ -158,7 +158,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::Bar(island) => {
             let mut v = vec![];
             if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+                v = vec![i(g::DOWNLOAD, tr("Update Balam Shell"), Act::Open(What::Update)), None];
             }
             if let Some(isl) = *island {
                 let locked = st.cfg.bar.locked.contains(&isl);

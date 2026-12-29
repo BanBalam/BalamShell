@@ -43,10 +43,8 @@ fn now_secs() -> u64 {
 }
 
 fn data_dir() -> PathBuf {
-    for var in ["BALAM_HOME", "SMOOTH_HOME"] {
-        if let Some(p) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-            return PathBuf::from(p);
-        }
+    if let Some(p) = std::env::var_os("BALAM_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(p);
     }
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("BalamShell")
 }
@@ -56,7 +54,7 @@ fn backup_path() -> PathBuf {
 }
 
 fn rescue_path() -> PathBuf {
-    if std::env::var_os("BALAM_HOME").is_some() || std::env::var_os("SMOOTH_HOME").is_some() {
+    if std::env::var_os("BALAM_HOME").is_some() {
         return data_dir().join("BalamRescue.cmd");
     }
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\BalamShell\BalamRescue.cmd")

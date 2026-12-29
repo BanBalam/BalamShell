@@ -117,8 +117,8 @@ fn run(trial: bool, shell_mode: bool, desktop_preview: bool) {
         }
     }
     let var = |k: &str| std::env::var(k).ok();
-    let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, shell_mode, desktop_preview, hands_off: var("SMOOTH_TEST").is_some(), screens };
+    let screens = var("BALAM_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
+    let how = app::Run { trial, shell_mode, desktop_preview, hands_off: var("BALAM_TEST").is_some(), screens };
     if !how.hands_off {
         if shell_mode {
             // In True Shell Mode explorer.exe does not exist, so wait for DWM composition itself

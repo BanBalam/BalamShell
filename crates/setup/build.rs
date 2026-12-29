@@ -23,14 +23,14 @@ fn main() {
     }
 
     let mut r = winresource::WindowsResource::new();
-    r.set_icon("../shell/res/smooth.ico")
-        .set_manifest_file("../shell/res/smooth.manifest")
+    r.set_icon("../shell/res/balam.ico")
+        .set_manifest_file("../shell/res/balam.manifest")
         .set("ProductName", "Balam Shell Setup")
         .set("FileDescription", "Balam Shell — Liquid Glass Installer for Windows 11")
-        .set("CompanyName", "BanBalam & Smooth contributors")
+        .set("CompanyName", "BanBalam")
         .set("OriginalFilename", "BalamShell-Setup-x64.exe")
         .set("InternalName", "balam-setup")
-        .set("LegalCopyright", "BanBalam & Smooth contributors, GPL-3.0");
+        .set("LegalCopyright", "BanBalam, GPL-3.0");
     if let Err(e) = r.compile() {
         println!("cargo:warning=no icon: {e}");
     }
