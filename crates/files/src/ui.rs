@@ -1,6 +1,6 @@
 //! Liquid Glass UI layout, hit-testing, and painting for `balam-files.exe`.
 //! Reuses `smooth_compose::Painter`, `smooth_core::tokens`, and `smooth_core::color::Palette`.
-use crate::fs_ops::{DriveInfo, UserFolder};
+use crate::fs_ops::{DriveInfo, RecycleItem, UserFolder};
 use crate::quickview::{QuickContent, QuickViewState};
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 pub const TITLEBAR_H: f32 = 44.0;
 pub const TOOLBAR_H: f32 = 44.0;
+pub const CMD_BAR_H: f32 = 36.0;
 pub const STATUS_H: f32 = 30.0;
 pub const SIDEBAR_W: f32 = 224.0;
 pub const HEADER_H: f32 = 32.0;
@@ -86,7 +87,16 @@ pub enum Hit {
     Entry(usize),
     DriveCard(String),
     EmptyRecycleBin,
-    OpenRecycleBin,
+    RestoreRecycle(usize),
+    CmdNewFolder,
+    CmdCut,
+    CmdCopy,
+    CmdPaste,
+    CmdRename,
+    CmdDelete,
+    CmdToggleHidden,
+    CmdProperties,
+    CmdTerminal,
     ViewportEmpty,
 }
 
@@ -98,6 +108,7 @@ pub enum MenuAct {
     Rename,
     Delete,
     Open,
+    OpenWith(String),
     OpenNewTab,
     QuickView,
     NewFolder,
@@ -143,7 +154,9 @@ pub struct UiState<'a> {
     pub drives: &'a [DriveInfo],
     pub folders: &'a [UserFolder],
     pub pinned: &'a [String],
+    pub show_hidden: bool,
     pub recycle_info: (u64, u64),
+    pub recycle_items: &'a [RecycleItem],
     pub hover: Option<Hit>,
     pub edit_mode: ActiveEdit,
     pub edit_box: &'a TextBox,
@@ -183,8 +196,13 @@ pub fn paint_window(p: &mut Painter, st: &UiState<'_>) -> FrameOut {
     paint_toolbar(p, st, bar_r, &mut out);
     p.fill(rect(0.0, TITLEBAR_H + TOOLBAR_H - 1.0, st.w, 1.0), 0.0, c.line);
 
+    // 2b. Windows 11-style Command Action Bar (New, Cut, Copy, Paste, Rename, Delete, Hidden, Properties, Terminal).
+    let cmd_r = rect(0.0, TITLEBAR_H + TOOLBAR_H, st.w, CMD_BAR_H);
+    paint_command_bar(p, st, cmd_r, &mut out);
+    p.fill(rect(0.0, TITLEBAR_H + TOOLBAR_H + CMD_BAR_H - 1.0, st.w, 1.0), 0.0, c.line);
+
     // 3. Body split: Left Sidebar + Right Virtualized Viewport.
-    let body_top = TITLEBAR_H + TOOLBAR_H;
+    let body_top = TITLEBAR_H + TOOLBAR_H + CMD_BAR_H;
     let body_h = (st.h - body_top - STATUS_H).max(100.0);
     let side_r = rect(0.0, body_top, SIDEBAR_W, body_h);
     paint_sidebar(p, st, side_r, &mut out);
@@ -544,23 +562,104 @@ fn paint_this_pc(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut)
 
 fn paint_recycle_bin(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut) {
     let c = st.pal;
-    let card = r.center(380.0, 200.0);
-    p.fill(card, tokens::RADIUS_XL, c.card);
-    p.stroke(card, tokens::RADIUS_XL, 1.0, c.line);
-    p.icon(g::TRASH, rect(card.cx() - 22.0, card.y + 24.0, 44.0, 44.0), 34.0, c.accent);
-    p.text(tr("Recycle Bin"), rect(card.x + 16.0, card.y + 76.0, card.w - 32.0, 24.0), TextStyle { size: 16.0, weight: 600, align: Align::Center, color: c.text, wrap: false });
-    let info = format!("{} {} · {}", st.recycle_info.0, tr("items"), fmt_bytes(st.recycle_info.1));
-    p.text(&info, rect(card.x + 16.0, card.y + 102.0, card.w - 32.0, 20.0), TextStyle { size: 12.5, weight: 400, align: Align::Center, color: c.dim, wrap: false });
+    let tab = st.tabs.current();
+    let head = rect(r.x, r.y, r.w, 50.0);
+    p.fill(head, 0.0, c.card);
+    p.fill(rect(head.x, head.bottom() - 1.0, head.w, 1.0), 0.0, c.line);
 
-    let btn_y = card.y + 140.0;
-    let empty_r = rect(card.x + 24.0, btn_y, 160.0, 34.0);
-    let open_r = rect(card.right() - 184.0, btn_y, 160.0, 34.0);
+    p.icon(g::TRASH, rect(head.x + 14.0, head.y + 11.0, 26.0, 26.0), 19.0, c.accent);
+    let title = format!("{}  ·  {} {} ({})", tr("Recycle Bin"), st.recycle_info.0, tr("items"), fmt_bytes(st.recycle_info.1));
+    p.text(&title, rect(head.x + 48.0, head.y, (head.w - 330.0).max(120.0), head.h), TextStyle { size: 13.5, weight: 600, align: Align::Left, color: c.text, wrap: false });
+
+    let empty_r = rect(head.right() - 172.0, head.cy() - 15.0, 158.0, 30.0);
     p.fill(empty_r, tokens::RADIUS_XS, if st.hover == Some(Hit::EmptyRecycleBin) { c.bad.alpha(0.32) } else { c.bad.alpha(0.18) });
-    p.text(tr("Empty Recycle Bin"), empty_r, TextStyle { size: 12.5, weight: 600, align: Align::Center, color: c.text, wrap: false });
-    p.fill(open_r, tokens::RADIUS_XS, if st.hover == Some(Hit::OpenRecycleBin) { c.track } else { c.accent.alpha(0.22) });
-    p.text(tr("Open"), open_r, TextStyle { size: 12.5, weight: 600, align: Align::Center, color: c.text, wrap: false });
+    p.text(tr("Empty Recycle Bin"), empty_r, TextStyle { size: 12.0, weight: 600, align: Align::Center, color: c.text, wrap: false });
     out.spots.push((empty_r, Hit::EmptyRecycleBin));
-    out.spots.push((open_r, Hit::OpenRecycleBin));
+
+    let list_r = rect(r.x, head.bottom(), r.w, (r.h - head.h).max(0.0));
+    if st.recycle_items.is_empty() {
+        out.content_h = 0.0;
+        p.text(tr("Recycle Bin is empty"), list_r, TextStyle { size: 13.5, weight: 400, align: Align::Center, color: c.faint, wrap: false });
+        return;
+    }
+
+    let row_h = 44.0;
+    out.content_h = st.recycle_items.len() as f32 * row_h + 16.0;
+    let (start, end) = visible_list_range(st.recycle_items.len(), tab.scroll, list_r.h, row_h);
+    p.clip(list_r);
+    for idx in start..end {
+        let item = &st.recycle_items[idx];
+        let y = list_r.y + idx as f32 * row_h - tab.scroll;
+        let row_r = rect(list_r.x + 10.0, y + 2.0, list_r.w - 20.0, row_h - 4.0);
+        let hit = Hit::RestoreRecycle(idx);
+        let hov = st.hover == Some(hit.clone());
+        p.fill(row_r, tokens::RADIUS_XS, if hov { c.track } else { c.card });
+        p.icon(if item.is_dir { g::FOLDER } else { g::FILE }, rect(row_r.x + 10.0, row_r.cy() - 10.0, 20.0, 20.0), 16.0, if item.is_dir { c.accent } else { c.dim });
+
+        let text_w = (row_r.w - 240.0).max(100.0);
+        p.text(&item.name, rect(row_r.x + 38.0, row_r.y + 3.0, text_w, 18.0), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: c.text, wrap: false });
+        p.text(&item.original_path, rect(row_r.x + 38.0, row_r.y + 21.0, text_w, 16.0), TextStyle { size: 11.0, weight: 400, align: Align::Left, color: c.dim, wrap: false });
+        p.text(&fmt_bytes(item.size), rect(row_r.right() - 188.0, row_r.y, 76.0, row_r.h), TextStyle { size: 11.5, weight: 400, align: Align::Right, color: c.dim, wrap: false });
+
+        let restore_r = rect(row_r.right() - 102.0, row_r.cy() - 13.0, 92.0, 26.0);
+        p.fill(restore_r, tokens::RADIUS_XS, if hov { c.accent.alpha(0.32) } else { c.accent.alpha(0.20) });
+        p.text(tr("Restore"), restore_r, TextStyle { size: 11.5, weight: 600, align: Align::Center, color: c.text, wrap: false });
+        out.spots.push((restore_r, hit));
+    }
+    p.unclip();
+}
+
+fn paint_command_bar(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut) {
+    let c = st.pal;
+    let has_sel = !st.tabs.current().selected.is_empty();
+    let real_dir = !st.tabs.current().path.starts_with("balam://");
+    type CmdBtn<'a> = (char, &'a str, f32, bool, bool, bool, Hit);
+    let mut x = r.x + 12.0;
+    let items: &[Option<CmdBtn<'_>>] = &[
+        Some((g::ADD, tr("New folder"), 112.0, real_dir, false, false, Hit::CmdNewFolder)),
+        None,
+        Some((g::CUT, "", 32.0, has_sel && real_dir, false, false, Hit::CmdCut)),
+        Some((g::COPY, "", 32.0, has_sel && real_dir, false, false, Hit::CmdCopy)),
+        Some((g::PASTE, "", 32.0, real_dir, false, false, Hit::CmdPaste)),
+        Some((g::EDIT, "", 32.0, has_sel && real_dir, false, false, Hit::CmdRename)),
+        Some((g::TRASH, "", 32.0, has_sel && real_dir, false, true, Hit::CmdDelete)),
+        None,
+        Some((g::EYE, tr("Hidden"), 80.0, real_dir, st.show_hidden, false, Hit::CmdToggleHidden)),
+        Some((g::INFO, tr("Properties"), 98.0, has_sel && real_dir, false, false, Hit::CmdProperties)),
+        Some((g::TERMINAL, "Terminal", 88.0, real_dir, false, false, Hit::CmdTerminal)),
+    ];
+    for slot in items {
+        let Some((glyph, label, w, enabled, active, danger, hit)) = slot else {
+            p.fill(rect(x + 2.0, r.y + 8.0, 1.0, r.h - 16.0), 0.0, c.line);
+            x += 8.0;
+            continue;
+        };
+        let br = rect(x, r.cy() - 13.0, *w, 26.0);
+        x += *w + 4.0;
+        let hov = *enabled && st.hover.as_ref() == Some(hit);
+        if *active {
+            p.fill(br, tokens::RADIUS_XS, c.accent.alpha(0.22));
+            p.stroke(br, tokens::RADIUS_XS, 1.0, c.accent.alpha(0.55));
+        } else if hov {
+            p.fill(br, tokens::RADIUS_XS, if *danger { c.bad.alpha(0.20) } else { c.card });
+        }
+        let col = if !*enabled {
+            c.faint
+        } else if *danger && hov {
+            c.bad
+        } else {
+            c.text
+        };
+        if label.is_empty() {
+            p.icon(*glyph, br, 13.5, col);
+        } else {
+            p.icon(*glyph, rect(br.x + 8.0, br.y, 16.0, br.h), 13.0, col);
+            p.text(label, rect(br.x + 26.0, br.y, br.w - 30.0, br.h), TextStyle { size: 12.0, weight: 500, align: Align::Left, color: col, wrap: false });
+        }
+        if *enabled {
+            out.spots.push((br, hit.clone()));
+        }
+    }
 }
 
 fn paint_details(p: &mut Painter, st: &UiState<'_>, r: Rect, out: &mut FrameOut) {
@@ -751,6 +850,9 @@ pub fn menu_layout(menu: &ContextMenuState) -> (f32, f32, Vec<MenuItem>) {
     if let Some(path) = &menu.target_path {
         items.push(MenuItem::Action(g::EYE, tr("QuickView").into(), MenuAct::QuickView, false));
         items.push(MenuItem::Action(g::FOLDER, tr("Open").into(), MenuAct::Open, false));
+        if !menu.target_is_dir {
+            items.push(MenuItem::Action(g::MORE, tr("Open with…").into(), MenuAct::OpenWith(path.clone()), false));
+        }
         if menu.target_is_dir {
             items.push(MenuItem::Action(g::ADD, tr("Open in new tab").into(), MenuAct::OpenNewTab, false));
             items.push(MenuItem::Action(

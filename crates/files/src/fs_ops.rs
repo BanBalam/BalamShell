@@ -57,20 +57,16 @@ pub struct UserFolder {
 }
 
 pub fn user_folders() -> Vec<UserFolder> {
-    let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) else { return vec![] };
     [
-        ("desktop", "Desktop", "Desktop"),
-        ("downloads", "Downloads", "Downloads"),
-        ("documents", "Documents", "Documents"),
-        ("pictures", "Pictures", "Pictures"),
-        ("videos", "Videos", "Videos"),
-        ("music", "Music", "Music"),
+        ("desktop", "Desktop", os::util::desktop_dir()),
+        ("downloads", "Downloads", os::util::downloads_dir()),
+        ("documents", "Documents", os::util::documents_dir()),
+        ("pictures", "Pictures", os::util::pictures_dir()),
+        ("videos", "Videos", os::util::videos_dir()),
+        ("music", "Music", os::util::music_dir()),
     ]
     .into_iter()
-    .filter_map(|(key, label_key, sub)| {
-        let p = home.join(sub);
-        p.is_dir().then(|| UserFolder { key, label_key, path: p.to_string_lossy().into_owned() })
-    })
+    .filter_map(|(key, label_key, path)| path.map(|p| UserFolder { key, label_key, path: p.to_string_lossy().into_owned() }))
     .collect()
 }
 
@@ -122,7 +118,7 @@ pub fn list_drives() -> Vec<DriveInfo> {
 }
 
 /// Lists a directory with strict OneDrive cloud-placeholder safety (reads metadata only, never opens files).
-pub fn list_directory(path: &str) -> Result<Vec<FileEntry>, String> {
+pub fn list_directory(path: &str, show_hidden: bool) -> Result<Vec<FileEntry>, String> {
     if path.eq_ignore_ascii_case(THIS_PC) {
         return Ok(vec![]);
     }
@@ -139,7 +135,7 @@ pub fn list_directory(path: &str) -> Result<Vec<FileEntry>, String> {
         let is_dir = meta.is_dir();
         let hidden = (attrs & 0x2) != 0;
         let system = (attrs & 0x4) != 0;
-        if hidden && system {
+        if system || (hidden && !show_hidden) {
             continue;
         }
         let modified_utc = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
@@ -514,6 +510,75 @@ pub fn open_properties(path: String) {
 pub fn open_default(path: String) {
     os::util::thread("file-open", move || {
         os::util::open(&path);
+    });
+}
+
+/// Opens the native Windows "Open with…" app chooser dialog for any file extension.
+pub fn open_with(path: String) {
+    os::util::thread("file-open-with", move || {
+        let clean = path.replace('"', "");
+        let _ = os::util::run("rundll32.exe", &format!("shell32.dll,OpenAs_RunDLL {clean}"), false);
+    });
+}
+
+#[derive(Clone, Debug)]
+pub struct RecycleItem {
+    pub name: String,
+    pub original_path: String,
+    pub i_file: PathBuf,
+    pub r_file: PathBuf,
+    pub size: u64,
+    pub deleted_utc: i64,
+    pub is_dir: bool,
+}
+
+/// Enumerates real deleted items from the current user's `$Recycle.Bin\<SID>\$I*` metadata files across drives.
+pub fn list_recycle_items() -> Vec<RecycleItem> {
+    let mut out = Vec::new();
+    for drive in list_drives() {
+        let rb = PathBuf::from(&drive.root).join("$Recycle.Bin");
+        let Ok(sids) = fs::read_dir(&rb) else { continue };
+        for sid in sids.flatten() {
+            let sid_dir = sid.path();
+            if !sid_dir.is_dir() {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&sid_dir) else { continue };
+            for f in files.flatten() {
+                let fname = f.file_name().to_string_lossy().into_owned();
+                let Some(suffix) = fname.strip_prefix("$I") else { continue };
+                let r_file = sid_dir.join(format!("$R{suffix}"));
+                if !r_file.exists() {
+                    continue;
+                }
+                let Ok(bytes) = fs::read(f.path()) else { continue };
+                let Some((size, deleted_utc, original_path)) = smooth_core::files_model::parse_recycle_i_file(&bytes) else { continue };
+                let name = Path::new(&original_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| original_path.clone());
+                let is_dir = r_file.is_dir();
+                out.push(RecycleItem { name, original_path, i_file: f.path(), r_file, size, deleted_utc, is_dir });
+            }
+        }
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.deleted_utc));
+    out
+}
+
+/// Restores a deleted item from `$Recycle.Bin` back to its original path (with collision-safe naming).
+pub fn restore_recycle_item(item: RecycleItem, on_done: impl Fn(String) + Send + 'static) {
+    os::util::thread("recycle-restore", move || {
+        let orig = PathBuf::from(&item.original_path);
+        let parent = orig.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(r"C:\"));
+        let _ = fs::create_dir_all(&parent);
+        let target = unique_target(&parent, &item.name);
+        let res = fs::rename(&item.r_file, &target);
+        let msg = match res {
+            Ok(()) => {
+                let _ = fs::remove_file(&item.i_file);
+                format!("Restored {}", item.name)
+            }
+            Err(e) => format!("Restore failed: {e}"),
+        };
+        on_done(msg);
     });
 }
 
