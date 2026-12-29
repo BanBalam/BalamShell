@@ -904,13 +904,24 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFini
         restore_point_status: Some("created".into()),
     };
     st.startup_entries = vec![
-        smooth_core::boot::StartupEntry { name: "Discord".into(), command: r"C:\Users\Ada\AppData\Local\Discord\Update.exe".into(), source: smooth_core::boot::StartupSource::HkcuRun },
+        smooth_core::boot::StartupEntry {
+            name: "Discord".into(),
+            command: r"C:\Users\Ada\AppData\Local\Discord\Update.exe".into(),
+            source: smooth_core::boot::StartupSource::HkcuRun,
+            windows_enabled: true,
+        },
         smooth_core::boot::StartupEntry {
             name: "MicrosoftEdgeAutoLaunch_ABC123".into(),
             command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --no-startup-window"#.into(),
             source: smooth_core::boot::StartupSource::HkcuRun,
+            windows_enabled: false,
         },
-        smooth_core::boot::StartupEntry { name: "Steam".into(), command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(), source: smooth_core::boot::StartupSource::HkcuRun },
+        smooth_core::boot::StartupEntry {
+            name: "Steam".into(),
+            command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(),
+            source: smooth_core::boot::StartupSource::HkcuRun,
+            windows_enabled: false,
+        },
     ];
     st.startup_cfg.set_rule("Discord", smooth_core::boot::StartupRule::Delay(10));
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();

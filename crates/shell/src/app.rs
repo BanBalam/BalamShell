@@ -260,11 +260,14 @@ pub fn file(name: &str) -> PathBuf {
 /// Choose the actual glass backdrop. When Windows disables transparency or turns on Energy Saver,
 /// DWM renders `HostBackdropBrush` as opaque black, so `Live` falls back to blurred wallpaper glass
 /// instead of locking the shell solid black.
-fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool) -> BackdropMode {
+fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool, shell_mode: bool) -> BackdropMode {
     if glass == Glass::Solid || finish == smooth_core::color::GlassFinish::Obsidian {
         return BackdropMode::Solid;
     }
-    if glass == Glass::Wallpaper || !win11 || !transparency || battery_saver {
+    // In Explorer-free True Shell Mode, Windows 11 DWM HostBackdropBrush renders opaque black on
+    // cold boot because Explorer's desktop backdrop host is absent. Blurred wallpaper glass stays
+    // crystal clear from frame 1 and uses less GPU/RAM.
+    if glass == Glass::Wallpaper || shell_mode || !win11 || !transparency || battery_saver {
         BackdropMode::Wallpaper
     } else {
         BackdropMode::Live
@@ -1407,6 +1410,11 @@ impl App {
                     .collect();
                 drop(cache);
                 self.desktop.upload_wallpapers(&self.st, bmps);
+                // In True Shell Mode, rebind live HostBackdropBrush after the real wallpaper is
+                // painted on the bottom-anchored DesktopSurface so DWM never keeps a black backdrop.
+                if self.run.shell_mode {
+                    self.after(Tick::Rebind, 120);
+                }
                 // Immediately release D2D WARP staging buffers and trim working set after wallpaper upload.
                 self.gfx.trim();
                 self.later(Tick::Trim, 400);
@@ -1457,7 +1465,7 @@ impl App {
         self.st.pal = Palette::with_finish(dark, accent, cfg.look.tint, finish);
     }
     fn resolved_backdrop(&self) -> BackdropMode {
-        resolve_backdrop(self.st.cfg.look.glass, self.st.cfg.look.finish, util::win11(), self.st.look.transparency, self.st.saver || self.st.battery.is_some_and(|b| b.saver))
+        resolve_backdrop(self.st.cfg.look.glass, self.st.cfg.look.finish, util::win11(), self.st.look.transparency, self.st.saver || self.st.battery.is_some_and(|b| b.saver), self.run.shell_mode)
     }
     fn solid(&self) -> bool {
         self.resolved_backdrop() == BackdropMode::Solid
@@ -2924,15 +2932,17 @@ mod tests {
     fn resolve_backdrop_falls_back_to_wallpaper_and_respects_obsidian() {
         use smooth_core::color::GlassFinish;
         // Normal Windows 11 with transparency on -> live DWM blur.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, false), BackdropMode::Live);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, false, false), BackdropMode::Live);
+        // True Shell Mode (no explorer.exe) -> blurred wallpaper glass so cold boot never shows a black bar.
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, true, false, true), BackdropMode::Wallpaper);
         // Battery Saver on a laptop -> blurred wallpaper glass instead of opaque black HostBackdropBrush.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, true), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, true, false), BackdropMode::Wallpaper);
         // Windows transparency disabled -> blurred wallpaper glass instead of locked solid black.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, false, false), BackdropMode::Wallpaper);
-        assert_eq!(resolve_backdrop(Glass::Wallpaper, GlassFinish::Liquid, true, false, false), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, false, false, false), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Wallpaper, GlassFinish::Liquid, true, false, false, false), BackdropMode::Wallpaper);
         // Explicit Obsidian finish or Solid background -> intentional matte solid.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Obsidian, true, true, false), BackdropMode::Solid);
-        assert_eq!(resolve_backdrop(Glass::Solid, GlassFinish::Prism, true, true, false), BackdropMode::Solid);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Obsidian, true, true, false, false), BackdropMode::Solid);
+        assert_eq!(resolve_backdrop(Glass::Solid, GlassFinish::Prism, true, true, false, true), BackdropMode::Solid);
     }
 
     #[test]

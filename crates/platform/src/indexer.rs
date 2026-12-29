@@ -17,7 +17,6 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
 
-const DEFAULT_SUBDIRS: &[&str] = &["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"];
 const MAX_DEPTH: usize = 8;
 
 #[derive(Clone)]
@@ -30,21 +29,19 @@ pub fn index_path() -> PathBuf {
 }
 
 pub fn roots(extra: &[String]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        let h = PathBuf::from(home);
-        for sub in DEFAULT_SUBDIRS {
-            let p = h.join(sub);
-            if p.is_dir() {
-                out.push(p);
-            }
-        }
-    }
-    for e in extra {
-        let p = PathBuf::from(e.trim());
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
         if p.is_dir() && !out.iter().any(|x| x.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy())) {
             out.push(p);
         }
+    };
+    for known in
+        [crate::util::desktop_dir(), crate::util::documents_dir(), crate::util::downloads_dir(), crate::util::pictures_dir(), crate::util::videos_dir(), crate::util::music_dir()].into_iter().flatten()
+    {
+        push_unique(known);
+    }
+    for e in extra {
+        push_unique(PathBuf::from(e.trim()));
     }
     out
 }

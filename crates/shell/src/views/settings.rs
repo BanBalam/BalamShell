@@ -607,7 +607,7 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("No startup apps found"));
             } else {
                 for entry in &st.startup_entries {
-                    let cur = st.startup_cfg.effective_rule(&entry.name, &entry.command);
+                    let cur = st.startup_cfg.effective_rule_with_windows(&entry.name, &entry.command, entry.windows_enabled);
                     let choices = [
                         (tr("Allow").to_string(), cur == StartupRule::Allow, Act::StartupRule(entry.name.clone(), StartupRule::Allow)),
                         (tr("Delay 10s").to_string(), matches!(cur, StartupRule::Delay(_)), Act::StartupRule(entry.name.clone(), StartupRule::Delay(10))),

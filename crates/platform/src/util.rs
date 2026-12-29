@@ -129,6 +129,56 @@ pub fn wait_shell_ready(timeout: std::time::Duration) {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
+
+/// Wait until Desktop Window Manager composition is active at cold-boot logon in True Shell Mode
+/// (where `explorer.exe` and `Shell_TrayWnd` do not exist yet).
+pub fn wait_dwm_ready(timeout: std::time::Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if unsafe { windows::Win32::Graphics::Dwm::DwmIsCompositionEnabled().is_ok_and(|b| b.as_bool()) } {
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Resolves a Windows Known Folder (`FOLDERID_Desktop`, `FOLDERID_Documents`, etc.), automatically
+/// honoring OneDrive Known Folder Move and user-relocated library paths.
+pub fn known_folder(id: &windows::core::GUID) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    unsafe {
+        let raw = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let path = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0.cast()));
+        path.map(std::path::PathBuf::from).filter(|p| p.is_dir())
+    }
+}
+
+pub fn desktop_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Desktop")).filter(|p| p.is_dir()))
+}
+pub fn public_desktop_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_PublicDesktop).or_else(|| std::env::var_os("PUBLIC").map(|p| std::path::PathBuf::from(p).join("Desktop")).filter(|p| p.is_dir()))
+}
+pub fn downloads_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Downloads")).filter(|p| p.is_dir()))
+}
+pub fn documents_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Documents")).filter(|p| p.is_dir()))
+}
+pub fn pictures_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Pictures")).filter(|p| p.is_dir()))
+}
+pub fn videos_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Videos).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Videos")).filter(|p| p.is_dir()))
+}
+pub fn music_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Music).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Music")).filter(|p| p.is_dir()))
+}
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok() }
