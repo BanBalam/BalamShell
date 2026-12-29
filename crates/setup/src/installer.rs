@@ -32,7 +32,6 @@ pub enum Mode {
 pub struct InstallOptions {
     pub start_with_windows: bool,
     pub start_menu_shortcut: bool,
-    pub balam_files_win_e: bool,
     pub keep_config_on_uninstall: bool,
     /// Optional 100% reversible System Diet toggles (enabled cleanly with admin elevation, fully restored on uninstall).
     pub diet_heavy_services: bool,
@@ -47,7 +46,6 @@ impl Default for InstallOptions {
         Self {
             start_with_windows: true,
             start_menu_shortcut: true,
-            balam_files_win_e: true,
             keep_config_on_uninstall: true,
             diet_heavy_services: true,
             diet_widgets: true,
@@ -146,10 +144,8 @@ where
         write_atomic(&targets.install_dir.join("balam-launcher.exe"), launcher).map_err(|e| format!("write balam-launcher.exe: {e}"))?;
         total_bytes += launcher.len() as u64;
     }
-    if let Some(files) = &bundle.files_exe {
-        write_atomic(&targets.install_dir.join("balam-files.exe"), files).map_err(|e| format!("write balam-files.exe: {e}"))?;
-        total_bytes += files.len() as u64;
-    }
+    // Remove legacy balam-files.exe left by previous versions during Update/Repair.
+    let _ = fs::remove_file(targets.install_dir.join("balam-files.exe"));
 
     // Write standalone BalamRescue.cmd (from bundle or generated from backup snapshot).
     let rescue_dst = targets.install_dir.join("BalamRescue.cmd");
@@ -172,10 +168,9 @@ where
     }
 
     on_progress(0.78, "Updating settings and shortcuts…");
-    // Preserve existing config.toml during Update/Repair while applying explicit Win+E preference.
+    // Preserve existing config.toml during Update/Repair.
     let cfg_path = targets.data_dir.join("config.toml");
-    let mut cfg = if cfg_path.is_file() { Config::load(&cfg_path) } else { Config::default() };
-    cfg.general.balam_files_key = opts.balam_files_win_e;
+    let cfg = if cfg_path.is_file() { Config::load(&cfg_path) } else { Config::default() };
     cfg.save(&cfg_path).map_err(|e| format!("save config.toml: {e}"))?;
 
     // Persist startup.toml mirroring Windows StartupApproved + user's selections in the wizard.
@@ -237,12 +232,7 @@ where
             }
         }
 
-        let files_exe = targets.install_dir.join("balam-files.exe");
-        if opts.balam_files_win_e && files_exe.is_file() {
-            let _ = os::backup::enable_default_file_manager(&files_exe);
-        } else {
-            os::backup::disable_default_file_manager();
-        }
+        os::backup::disable_default_file_manager();
 
         if opts.start_menu_shortcut {
             create_shortcut(&targets.start_menu_shortcut, &shell_dst);
@@ -377,7 +367,7 @@ mod tests {
     fn make_test_bundle(dir: &Path, shell_body: &[u8]) -> Vec<u8> {
         let stage = dir.join("stage");
         fs::create_dir_all(&stage).unwrap();
-        let files = [("balam-shell.exe", shell_body), ("balam-launcher.exe", b"MZ-launcher-v1"), ("balam-files.exe", b"MZ-files-v1"), ("BalamRescue.cmd", b"@echo off\r\n")];
+        let files = [("balam-shell.exe", shell_body), ("balam-launcher.exe", b"MZ-launcher-v1"), ("BalamRescue.cmd", b"@echo off\r\n")];
         let mut manifest = String::new();
         let mut paths = Vec::new();
         for (name, content) in files {
@@ -415,19 +405,21 @@ mod tests {
         assert!(targets.is_installed());
         assert_eq!(fs::read(targets.install_dir.join("balam-shell.exe")).unwrap(), b"MZ-shell-v1");
         assert!(targets.install_dir.join("balam-launcher.exe").is_file());
-        assert!(targets.install_dir.join("balam-files.exe").is_file());
+        assert!(!targets.install_dir.join("balam-files.exe").exists());
         assert!(targets.install_dir.join("BalamRescue.cmd").is_file());
 
-        // Customize user config.toml
+        // Customize user config.toml and plant a legacy balam-files.exe to verify cleanup on update.
+        fs::write(targets.install_dir.join("balam-files.exe"), b"legacy").unwrap();
         let cfg_path = targets.data_dir.join("config.toml");
         let mut custom = Config::load(&cfg_path);
         custom.general.name = "Ada".into();
         custom.save(&cfg_path).unwrap();
 
-        // 2. Update preserves user's config.toml while replacing binaries
+        // 2. Update preserves user's config.toml while replacing binaries and removing legacy balam-files.exe
         let bundle_v2 = make_test_bundle(&base.join("v2"), b"MZ-shell-v2");
         run_install(&targets, &opts, &bundle_v2, None, |_, _| {}).unwrap();
         assert_eq!(fs::read(targets.install_dir.join("balam-shell.exe")).unwrap(), b"MZ-shell-v2");
+        assert!(!targets.install_dir.join("balam-files.exe").exists());
         assert_eq!(Config::load(&cfg_path).general.name, "Ada");
 
         // 3. Uninstall keeping config.toml

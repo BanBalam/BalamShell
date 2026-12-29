@@ -421,7 +421,7 @@ impl Palette {
         }
     }
 
-    /// Adaptive readability scrim for text-heavy modal surfaces (Settings, Start, Clips, Emoji, Menus, BalamFiles)
+    /// Adaptive readability scrim for text-heavy modal surfaces (Settings, Start, Clips, Emoji, Menus)
     /// when the user dials Liquid Glass opacity very low (`< 52%`). Keeps text crisp over bright or busy wallpapers
     /// without removing translucent glass depth on the dock/notch.
     pub fn panel_scrim(&self) -> Color {

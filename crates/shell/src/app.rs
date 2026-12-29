@@ -1578,12 +1578,10 @@ impl App {
         keys::VOLUME.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
-        let files = g.balam_files_key && os::backup::files_exe_path().is_some();
         keys::CLIPS.store(on && clips, Relaxed);
         keys::EMOJI.store(on && g.emoji_key, Relaxed);
-        keys::FILES.store(on && files, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.emoji_key || files) {
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.emoji_key) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1614,21 +1612,6 @@ impl App {
         }
         wins::FOLLOW.store(self.st.cfg.bar.hide == Hide::Covered, Relaxed);
         self.sync_banners();
-        self.sync_file_manager();
-    }
-
-    /// Keep `balam-files.exe` registered as the per-user default folder & drive handler when enabled.
-    fn sync_file_manager(&self) {
-        if self.run.trial {
-            return;
-        }
-        if self.st.cfg.general.balam_files_key {
-            if let Some(exe) = os::backup::files_exe_path() {
-                let _ = os::backup::enable_default_file_manager(&exe);
-            }
-        } else {
-            os::backup::disable_default_file_manager();
-        }
     }
 
     /// Suppress native Windows 11 toast banners on every monitor while Dynamic Island alerts are active.
@@ -2686,7 +2669,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.emoji_key, g.balam_files_key, c.home.notifications, c.bar.hide, c.look.dock_window_anim)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.emoji_key, c.home.notifications, c.bar.hide, c.look.dock_window_anim)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2714,9 +2697,6 @@ impl App {
         }
         if was.alerts.in_pill != now.alerts.in_pill || was.reads_notifications() != now.reads_notifications() {
             self.sync_banners();
-        }
-        if was.general.balam_files_key != now.general.balam_files_key {
-            self.sync_file_manager();
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);

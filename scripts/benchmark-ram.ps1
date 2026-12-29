@@ -56,8 +56,7 @@ $winHosts = @(
 
 $balamProcs = @(
     'balam-launcher',
-    'balam-shell',
-    'balam-files'
+    'balam-shell'
 )
 
 $winRows = Get-ProcessMetrics -Names $winHosts
@@ -98,4 +97,4 @@ Write-Output ("| **Windows UI Subtotal** | **7 monitored hosts** | **{0}** | **{
 foreach ($r in $balamRows) {
     Write-Output ("| Balam Shell | ``{0}`` | {1} | {2:N1} | {3:N1} |" -f $r.Name, $r.Instances, $r.WorkingMB, $r.PrivateMB)
 }
-Write-Output ("| **Balam Subtotal** | **3 ecosystem binaries** | **{0}** | **{1:N1}** | **{2:N1}** |" -f $balamInstSum, [math]::Round($balamWsSum / 1MB, 1), [math]::Round($balamPrivSum / 1MB, 1))
+Write-Output ("| **Balam Subtotal** | **2 ecosystem binaries** | **{0}** | **{1:N1}** | **{2:N1}** |" -f $balamInstSum, [math]::Round($balamWsSum / 1MB, 1), [math]::Round($balamPrivSum / 1MB, 1))

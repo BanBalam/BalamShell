@@ -3,7 +3,7 @@
 .SYNOPSIS
     Cleanly installs or updates Balam Shell (multi-binary bundle) from the latest GitHub Release.
 .DESCRIPTION
-    Prefers balam-shell-bundle-x64.zip (containing balam-shell.exe, balam-launcher.exe, balam-files.exe,
+    Prefers balam-shell-bundle-x64.zip (containing balam-shell.exe, balam-launcher.exe,
     BalamRescue.cmd, and SHA256SUMS.txt) from BanBalam/BalamShell, falling back to balam-shell.exe
     for legacy releases. Verifies SHA-256 digests, stops any running instance cleanly, replaces
     installed binaries in %LOCALAPPDATA%\Programs\BalamShell\ while preserving config.toml, cleans
@@ -95,10 +95,26 @@ try {
         }
 
         New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-        foreach ($bin in @('balam-shell.exe', 'balam-launcher.exe', 'balam-files.exe', 'BalamRescue.cmd')) {
+        foreach ($bin in @('balam-shell.exe', 'balam-launcher.exe', 'BalamRescue.cmd')) {
             $src = Join-Path $extractDir $bin
             if (Test-Path $src) {
                 Copy-Item -Path $src -Destination (Join-Path $installDir $bin) -Force
+            }
+        }
+        # Clean up legacy balam-files.exe binary and HKCU folder/drive shell associations if present.
+        $legacyFiles = Join-Path $installDir 'balam-files.exe'
+        if (Test-Path $legacyFiles) {
+            Remove-Item -Path $legacyFiles -Force -ErrorAction SilentlyContinue
+        }
+        foreach ($clsKey in @(
+            'HKCU:\Software\Classes\Directory\shell\open\command',
+            'HKCU:\Software\Classes\Drive\shell\open\command'
+        )) {
+            if (Test-Path $clsKey) {
+                $v = (Get-ItemProperty -Path $clsKey -Name '(default)' -ErrorAction SilentlyContinue).'(default)'
+                if ($v -and $v.ToLowerInvariant().Contains('balam-files.exe')) {
+                    Remove-Item -Path $clsKey -Recurse -Force -ErrorAction SilentlyContinue
+                }
             }
         }
         if (Test-Path $installedLauncher) {

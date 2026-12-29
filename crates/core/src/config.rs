@@ -166,8 +166,6 @@ pub struct General {
     pub clips_key: bool,
     /// Win+. opens Balam's native Emoji & Symbol Picker (instead of TextInputHost.exe).
     pub emoji_key: bool,
-    /// Win+E opens Balam Files instead of Windows Explorer when `balam-files.exe` is present.
-    pub balam_files_key: bool,
     pub emoji_recents: Vec<String>,
     pub clock: Clock,
     pub week_starts_monday: bool,
@@ -403,7 +401,6 @@ impl Default for General {
             media_keys: true,
             clips_key: true,
             emoji_key: true,
-            balam_files_key: true,
             emoji_recents: vec![],
             clock: Clock::Auto,
             week_starts_monday: true,
@@ -689,6 +686,7 @@ mod tests {
         assert!(!Config::default().look.shadow);
         assert!(Config::parse("[look]\nshadow = true\n").look.shadow);
         assert_eq!(Config::parse("[look]\ntint = 0.18\nliquid_glass = false\n[bar]\nlayout = \"classic\"\n").look.tint, 0.18);
+        assert_eq!(Config::parse("[general]\nbalam_files_key = true\nname = \"Ada\"\n").general.name, "Ada");
         assert_eq!(Config::parse("[bar]\nlayout = \"classic\"\n").bar.layout, BarLayout::Classic);
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
         assert_eq!(Config::parse("[bar]\npill_scale = 0.1\n").bar.pill_scale, Bar::PILL_SCALE_MIN);

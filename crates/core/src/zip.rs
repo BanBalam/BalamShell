@@ -633,7 +633,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         let src = base.join("folder");
         fs::create_dir_all(src.join("sub")).unwrap();
-        fs::write(src.join("hello.txt"), b"Hola Balam Files!").unwrap();
+        fs::write(src.join("hello.txt"), b"Hola Balam Shell!").unwrap();
         fs::write(src.join("sub").join("data.bin"), vec![0xABu8; 4096]).unwrap();
 
         let archive = base.join("test.zip");
@@ -645,7 +645,7 @@ mod tests {
         let out = base.join("out");
         let count = extract_zip(&archive, &out, |_, _| {}).unwrap();
         assert!(count >= 4);
-        assert_eq!(fs::read(out.join("folder").join("hello.txt")).unwrap(), b"Hola Balam Files!");
+        assert_eq!(fs::read(out.join("folder").join("hello.txt")).unwrap(), b"Hola Balam Shell!");
         assert_eq!(fs::read(out.join("folder").join("sub").join("data.bin")).unwrap(), vec![0xABu8; 4096]);
         let _ = fs::remove_dir_all(&base);
     }

@@ -31,7 +31,6 @@ pub enum Action {
     BackOptions,
     ToggleStartWindows,
     ToggleShortcut,
-    ToggleBalamFiles,
     ToggleDietHeavyServices,
     ToggleDietWidgets,
     ToggleDietCrossDevice,
@@ -114,8 +113,8 @@ fn paint_welcome(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
     } else {
         t(
             es,
-            "A faster, cleaner desktop and file explorer for Windows 11. Asks for admin permission once so heavy Windows parts stay off after restart.",
-            "Un escritorio y explorador mucho más rápidos para Windows 11. Pide permiso de administrador una vez para ahorrar memoria desde el reinicio.",
+            "A faster, cleaner Liquid Glass shell for Windows 11. Asks for admin permission once so heavy Windows parts stay off after restart.",
+            "Un escritorio Liquid Glass más rápido y limpio para Windows 11. Pide permiso de administrador una vez para ahorrar memoria desde el reinicio.",
         )
     };
     p.text(title, a.cut_top(34.0), TextStyle { size: 22.0, weight: 600, align: Align::Left, color: c.text, wrap: false });
@@ -130,7 +129,7 @@ fn paint_welcome(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
     let mut inner = card.inset(16.0, 13.0);
     for (label, val) in [
         (t(es, "Install folder", "Carpeta"), t(es, "Your Windows user folder (Programs\\BalamShell)", "Tu carpeta de usuario (Programs\\BalamShell)")),
-        (t(es, "What you get", "Incluye"), t(es, "New desktop & dock · Fast File Explorer · Safe startup · Rescue tool", "Nuevo escritorio y barra · Explorador rápido · Inicio seguro · Rescate")),
+        (t(es, "What you get", "Incluye"), t(es, "Liquid Glass dock & notch · Safe startup · Rescue tool", "Dock y notch Liquid Glass · Inicio seguro · Herramienta de rescate")),
         (t(es, "Safety", "Seguridad"), t(es, "Automatic backup · Antivirus untouched · 100% reversible", "Respaldo automático · Antivirus intacto · 100% reversible")),
     ] {
         let mut row = inner.cut_top(28.0);
@@ -171,12 +170,6 @@ fn paint_options(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
             t(es, "Makes it easy to open or find Balam Shell anytime", "Te permite encontrar y abrir Balam Shell fácilmente cuando quieras"),
             st.opts.start_menu_shortcut,
             Action::ToggleShortcut,
-        ),
-        (
-            t(es, "Use Balam Files as your File Explorer", "Usar Balam Files como tu explorador de archivos"),
-            t(es, "Opens folders and Win+E with Balam's fast explorer instead of the heavy Windows one", "Abre carpetas y Win+E con el explorador ligero de Balam en lugar del antiguo"),
-            st.opts.balam_files_win_e,
-            Action::ToggleBalamFiles,
         ),
     ];
 

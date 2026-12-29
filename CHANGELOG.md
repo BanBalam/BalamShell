@@ -3,6 +3,14 @@
 All notable changes to **Balam Shell** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) with **batched SemVer releases** audited on `dev` before merging to `main`.
 
+## [Unreleased]
+
+### Removed
+- **Balam Files (`balam-files.exe`, `crates/files`) & Transfer Pipe:**
+  - Removed the standalone `balam-files.exe` file manager, `crates/files`, `crates/core/src/files_model.rs`, `crates/platform/src/shell_new.rs`, `crates/platform/src/transfers.rs`, the `\\.\pipe\balam-transfers` Named Pipe server, and `general.balam_files_key` (existing `config.toml` files containing `balam_files_key` remain 100% backwards-compatible).
+  - Returned `Win+E`, pinned File Explorer dock clicks, "Open file location" (`Act::Reveal`), folders, and Recycle Bin directly to native Windows File Explorer.
+  - Updated the release bundle manifest to 3 assets (`balam-shell.exe`, `balam-launcher.exe`, `BalamRescue.cmd`), with automatic cleanup of legacy `balam-files.exe` binaries and `HKCU\Software\Classes\{Directory,Drive}\shell\open\command` overrides on startup, in-place update, setup, and `install.ps1`.
+
 ## [v1.3.0] - 2026-12-29
 
 Instant zero-grey-screen startup over native Windows (`balam-launcher.exe`), untouched native Windows desktop, ~45% smaller binary footprint, real-time synced Steam downloads, direct Notch Downloads tab, and one-click Lock All Islands.

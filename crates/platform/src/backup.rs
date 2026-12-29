@@ -226,38 +226,7 @@ pub fn unregister_scheduled_autostart() {
     let _ = std::process::Command::new("schtasks.exe").args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"]).creation_flags(CREATE_NO_WINDOW.0).status();
 }
 
-/// Locates `balam-files.exe` beside the running executable or in `%LOCALAPPDATA%\Programs\BalamShell`.
-pub fn files_exe_path() -> Option<PathBuf> {
-    if let Ok(cur) = std::env::current_exe() {
-        let sibling = cur.with_file_name("balam-files.exe");
-        if sibling.exists() {
-            return Some(sibling);
-        }
-    }
-    let installed = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\BalamShell\balam-files.exe");
-    installed.exists().then_some(installed)
-}
-
-/// Registers `balam-files.exe` as the current user's default folder & drive handler
-/// (`HKCU\Software\Classes\Directory\shell` and `Drive\shell` only — never `HKLM` and never
-/// virtual `Folder` CLSIDs so Control Panel and Windows Settings remain 100% intact).
-pub fn enable_default_file_manager(files_exe: &Path) -> windows::core::Result<()> {
-    if !files_exe.exists() {
-        return Err(Error::new(E_FAIL, "balam-files.exe not found"));
-    }
-    let cmd = format!("\"{}\" \"%1\"", files_exe.display());
-    for (shell_key, cmd_key) in [(DIR_SHELL_KEY, DIR_OPEN_CMD_KEY), (DRIVE_SHELL_KEY, DRIVE_OPEN_CMD_KEY)] {
-        util::reg_set_text(HKEY_CURRENT_USER, shell_key, "", "open")?;
-        util::reg_set_text(HKEY_CURRENT_USER, cmd_key, "", &cmd)?;
-        util::reg_set_text(HKEY_CURRENT_USER, cmd_key, "DelegateExecute", "")?;
-    }
-    unsafe {
-        windows::Win32::UI::Shell::SHChangeNotify(windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED, windows::Win32::UI::Shell::SHCNF_IDLIST, None, None);
-    }
-    Ok(())
-}
-
-/// Removes Balam Files' per-user folder & drive shell handler if it currently points to `balam-files.exe`.
+/// Removes legacy `balam-files.exe` per-user folder & drive shell handlers if still present.
 pub fn disable_default_file_manager() {
     let mut changed = false;
     for (shell_key, cmd_key) in [(DIR_SHELL_KEY, DIR_OPEN_CMD_KEY), (DRIVE_SHELL_KEY, DRIVE_OPEN_CMD_KEY)] {

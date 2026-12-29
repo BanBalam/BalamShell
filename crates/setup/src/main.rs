@@ -180,7 +180,6 @@ fn run_gui(start_mode: Mode) -> Result<()> {
                             Action::GoUninstall => screen = Screen::Uninstall,
                             Action::ToggleStartWindows => opts.start_with_windows ^= true,
                             Action::ToggleShortcut => opts.start_menu_shortcut ^= true,
-                            Action::ToggleBalamFiles => opts.balam_files_win_e ^= true,
                             Action::ToggleDietWidgets => opts.diet_widgets ^= true,
                             Action::ToggleDietCrossDevice => opts.diet_cross_device ^= true,
                             Action::ToggleDietHeavyServices => opts.diet_heavy_services ^= true,

@@ -58,14 +58,13 @@ jobs:
             "--remap-path-prefix=$pwd=/src"
           ) -join $sep
 
-          cargo build --release --locked -p balam-launcher -p balam-files -p smooth-shell
+          cargo build --release --locked -p balam-launcher -p smooth-shell
 
           $dist = 'target\dist'
           $stage = Join-Path $dist 'bundle'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item 'target\release\balam-shell.exe'    $stage -Force
           Copy-Item 'target\release\balam-launcher.exe' $stage -Force
-          Copy-Item 'target\release\balam-files.exe'    $stage -Force
 
           @"
           @echo off
@@ -81,7 +80,7 @@ jobs:
           "@ | Set-Content -Path (Join-Path $stage 'BalamRescue.cmd') -Encoding ascii
 
           $innerSums = @()
-          foreach ($f in @('balam-shell.exe', 'balam-launcher.exe', 'balam-files.exe', 'BalamRescue.cmd')) {
+          foreach ($f in @('balam-shell.exe', 'balam-launcher.exe', 'BalamRescue.cmd')) {
             $h = (Get-FileHash (Join-Path $stage $f) -Algorithm SHA256).Hash.ToLowerInvariant()
             $innerSums += "$h  $f"
           }

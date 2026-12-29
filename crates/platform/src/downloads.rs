@@ -1,32 +1,25 @@
-//! Native download & transfer monitor combining 4 zero-extension sources:
+//! Native download & transfer monitor combining 3 zero-extension sources:
 //! 1. `ReadDirectoryChangesW` on `%USERPROFILE%\Downloads` (+ read-only browser SQLite `History` lookup).
 //! 2. `ReadDirectoryChangesW` on Steam `steamapps` (`appmanifest_*.acf`).
 //! 3. `ITaskbarList3` progress updates forwarded from Win32 installers.
-//! 4. Local Named Pipe server `\\.\pipe\balam-transfers` restricted by DACL to the current user SID.
 //!
 //! Uses 0% CPU when no downloads or transfers are active.
 use crate::Post;
 use smooth_core::activity::{
-    clean_download_name, parse_pipe_message, parse_steam_content_log, parse_steam_manifest_raw, parse_steam_manifest_with_log, Source, SteamLogState, Tracker, Transfer, TransferUpdate,
-    MAX_PIPE_MESSAGE_BYTES, STALE_TIMEOUT_MS,
+    clean_download_name, parse_steam_content_log, parse_steam_manifest_raw, parse_steam_manifest_with_log, Source, SteamLogState, Tracker, Transfer, TransferUpdate, STALE_TIMEOUT_MS,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
-use windows::core::{HSTRING, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL};
-use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows::Win32::Security::{GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
+use windows::core::HSTRING;
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, ReadDirectoryChangesW, ReadFile, FILE_ACTION, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
-    FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+    CreateFileW, ReadDirectoryChangesW, FILE_ACTION, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+    FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
-use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, OpenProcess, OpenProcessToken, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION};
-
-pub const PIPE_NAME: &str = r"\\.\pipe\balam-transfers";
+use windows::Win32::System::Threading::{GetProcessIoCounters, OpenProcess, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION};
 
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -40,107 +33,6 @@ enum Ev {
     Cmd(Cmd),
     DownloadsChanged,
     SteamChanged,
-    Pipe(TransferUpdate),
-}
-
-/// Builds an SDDL string granting access strictly to the current Windows user SID (`D:P(A;;GA;;;<SID>)`).
-fn current_user_sddl() -> Option<String> {
-    unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
-        let mut needed = 0u32;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-        if needed == 0 {
-            let _ = CloseHandle(token);
-            return None;
-        }
-        let mut buf = vec![0u8; needed as usize];
-        let ok = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), needed, &mut needed).is_ok();
-        let _ = CloseHandle(token);
-        if !ok {
-            return None;
-        }
-        let user = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut sid_str = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut sid_str).ok()?;
-        let s = sid_str.to_string().ok();
-        let _ = LocalFree(Some(HLOCAL(sid_str.0.cast())));
-        s.map(|sid| format!("D:P(A;;GA;;;{sid})"))
-    }
-}
-
-struct OwnedSd(PSECURITY_DESCRIPTOR);
-impl Drop for OwnedSd {
-    fn drop(&mut self) {
-        if !self.0 .0.is_null() {
-            unsafe {
-                let _ = LocalFree(Some(HLOCAL(self.0 .0)));
-            }
-        }
-    }
-}
-
-fn current_user_sd() -> Option<OwnedSd> {
-    let sddl = current_user_sddl()?;
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(sddl), SDDL_REVISION_1, &mut sd, None).ok()?;
-    }
-    Some(OwnedSd(sd))
-}
-
-fn create_secure_pipe(name: &str) -> Option<HANDLE> {
-    let sd = current_user_sd()?;
-    let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0 .0, bInheritHandle: false.into() };
-    let h = unsafe {
-        CreateNamedPipeW(
-            &HSTRING::from(name),
-            PIPE_ACCESS_INBOUND,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            4,
-            MAX_PIPE_MESSAGE_BYTES as u32,
-            MAX_PIPE_MESSAGE_BYTES as u32,
-            0,
-            Some(&sa),
-        )
-    };
-    (!h.is_invalid()).then_some(h)
-}
-
-fn read_pipe_messages(pipe: HANDLE, mut on_msg: impl FnMut(TransferUpdate)) {
-    let mut buf = [0u8; MAX_PIPE_MESSAGE_BYTES];
-    let mut pending = Vec::<u8>::with_capacity(512);
-    loop {
-        let mut read = 0u32;
-        let ok = unsafe { ReadFile(pipe, Some(&mut buf), Some(&mut read), None) };
-        match ok {
-            Ok(()) if read > 0 => {
-                if pending.len() + read as usize > MAX_PIPE_MESSAGE_BYTES * 2 {
-                    // Reject unbounded / abusive framing cleanly.
-                    pending.clear();
-                    break;
-                }
-                pending.extend_from_slice(&buf[..read as usize]);
-                while let Some(nl) = pending.iter().position(|&b| b == b'\n') {
-                    let line: Vec<u8> = pending.drain(..=nl).collect();
-                    if let Ok(s) = std::str::from_utf8(&line) {
-                        if let Some(u) = parse_pipe_message(s) {
-                            on_msg(u);
-                        }
-                    }
-                }
-            }
-            Err(e) if e.code() == ERROR_BROKEN_PIPE.to_hresult() => break,
-            _ => break,
-        }
-    }
-    if !pending.is_empty() && pending.len() <= MAX_PIPE_MESSAGE_BYTES {
-        if let Ok(s) = std::str::from_utf8(&pending) {
-            if let Some(u) = parse_pipe_message(s) {
-                on_msg(u);
-            }
-        }
-    }
 }
 
 fn downloads_dir() -> Option<PathBuf> {
@@ -463,28 +355,6 @@ pub fn start(post: Post<Vec<Transfer>>) -> Sender<Cmd> {
         }
     }
 
-    // Source 4: Local DACL-hardened Named Pipe server (`\\.\pipe\balam-transfers`).
-    let pipe_tx = ev_tx.clone();
-    crate::util::thread("transfers-pipe", move || loop {
-        let Some(pipe) = create_secure_pipe(PIPE_NAME) else {
-            std::thread::sleep(Duration::from_secs(5));
-            continue;
-        };
-        let connected = unsafe { ConnectNamedPipe(pipe, None) };
-        let ok = connected.is_ok() || connected.err().is_some_and(|e| e.code() == ERROR_PIPE_CONNECTED.to_hresult());
-        if ok {
-            read_pipe_messages(pipe, |u| {
-                let _ = pipe_tx.send(Ev::Pipe(u));
-            });
-            unsafe {
-                let _ = DisconnectNamedPipe(pipe);
-            }
-        }
-        unsafe {
-            let _ = CloseHandle(pipe);
-        }
-    });
-
     // Coordinator loop: blocks indefinitely when idle, refreshes every 900ms only while transfers are active.
     crate::util::thread("downloads", move || {
         let origin = Instant::now();
@@ -528,7 +398,6 @@ pub fn start(post: Post<Vec<Transfer>>) -> Sender<Cmd> {
                     }
                 }
                 Ok(Ev::SteamChanged) if enabled => scan_steam_libs(&steam_libs, &mut tracker, &mut steam_anchors, t),
-                Ok(Ev::Pipe(u)) if enabled => tracker.upsert(u, t),
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) if enabled => {
                     if let Some(dir) = &dl_dir {
@@ -551,44 +420,4 @@ pub fn start(post: Post<Vec<Transfer>>) -> Sender<Cmd> {
     });
 
     cmd_tx
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    #[test]
-    fn current_user_sddl_restricts_to_user_sid() {
-        let sddl = current_user_sddl().expect("current user SID SDDL");
-        assert!(sddl.starts_with("D:P(A;;GA;;;S-1-"), "{sddl}");
-        assert!(sddl.ends_with(')'));
-        assert!(current_user_sd().is_some());
-    }
-
-    #[test]
-    fn named_pipe_server_accepts_bounded_json_from_current_user() {
-        let name = format!(r"\\.\pipe\balam-transfers-test-{}", std::process::id());
-        let pipe = create_secure_pipe(&name).expect("create DACL-hardened pipe");
-        let (tx, rx) = channel();
-        let client_name = name.clone();
-        let client = std::thread::spawn(move || {
-            let mut f = std::fs::OpenOptions::new().write(true).open(&client_name).expect("connect pipe");
-            writeln!(f, r#"{{"id":"copy1","title":"archive.zip","source":"BalamFiles","done":50,"total":100,"speed_bps":1000}}"#).unwrap();
-        });
-        let connected = unsafe { ConnectNamedPipe(pipe, None) };
-        assert!(connected.is_ok() || connected.err().is_some_and(|e| e.code() == ERROR_PIPE_CONNECTED.to_hresult()));
-        read_pipe_messages(pipe, |u| {
-            let _ = tx.send(u);
-        });
-        unsafe {
-            let _ = DisconnectNamedPipe(pipe);
-            let _ = CloseHandle(pipe);
-        }
-        client.join().unwrap();
-        let got = rx.recv_timeout(Duration::from_secs(2)).expect("received pipe message");
-        assert_eq!(got.id, "pipe:copy1");
-        assert_eq!(got.title, "archive.zip");
-        assert_eq!(got.source, Source::BalamFiles);
-    }
 }

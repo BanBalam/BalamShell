@@ -1,9 +1,5 @@
-//! Pure state model for active downloads, Steam updates, Win32 installers, and local file transfers.
-use serde::Deserialize;
+//! Pure state model for active downloads, Steam updates, and Win32 installers.
 use std::collections::HashMap;
-
-/// Maximum UTF-8 byte length accepted for a single Named Pipe JSON transfer message.
-pub const MAX_PIPE_MESSAGE_BYTES: usize = 4096;
 
 /// Default staleness timeout after which an un-updated transfer auto-hides.
 pub const STALE_TIMEOUT_MS: u64 = 5_000;
@@ -15,7 +11,6 @@ pub enum Source {
     Chrome,
     Firefox,
     Steam,
-    BalamFiles,
     Installer,
     #[default]
     Other,
@@ -29,7 +24,6 @@ impl Source {
             Source::Chrome => "Chrome",
             Source::Firefox => "Firefox",
             Source::Steam => "Steam",
-            Source::BalamFiles => "Balam Files",
             Source::Installer => "Installer",
             Source::Other => "Download",
         }
@@ -42,7 +36,6 @@ impl Source {
             "chrome" | "google chrome" | "chromium" => Source::Chrome,
             "firefox" | "mozilla firefox" => Source::Firefox,
             "steam" => Source::Steam,
-            "balamfiles" | "balam-files" | "balam files" | "files" => Source::BalamFiles,
             "installer" | "setup" | "winget" | "7z" | "7-zip" => Source::Installer,
             _ => Source::Other,
         }
@@ -389,48 +382,6 @@ pub fn parse_steam_content_log_rate(tail: &str) -> Option<f64> {
     None
 }
 
-#[derive(Deserialize)]
-struct PipePayload {
-    id: String,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    source: String,
-    #[serde(default)]
-    done: u64,
-    #[serde(default)]
-    total: Option<u64>,
-    #[serde(default)]
-    speed_bps: Option<f64>,
-    #[serde(default)]
-    progress: Option<f32>,
-    #[serde(default)]
-    finished: bool,
-}
-
-/// Parses a single bounded JSON line sent over `\\.\pipe\balam-transfers`.
-pub fn parse_pipe_message(raw: &str) -> Option<TransferUpdate> {
-    if raw.len() > MAX_PIPE_MESSAGE_BYTES || raw.trim().is_empty() {
-        return None;
-    }
-    let p: PipePayload = serde_json::from_str(raw).ok()?;
-    let id = sanitize_text(&p.id, 128);
-    if id.is_empty() {
-        return None;
-    }
-    let source = if p.source.is_empty() { Source::BalamFiles } else { Source::from_name(&p.source) };
-    Some(TransferUpdate {
-        id: format!("pipe:{id}"),
-        title: sanitize_text(&p.title, 140),
-        source,
-        done: p.done,
-        total: p.total.filter(|&t| t > 0),
-        speed_bps: p.speed_bps.filter(|s| s.is_finite() && *s >= 0.0),
-        progress: p.progress.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0)),
-        finished: p.finished,
-    })
-}
-
 /// Strips temporary browser suffixes (`.crdownload`, `.part`, `.tmp`) to show the clean destination filename.
 pub fn clean_download_name(filename: &str) -> String {
     let mut name = filename.trim();
@@ -583,12 +534,9 @@ mod tests {
     #[test]
     fn completed_transfer_removes_itself() {
         let mut tr = Tracker::new();
-        tr.upsert(
-            TransferUpdate { id: "pipe:copy-1".into(), title: "Videos".into(), source: Source::BalamFiles, done: 50, total: Some(100), speed_bps: Some(50.0), progress: None, finished: false },
-            100,
-        );
+        tr.upsert(TransferUpdate { id: "dl:videos.zip".into(), title: "Videos".into(), source: Source::Edge, done: 50, total: Some(100), speed_bps: Some(50.0), progress: None, finished: false }, 100);
         assert!(!tr.is_empty());
-        tr.upsert(TransferUpdate { id: "pipe:copy-1".into(), title: "Videos".into(), source: Source::BalamFiles, done: 100, total: Some(100), speed_bps: None, progress: None, finished: false }, 200);
+        tr.upsert(TransferUpdate { id: "dl:videos.zip".into(), title: "Videos".into(), source: Source::Edge, done: 100, total: Some(100), speed_bps: None, progress: None, finished: false }, 200);
         assert!(tr.is_empty());
     }
 
@@ -667,21 +615,6 @@ mod tests {
         // Active transfer never displays 100% until finished.
         let t = Transfer { id: "steam:620".into(), title: "Portal 2".into(), source: Source::Steam, done: 999_999_999, total: Some(1_000_000_000), speed_bps: 100.0, progress: None, updated_ms: 0 };
         assert_eq!(t.percent(), Some(99));
-    }
-
-    #[test]
-    fn pipe_protocol_enforces_bounds_and_sanitizes() {
-        let ok = parse_pipe_message(r#"{"id":"op1","title":"backup.7z\n\t","source":"BalamFiles","done":52428800,"total":104857600,"speed_bps":25000000}"#).unwrap();
-        assert_eq!(ok.id, "pipe:op1");
-        assert_eq!(ok.title, "backup.7z");
-        assert_eq!(ok.source, Source::BalamFiles);
-        assert_eq!(ok.total, Some(104_857_600));
-
-        // Oversized payload is rejected before JSON parsing.
-        let huge = format!(r#"{{"id":"x","title":"{}"}}"#, "a".repeat(MAX_PIPE_MESSAGE_BYTES));
-        assert!(parse_pipe_message(&huge).is_none());
-        assert!(parse_pipe_message(r#"{"id":""}"#).is_none());
-        assert!(parse_pipe_message("not json").is_none());
     }
 
     #[test]

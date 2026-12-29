@@ -311,32 +311,15 @@ Shared UI geometry, glass stroke widths, and motion curves live in `crates/shape
   - Subsequent tooltips skip the hover delay and swap in place (`0ms`) once a tooltip is already open.
   - WCAG AA contrast (`>= 4.5:1` for secondary `dim` text, `>= 7:1` for primary `text`) verified by unit tests across all four glass finishes in both dark and light modes.
 
-## Four-binary v1.0 ecosystem
+## Three-binary native ecosystem
 
-Balam Shell extends the core 6-crate compositor architecture with three focused sibling binaries so heavy I/O, session supervision, and installation never jeopardize the main shell loop:
+Balam Shell extends the core 6-crate compositor architecture with two focused sibling binaries so startup supervision and installation stay lightweight and never jeopardize the main shell loop:
 
 ```
-balam-boot.exe          Minimal Win32-only True Shell supervisor (0 D2D / 0 WinRT)
-balam-shell.exe         Main compositor shell, Desktop, Autonomous Tray, Local Search, Emoji, Memory Guard
-balam-files.exe         Standalone Liquid Glass file manager (Win+E); 0 MB RAM when closed
+balam-launcher.exe      Minimal Win32-only launcher & crash watchdog (0 D2D / 0 WinRT)
+balam-shell.exe         Main compositor shell, Tray Host, Local Search, Emoji, Downloads, Memory Guard
 BalamShell-Setup-x64    Native Liquid Glass installer/updater/uninstaller with embedded SHA-256 bundle
 ```
 
-- **Windows Update & crash resilience (`crates/boot`, `platform/backup.rs`):** True Shell Mode writes only `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell`, backs up original registry values and `ANIMATIONINFO.iMinAnimate` atomically to `%LOCALAPPDATA%\BalamShell\backups\balam-backup.json`, emits a standalone `BalamRescue.cmd`, honors `Shift` at login to launch `explorer.exe` directly, and rolls back automatically if `balam-shell.exe --shell-mode` fails to signal `Local\BalamShellReady` within 8 s or crashes twice in 60 s.
-- **Autonomous Explorer-free operation (`shell/desktop.rs`, `platform/tray.rs`, `platform/taskbar.rs`):** When `explorer.exe` is not running, `balam-shell.exe` renders per-monitor Desktop wallpaper and icons (OneDrive-safe attribute checks, CPU wallpaper buffers freed immediately after upload + `SetProcessWorkingSetSize` trim), directly handles `Shell_TrayWnd` / `SHAppBarMessage`, broadcasts `TaskbarCreated`, and services `Win+D` and `Win+R` natively.
-- **Inter-process transfer stream (`\\.\pipe\balam-transfers`):** Restricted with a current-user SID DACL and bounded JSON messages so `balam-files.exe` reports live copy/move/ZIP progress directly into Balam Shell's Downloads Island alongside browser, Steam, and `ITaskbarList3` progress.
-- **Multi-binary verified updates (`core/sha256.rs`, `core/zip.rs`, `core/release.rs`, `shell/update.rs`, `crates/setup`):** Both the in-place updater and `BalamShell-Setup-x64.exe` share a pure-Rust FIPS 180-4 SHA-256 verifier and anti-Zip-Slip / zip-bomb-capped ZIP reader to verify `balam-shell-bundle-x64.zip` and swap `balam-shell.exe`, `balam-boot.exe`, `balam-files.exe`, and `BalamRescue.cmd` atomically while preserving the 20 s `--handover` rollback.
-
-
-## Global Open / Save File Dialogs (`IFileDialog` / `GetOpenFileName`) Safety Policy
-
-External Windows applications (Visual Studio, Brave, DaVinci Resolve, Office, games) instantiate
-`CLSID_FileOpenDialog` / `CLSID_FileSaveDialog` (`comdlg32.dll` / `windows.storage.dll`) **in-process**.
-Intercepting those dialogs globally requires either cross-process DLL injection (`SetWindowsHookEx` / IAT hooks)
-or an `HKCU` COM hijack of `CLSID_FileOpenDialog`, both of which violate Balam Shell's zero-DLL-injection
-security boundary, break custom `IFileDialogCustomize` UI controls in Visual Studio / Brave / DaVinci Resolve,
-and risk triggering game anti-cheat detections (EasyAntiCheat / Vanguard / BattlEye).
-
-Therefore, **Balam Files** replaces all folder/drive browsing (`Win+E`, `HKCU\Software\Classes\Directory\shell`,
-`Drive\shell`, "Show in folder", and Recycle Bin), while external apps' in-process Open/Save/Import/Export
-dialogs intentionally remain on the safe native Windows Common Item Dialog fallback.
+- **Native Windows desktop & zero-grey-screen resilience (`crates/launcher`, `platform/backup.rs`):** Balam Shell boots over standard `explorer.exe` via an `AtLogOn` Scheduled Task (`BalamShellAutostart`, `Delay = PT0S`, `Priority = 4`), never overrides `HKLM` or `HKCU` `Winlogon\Shell`, keeps native Windows File Explorer (`Win+E`, folders, drives, Recycle Bin, and Open/Save dialogs) untouched, backs up original `ANIMATIONINFO.iMinAnimate` and System Diet values atomically to `%LOCALAPPDATA%\BalamShell\backups\balam-backup.json`, and emits a standalone `BalamRescue.cmd`.
+- **Multi-binary verified updates (`core/sha256.rs`, `core/zip.rs`, `core/release.rs`, `shell/update.rs`, `crates/setup`):** Both the in-place updater and `BalamShell-Setup-x64.exe` share a pure-Rust FIPS 180-4 SHA-256 verifier and anti-Zip-Slip / zip-bomb-capped ZIP reader to verify `balam-shell-bundle-x64.zip` and swap `balam-shell.exe`, `balam-launcher.exe`, and `BalamRescue.cmd` atomically while preserving the 20 s `--handover` rollback.

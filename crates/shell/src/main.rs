@@ -116,6 +116,7 @@ fn run(trial: bool, managed: bool) {
     // Very first line of UI startup: hide Explorer's native taskbars immediately to prevent flicker.
     if !trial && !hands_off {
         taskbar::hide_immediate();
+        smooth_platform::backup::disable_default_file_manager();
     }
     let since = Instant::now();
     while !guard::alone() {

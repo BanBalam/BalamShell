@@ -11,7 +11,6 @@ pub mod edit;
 pub mod emoji;
 pub mod feeds;
 pub mod file_index;
-pub mod files_model;
 pub mod i18n;
 pub mod ics;
 pub mod layout;

@@ -601,7 +601,6 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     smooth_core::activity::Source::Edge => low.contains("edge"),
                     smooth_core::activity::Source::Chrome => low.contains("chrome"),
                     smooth_core::activity::Source::Firefox => low.contains("firefox"),
-                    smooth_core::activity::Source::BalamFiles => low.contains("balam-files") || low.contains("explorer"),
                     _ => false,
                 });
                 if let Some(d) = dl {

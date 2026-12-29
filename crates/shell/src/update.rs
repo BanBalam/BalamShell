@@ -119,9 +119,6 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         if let Some(l) = verified.launcher_exe {
             extra.push(("balam-launcher.exe", l));
         }
-        if let Some(f) = verified.files_exe {
-            extra.push(("balam-files.exe", f));
-        }
         if let Some(cmd) = verified.rescue_cmd {
             extra.push(("BalamRescue.cmd", cmd));
         }
@@ -148,11 +145,19 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         m.staging_sum = r.sum.clone();
         let _ = store::save(&memory_file(), &m);
     }
-    // Atomically update sibling binaries (balam-launcher.exe, balam-files.exe, BalamRescue.cmd) alongside balam-shell.exe.
+    // Atomically update sibling binaries (balam-launcher.exe, BalamRescue.cmd) alongside balam-shell.exe,
+    // and remove any legacy balam-files.exe binary + Explorer shell associations.
     if let Some(dir) = exe.parent() {
         for (name, payload) in companions {
             let _ = store::write_atomic(&dir.join(name), &payload);
         }
+        let _ = std::fs::remove_file(dir.join("balam-files.exe"));
+    }
+    if !trial {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let _ = std::fs::remove_file(PathBuf::from(local).join(r"Programs\BalamShell\balam-files.exe"));
+        }
+        smooth_platform::backup::disable_default_file_manager();
     }
     make_room(&old, Duration::from_secs(30));
     // Windows lets a program that is running be renamed, but not overwritten.

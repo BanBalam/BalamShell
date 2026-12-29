@@ -3,20 +3,6 @@
 version = 4
 
 [[package]]
-name = "balam-files"
-version = "1.3.0"
-dependencies = [
- "serde_json",
- "smooth-compose",
- "smooth-core",
- "smooth-motion",
- "smooth-platform",
- "windows",
- "windows-numerics",
- "winresource",
-]
-
-[[package]]
 name = "balam-launcher"
 version = "1.3.0"
 dependencies = [

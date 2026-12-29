@@ -469,7 +469,6 @@ fn rows(l: &mut List, p: Page) {
                 |c| c.general.clips_key ^= true,
             );
             l.toggle("Win+.", tr("Native emoji and symbol picker (replaces TextInputHost)"), cfg.general.emoji_key, |c| c.general.emoji_key ^= true);
-            l.toggle("Win+E", tr("Open Balam Files instead of Windows Explorer"), cfg.general.balam_files_key, |c| c.general.balam_files_key ^= true);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -478,7 +477,6 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + A", tr("Quick settings")),
                 ("Win + N", tr("Notifications")),
                 ("Win + B", tr("Apps in the background")),
-                ("Win + E", tr("Balam Files")),
                 ("Win + V", tr("What you copied")),
                 ("Win + .", tr("Emojis and symbols")),
                 ("Win + Ctrl + V", tr("Sound")),
