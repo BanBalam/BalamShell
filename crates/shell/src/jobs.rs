@@ -76,6 +76,7 @@ pub enum Msg {
     DesktopChanged,
     DesktopEntries(Vec<smooth_core::desktop::DesktopEntry>),
     DesktopWallpapers(Vec<(isize, Arc<Pixels>)>),
+    ShellNew(Vec<os::shell_new::ShellNewItem>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -345,30 +346,84 @@ pub fn desktop_scan(link: &Link) {
     });
 }
 
-/// Loads monitor wallpapers for the Balam Desktop surfaces, deduplicating identical files and capping
-/// decode dimensions to logical DIPs (up to 1920px) so CPU staging stays tiny before upload+drop.
-pub fn desktop_wallpapers(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>) {
+pub fn shell_new(link: &Link) {
     let link = link.clone();
-    thread("desktop-walls", move || {
-        let mut cache: std::collections::HashMap<(String, u32, u32), std::sync::Arc<Pixels>> = std::collections::HashMap::new();
-        let mut walls = Vec::with_capacity(screens.len());
-        for (id, x, y, w, h) in screens {
-            let tw = (w.max(1) as u32).min(1920);
-            let th = (h.max(1) as u32).min(1080);
-            let pic = os::wallpaper::current(x + w / 2, y + h / 2);
-            let px = match &pic {
-                os::wallpaper::Picture::File(path) => {
-                    let key = (path.clone(), tw, th);
-                    cache.entry(key).or_insert_with(|| std::sync::Arc::new(os::wallpaper::pixels(&pic, tw, th))).clone()
-                }
-                os::wallpaper::Picture::Colour(r, g, b) => {
-                    // 1x1 solid pixel stretched by the compositor = 4 bytes instead of 8 MB!
-                    std::sync::Arc::new(Pixels { w: 1, h: 1, bgra: vec![*b, *g, *r, 255] })
-                }
-            };
-            walls.push((id, px));
+    thread("shell-new", move || {
+        link.send(Msg::ShellNew(os::shell_new::discover_shell_new()));
+    });
+}
+
+/// Decodes each unique wallpaper file ONCE on a single background thread and derives:
+/// 1. Full desktop wallpapers (sent first so `BalamDesktop` paints immediately on cold boot),
+/// 2. Small `320×180` sample + accent palette,
+/// 3. Blurred wallpaper glass bitmaps for each bar monitor.
+pub fn wallpaper(link: &Link, main: (i32, i32), glass_screens: Vec<(isize, i32, i32, i32, i32)>, desktop_screens: Vec<(isize, i32, i32, i32, i32)>) {
+    let link = link.clone();
+    thread("wallpaper", move || {
+        let mut cache: std::collections::HashMap<(String, u32, u32), Arc<Pixels>> = std::collections::HashMap::new();
+        let mut load = |pic: &os::wallpaper::Picture, tw: u32, th: u32| -> Arc<Pixels> {
+            match pic {
+                os::wallpaper::Picture::File(path) => cache.entry((path.clone(), tw, th)).or_insert_with(|| Arc::new(os::wallpaper::pixels(pic, tw, th))).clone(),
+                os::wallpaper::Picture::Colour(r, g, b) => Arc::new(Pixels { w: 1, h: 1, bgra: vec![*b, *g, *r, 255] }),
+            }
+        };
+
+        let mut by_id: std::collections::HashMap<isize, Arc<Pixels>> = std::collections::HashMap::new();
+        if !desktop_screens.is_empty() {
+            let mut desktop_walls = Vec::with_capacity(desktop_screens.len());
+            for &(id, x, y, w, h) in &desktop_screens {
+                let tw = (w.max(1) as u32).min(1920);
+                let th = (h.max(1) as u32).min(1080);
+                let pic = os::wallpaper::current(x + w / 2, y + h / 2);
+                let px = load(&pic, tw, th);
+                by_id.insert(id, px.clone());
+                desktop_walls.push((id, px));
+            }
+            link.send(Msg::DesktopWallpapers(desktop_walls));
         }
-        link.send(Msg::DesktopWallpapers(walls));
+
+        let small = if let Some((_, first)) = desktop_screens.first().and_then(|s| by_id.get(&s.0).map(|p| (s.0, p))) {
+            if first.w == 1 && first.h == 1 {
+                Pixels { w: 320, h: 180, bgra: first.bgra.repeat(320 * 180) }
+            } else {
+                first.shrink(320, 180)
+            }
+        } else {
+            let pic = os::wallpaper::current(main.0, main.1);
+            let px = load(&pic, 320, 180);
+            if px.w == 1 && px.h == 1 {
+                Pixels { w: 320, h: 180, bgra: px.bgra.repeat(320 * 180) }
+            } else {
+                (*px).clone()
+            }
+        };
+        let sample = smooth_core::color::sample_wallpaper(&small.rgba(), small.w, small.h);
+
+        let blurred = glass_screens
+            .into_iter()
+            .map(|(id, x, y, w, h)| {
+                let bw = (w / 8).max(1) as u32;
+                let bh = (h / 8).max(1) as u32;
+                let mut p = if let Some(src) = by_id.get(&id) {
+                    if src.w == 1 && src.h == 1 {
+                        Pixels { w: bw, h: bh, bgra: src.bgra.repeat((bw * bh) as usize) }
+                    } else {
+                        src.shrink(bw, bh)
+                    }
+                } else {
+                    let pic = os::wallpaper::current(x + w / 2, y + h / 2);
+                    let src = load(&pic, bw.max(320), bh.max(180));
+                    if src.w == 1 && src.h == 1 {
+                        Pixels { w: bw, h: bh, bgra: src.bgra.repeat((bw * bh) as usize) }
+                    } else {
+                        src.shrink(bw, bh)
+                    }
+                };
+                p.blur(9);
+                (id, p)
+            })
+            .collect();
+        link.send(Msg::Wallpaper(small, sample, blurred));
     });
 }
 
@@ -593,24 +648,6 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
         f.read_to_end(&mut b).ok()?;
         Some(b)
     })
-}
-
-/// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
-    let link = link.clone();
-    thread("wallpaper", move || {
-        let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
-        let sample = smooth_core::color::sample_wallpaper(&small.rgba(), small.w, small.h);
-        let blurred = screens
-            .into_iter()
-            .map(|(id, x, y, w, h)| {
-                let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
-                (id, p)
-            })
-            .collect();
-        link.send(Msg::Wallpaper(small, sample, blurred));
-    });
 }
 
 /// Let the user choose a picture for an app.

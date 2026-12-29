@@ -33,6 +33,8 @@ pub struct DesktopSurface {
     /// Tightly-bounded transparent icon overlay sized strictly to visible icons + active lasso/drag.
     icon_layer: Layer,
     pub wall_painted: bool,
+    /// True only once the real wallpaper image (or solid color) has been uploaded, not the boot fallback gradient.
+    pub real_wall_painted: bool,
 }
 
 impl DesktopSurface {
@@ -49,17 +51,21 @@ impl DesktopSurface {
         root.Children()?.InsertAtTop(&wall_layer.visual)?;
         root.Children()?.InsertAtTop(&icon_layer.visual)?;
         let monitor_key = DesktopLayout::monitor_key(m.x, m.y, m.w, m.h);
-        Ok(Self { hwnd: h, m: m.clone(), scale, monitor_key, _target: target, _root: root, wall_layer, icon_layer, wall_painted: false })
+        Ok(Self { hwnd: h, m: m.clone(), scale, monitor_key, _target: target, _root: root, wall_layer, icon_layer, wall_painted: false, real_wall_painted: false })
     }
 
     /// Uploads the wallpaper once to the compositor surface and immediately releases CPU `Vec<u8>`.
     pub fn upload_wallpaper(&mut self, st: &State, fit: smooth_core::desktop::WallpaperFit, bmp: Option<Rc<Bitmap>>) -> windows::core::Result<()> {
         let (w, h) = self.dip_size();
+        let is_real = bmp.is_some();
         // Paint wallpaper at scale 1.0 (logical DIPs) and let DWM/Compositor stretch cleanly to physical pixels.
         self.wall_layer.paint(w, h, 1.0, |p| view::draw_wallpaper_only(p, &st.pal, bmp.as_ref(), fit))?;
         self.wall_layer.visual.SetSize(windows_numerics::Vector2::new(self.m.w as f32, self.m.h as f32))?;
         self.wall_layer.visual.SetScale(windows_numerics::Vector3::new(self.scale, self.scale, 1.0))?;
         self.wall_painted = true;
+        if is_real {
+            self.real_wall_painted = true;
+        }
         drop(bmp);
         Ok(())
     }

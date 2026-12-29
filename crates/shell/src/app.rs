@@ -419,23 +419,39 @@ impl App {
             os::apps::WatchEvent::Pins => Msg::PinsChanged,
         }));
         os::backup::watch_startup(a.link.post(|()| Msg::StartupChanged));
-        a.after(Tick::Startup, 1500);
-        a.refresh_apps();
+        a.after(Tick::Startup, 2000);
+        a.wallpaper();
         a.request_icon(crate::icons::USER_AVATAR.into());
         a.request_icon(crate::icons::RECYCLE_EMPTY.into());
         a.request_icon(crate::icons::RECYCLE_FULL.into());
-        a.st.shell_new_items = os::shell_new::discover_shell_new();
-        a.wallpaper();
+        jobs::shell_new(&a.link);
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Agents, Tick::Look] {
-            a.at(t, now);
+        if run.shell_mode {
+            // Let the wallpaper + Liquid Glass bar render & flush to DWM before scanning Start apps or feeds.
+            a.after(Tick::Apps, 800);
+            for t in [Tick::Minute, Tick::Look] {
+                a.at(t, now);
+            }
+            for t in [Tick::Weather, Tick::Calendars, Tick::Github, Tick::Agents] {
+                a.after(t, 2500);
+            }
+            if a.st.cfg.bar.order.contains(&Island::Ai) {
+                a.after(Tick::Limits, 2500);
+            }
+        } else {
+            a.refresh_apps();
+            for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Agents, Tick::Look] {
+                a.at(t, now);
+            }
+            if a.st.cfg.bar.order.contains(&Island::Ai) {
+                a.at(Tick::Limits, now);
+            }
         }
-        if a.st.cfg.bar.order.contains(&Island::Ai) {
-            a.at(Tick::Limits, now);
+        // Only rebind HostBackdropBrush after cold boot when live DWM backdrop is actually active.
+        if a.resolved_backdrop() == BackdropMode::Live {
+            a.later(Tick::Rebind, 2500);
         }
-        // Rebind visual HWNDs once after cold boot in case a laptop hybrid GPU / DWM settled after ShellReadyEvent.
-        a.later(Tick::Rebind, 2500);
         // Trim startup Direct2D/WARP staging buffers once the initial bar has settled.
         a.later(Tick::Trim, 3000);
         a.arrived();
@@ -471,13 +487,22 @@ impl App {
 
     pub fn main_loop(&mut self) {
         let mut ready_signaled = !self.run.shell_mode;
-        let ready_deadline = Instant::now() + Duration::from_millis(900);
+        let ready_deadline = Instant::now() + Duration::from_millis(2500);
         while !self.quit {
             let mut next = self.settle();
             if !ready_signaled {
-                let wall_ready = (!self.wallpaper_glass() || !self.walls.is_empty()) && (!self.desktop_active() || self.desktop.surfaces.iter().all(|s| s.wall_painted));
+                let wall_ready = (!self.wallpaper_glass() || !self.walls.is_empty()) && (!self.desktop_active() || self.desktop.surfaces.iter().all(|s| s.real_wall_painted));
                 if wall_ready || Instant::now() >= ready_deadline {
                     ready_signaled = true;
+                    if self.dirty != 0 || (self.desktop_active() && self.desktop.dirty) {
+                        let _ = self.settle();
+                    }
+                    // Wait for two DWM VSync commits so the real wallpaper and Liquid Glass bar are
+                    // already scanned out to the display before Winlogon switches off the Hello screen.
+                    unsafe {
+                        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+                    }
                     let mons: Vec<_> = self.screens.iter().map(|s| s.m.clone()).collect();
                     taskbar::init_work_areas(&mons);
                     wins::hide_minimized_windows();
@@ -1468,14 +1493,15 @@ impl App {
                     .collect();
                 drop(cache);
                 self.desktop.upload_wallpapers(&self.st, bmps);
-                // In True Shell Mode, rebind live HostBackdropBrush after the real wallpaper is
-                // painted on the bottom-anchored DesktopSurface so DWM never keeps a black backdrop.
-                if self.run.shell_mode {
+                if self.resolved_backdrop() == BackdropMode::Live {
                     self.after(Tick::Rebind, 120);
                 }
                 // Immediately release D2D WARP staging buffers and trim working set after wallpaper upload.
                 self.gfx.trim();
                 self.later(Tick::Trim, 400);
+            }
+            Msg::ShellNew(items) => {
+                st.shell_new_items = items;
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
@@ -1567,13 +1593,10 @@ impl App {
     }
 
     pub fn wallpaper(&self) {
-        let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
+        let glass = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
+        let desktop = if self.desktop_active() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
-        if self.desktop_active() {
-            let mons = self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-            jobs::desktop_wallpapers(&self.link, mons);
-        }
+        jobs::wallpaper(&self.link, main, glass, desktop);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {

@@ -47,11 +47,10 @@ pub fn roots(extra: &[String]) -> Vec<PathBuf> {
 }
 
 impl Indexer {
-    /// Loads cached `fileindex.bin` immediately for instant search, then runs a low-priority
-    /// background scan and reactive subtree watchers (`0%` CPU at rest).
+    /// Loads cached `fileindex.bin` on a background thread (0 ms UI-thread cost at logon),
+    /// then waits briefly before running a low-priority disk refresh and subtree watchers (`0%` idle CPU).
     pub fn start(extra: Vec<String>) -> Self {
-        let cached = std::fs::read(index_path()).ok().and_then(|b| FileIndex::decode(&b)).unwrap_or_default();
-        let inner = Arc::new(RwLock::new(cached));
+        let inner = Arc::new(RwLock::new(FileIndex::new()));
         let dirs = roots(&extra);
 
         let scan_ref = inner.clone();
@@ -60,6 +59,13 @@ impl Indexer {
             unsafe {
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
             }
+            if let Some(cached) = std::fs::read(index_path()).ok().and_then(|b| FileIndex::decode(&b)) {
+                if let Ok(mut guard) = scan_ref.write() {
+                    *guard = cached;
+                }
+            }
+            // Let Windows logon & first-paint finish before walking user folders on disk.
+            std::thread::sleep(Duration::from_secs(6));
             let mut fresh = FileIndex::new();
             for dir in &scan_dirs {
                 walk_dir(dir, 0, &mut fresh);

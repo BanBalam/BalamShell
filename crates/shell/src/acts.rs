@@ -791,6 +791,17 @@ impl App {
                     if smooth_platform::backup::set_windows_startup_approved(entry, on) {
                         if entry.source.is_hklm() {
                             entry.windows_enabled = entry.source_enabled && on;
+                            // Mirror machine-wide HKLM StartupApproved on a background thread (may show UAC)
+                            // so Windows Task Manager reflects the exact same Enabled/Disabled state.
+                            if entry.source_enabled != on {
+                                let cloned = entry.clone();
+                                let link = self.link.clone();
+                                util::thread("startup-hklm", move || {
+                                    if smooth_platform::backup::set_hklm_startup_approved(&cloned, on) {
+                                        link.send(crate::jobs::Msg::StartupChanged);
+                                    }
+                                });
+                            }
                         } else {
                             entry.source_enabled = on;
                             entry.windows_enabled = on;

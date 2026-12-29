@@ -25,27 +25,31 @@ pub fn current(x: i32, y: i32) -> Picture {
     let mut path = String::new();
     let mut com_color: Option<(u8, u8, u8)> = None;
 
-    // 1. Optional COM query when Explorer is running (gives exact per-monitor slideshow paths).
-    if let Ok(d) = desktop() {
-        unsafe {
-            if let Ok(count) = d.GetMonitorDevicePathCount() {
-                for i in 0..count {
-                    let Ok(m) = d.GetMonitorDevicePathAt(i) else { continue };
-                    let r: RECT = d.GetMonitorRECT(PCWSTR(m.0)).unwrap_or_default();
-                    let here = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-                    let p = if here { d.GetWallpaper(PCWSTR(m.0)).map(take).unwrap_or_default() } else { String::new() };
-                    CoTaskMemFree(Some(m.0 as _));
-                    if here {
-                        path = p;
-                        break;
+    // 1. Optional COM query ONLY when Explorer is running (gives exact per-monitor slideshow paths).
+    //    In True Shell Mode without explorer.exe, CoCreateInstance(&DesktopWallpaper) stalls trying
+    //    to activate Explorer's out-of-process COM server, so go straight to the Registry.
+    if !crate::taskbar::explorer_bars().is_empty() {
+        if let Ok(d) = desktop() {
+            unsafe {
+                if let Ok(count) = d.GetMonitorDevicePathCount() {
+                    for i in 0..count {
+                        let Ok(m) = d.GetMonitorDevicePathAt(i) else { continue };
+                        let r: RECT = d.GetMonitorRECT(PCWSTR(m.0)).unwrap_or_default();
+                        let here = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+                        let p = if here { d.GetWallpaper(PCWSTR(m.0)).map(take).unwrap_or_default() } else { String::new() };
+                        CoTaskMemFree(Some(m.0 as _));
+                        if here {
+                            path = p;
+                            break;
+                        }
                     }
                 }
-            }
-            if path.is_empty() {
-                path = d.GetWallpaper(PCWSTR::null()).map(take).unwrap_or_default();
-            }
-            if let Ok(c) = d.GetBackgroundColor() {
-                com_color = Some((c.0 as u8, (c.0 >> 8) as u8, (c.0 >> 16) as u8));
+                if path.is_empty() {
+                    path = d.GetWallpaper(PCWSTR::null()).map(take).unwrap_or_default();
+                }
+                if let Ok(c) = d.GetBackgroundColor() {
+                    com_color = Some((c.0 as u8, (c.0 >> 8) as u8, (c.0 >> 16) as u8));
+                }
             }
         }
     }

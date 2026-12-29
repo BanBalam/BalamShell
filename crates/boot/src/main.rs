@@ -268,8 +268,8 @@ fn launch_startup_items() {
 
     delayed.sort_by_key(|(s, _)| *s);
     let _ = std::thread::Builder::new().name("balam-startup".into()).spawn(move || {
-        // Wait briefly so DWM and SPI_SETWORKAREA propagate before startup windows compute their size/position.
-        std::thread::sleep(Duration::from_millis(600));
+        // Wait briefly so the painted desktop settles and SPI_SETWORKAREA propagates before startup windows launch.
+        std::thread::sleep(Duration::from_millis(1200));
         let fire = |target: &LaunchTarget| match target {
             LaunchTarget::Command(cmd) => {
                 let _ = spawn_command_line(cmd, false);

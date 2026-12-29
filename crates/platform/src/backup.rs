@@ -13,8 +13,10 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET,
     REG_NOTIFY_CHANGE_NAME, REG_SZ, REG_VALUE_TYPE,
 };
-use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, WaitForMultipleObjects, EVENT_MODIFY_STATE, INFINITE};
-use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, ANIMATIONINFO, SPI_GETANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Threading::{CreateEventW, GetExitCodeProcess, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE};
+use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, ANIMATIONINFO, SPI_GETANIMATION, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
 
 pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 pub const SHELL_VALUE: &str = "Shell";
@@ -446,28 +448,123 @@ pub fn set_msix_startup_enabled(command: &str, enabled: bool) -> bool {
         return false;
     }
     let state: u32 = if enabled { 2 } else { 1 };
-    util::reg_set_u32(HKEY_CURRENT_USER, subkey, "State", state).is_ok()
+    let ok = util::reg_set_u32(HKEY_CURRENT_USER, subkey, "State", state).is_ok();
+    if ok && enabled {
+        let _ = util::reg_set_u32(HKEY_CURRENT_USER, subkey, "UserEnabledStartupOnce", 1);
+    }
+    ok
+}
+
+fn startup_approved_bytes(enabled: bool) -> [u8; 12] {
+    let mut bytes = [0u8; 12];
+    if enabled {
+        bytes[0] = 0x02;
+    } else {
+        bytes[0] = 0x03;
+        let ft = unsafe { GetSystemTimeAsFileTime() };
+        bytes[4..8].copy_from_slice(&ft.dwLowDateTime.to_le_bytes());
+        bytes[8..12].copy_from_slice(&ft.dwHighDateTime.to_le_bytes());
+    }
+    bytes
+}
+
+fn quote_win32_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+fn approved_target(entry: &StartupEntry) -> Option<(&'static str, String)> {
+    let subkey = match entry.source {
+        StartupSource::HkcuRun | StartupSource::HklmRun => APPROVED_RUN_KEY,
+        StartupSource::HklmRun32 => APPROVED_RUN32_KEY,
+        StartupSource::UserStartup | StartupSource::CommonStartup => APPROVED_FOLDER_KEY,
+        StartupSource::MsixTask => return None,
+    };
+    let value_name = match entry.source {
+        StartupSource::UserStartup | StartupSource::CommonStartup => Path::new(&entry.command).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| entry.name.clone()),
+        _ => entry.name.clone(),
+    };
+    Some((subkey, value_name))
+}
+
+/// Writes an `HKLM\...\StartupApproved\{Run,Run32,StartupFolder}` value so Task Manager reflects
+/// machine-wide startup toggles made in Balam Shell. Tries direct write first; if running non-elevated,
+/// invokes `reg.exe add` via UAC (`runas`) strictly for the allowlisted `StartupApproved` subkeys.
+pub fn set_hklm_startup_approved(entry: &StartupEntry, enabled: bool) -> bool {
+    if !entry.source.is_hklm() {
+        return false;
+    }
+    let Some((subkey, value_name)) = approved_target(entry) else { return false };
+    if value_name.is_empty() || value_name.contains('\0') {
+        return false;
+    }
+    let bytes = startup_approved_bytes(enabled);
+    if util::reg_set_bytes(HKEY_LOCAL_MACHINE, subkey, &value_name, &bytes).is_ok() {
+        return true;
+    }
+    let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+    let full_key = format!("HKLM\\{subkey}");
+    let params = format!("add {} /v {} /t REG_BINARY /d {hex} /f", quote_win32_arg(&full_key), quote_win32_arg(&value_name));
+    let reg_exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\reg.exe");
+    let verb = HSTRING::from("runas");
+    let file = HSTRING::from(reg_exe.as_os_str());
+    let args = HSTRING::from(&params);
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: windows::core::PCWSTR(verb.as_ptr()),
+        lpFile: windows::core::PCWSTR(file.as_ptr()),
+        lpParameters: windows::core::PCWSTR(args.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe {
+        if ShellExecuteExW(&mut sei).is_err() {
+            return false;
+        }
+        if !sei.hProcess.is_invalid() && !sei.hProcess.0.is_null() {
+            let _ = WaitForSingleObject(sei.hProcess, 15_000);
+            let mut code = 1u32;
+            let _ = GetExitCodeProcess(sei.hProcess, &mut code);
+            let _ = CloseHandle(sei.hProcess);
+            return code == 0;
+        }
+    }
+    false
 }
 
 /// Persists a user's enable/disable decision into Windows' own per-user `StartupApproved`
 /// (or MSIX `StartupTask`) so both `balam-boot.exe` AND Windows (`ShellAppRuntime` / `explorer.exe`)
-/// strictly obey the user's startup choices. Never modifies `HKLM`.
+/// strictly obey the user's startup choices.
 pub fn set_windows_startup_approved(entry: &StartupEntry, enabled: bool) -> bool {
     match entry.source {
         StartupSource::MsixTask => set_msix_startup_enabled(&entry.command, enabled),
         StartupSource::HkcuRun | StartupSource::HklmRun | StartupSource::HklmRun32 | StartupSource::UserStartup | StartupSource::CommonStartup => {
-            let subkey = match entry.source {
-                StartupSource::HkcuRun | StartupSource::HklmRun => APPROVED_RUN_KEY,
-                StartupSource::HklmRun32 => APPROVED_RUN32_KEY,
-                StartupSource::UserStartup | StartupSource::CommonStartup => APPROVED_FOLDER_KEY,
-                StartupSource::MsixTask => unreachable!(),
-            };
-            let value_name = match entry.source {
-                StartupSource::UserStartup | StartupSource::CommonStartup => Path::new(&entry.command).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| entry.name.clone()),
-                _ => entry.name.clone(),
-            };
-            let mut bytes = [0u8; 12];
-            bytes[0] = if enabled { 0x02 } else { 0x03 };
+            let Some((subkey, value_name)) = approved_target(entry) else { return false };
+            let bytes = startup_approved_bytes(enabled);
             let ok = util::reg_set_bytes(HKEY_CURRENT_USER, subkey, &value_name, &bytes).is_ok();
             // For HKLM\Run entries, also mirror to Run32 if a legacy key exists so Windows never bypasses it.
             if entry.source == StartupSource::HklmRun && util::reg_bytes(HKEY_CURRENT_USER, APPROVED_RUN32_KEY, &value_name).is_some() {
@@ -609,5 +706,18 @@ mod tests {
         assert!(cmd.contains("explorer.exe"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn win32_arg_quoting_and_startup_approved_bytes_are_valid() {
+        assert_eq!(quote_win32_arg("SecurityHealth"), "\"SecurityHealth\"");
+        assert_eq!(quote_win32_arg(r#"Foo "Bar"\"#), r#""Foo \"Bar\"\\""#);
+        let en = startup_approved_bytes(true);
+        assert_eq!(en, [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(!smooth_core::boot::is_startup_approved_disabled(&en));
+        let dis = startup_approved_bytes(false);
+        assert_eq!(dis[0], 0x03);
+        assert!(smooth_core::boot::is_startup_approved_disabled(&dis));
+        assert!(dis[4..12].iter().any(|&b| b != 0), "disabled blob carries Windows FILETIME");
     }
 }
