@@ -21,6 +21,9 @@ const DIR_OPEN_CMD_KEY: &str = r"Software\Classes\Directory\shell\open\command";
 const DRIVE_SHELL_KEY: &str = r"Software\Classes\Drive\shell";
 const DRIVE_OPEN_CMD_KEY: &str = r"Software\Classes\Drive\shell\open\command";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const APPROVED_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const APPROVED_RUN32_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32";
+const APPROVED_FOLDER_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,6 +294,8 @@ pub fn enable_true_shell(boot_exe: &Path) -> windows::core::Result<EnableReport>
     };
     let value = format!("\"{}\"", boot_exe.display());
     util::reg_set_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE, &value)?;
+    // Avoid a redundant HKCU\Run entry once balam-boot.exe owns session startup.
+    util::reg_delete(HKEY_CURRENT_USER, RUN_KEY, "BalamShell");
     Ok(EnableReport { backup_path: backup_file, rescue_path: rescue_file, restore_point: rp })
 }
 
@@ -353,6 +358,10 @@ pub fn system_status() -> SystemStatus {
     }
 }
 
+fn windows_startup_enabled(hive: HKEY, key: &str, value_name: &str) -> bool {
+    util::reg_bytes(hive, key, value_name).is_none_or(|b| !smooth_core::boot::is_startup_approved_disabled(&b))
+}
+
 fn enum_run_key(hive: HKEY, source: StartupSource, out: &mut Vec<StartupEntry>) {
     unsafe {
         let mut hkey = HKEY::default();
@@ -381,41 +390,45 @@ fn enum_run_key(hive: HKEY, source: StartupSource, out: &mut Vec<StartupEntry>) 
             let wide: Vec<u16> = data_buf[..data_len as usize].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             let command = String::from_utf16_lossy(&wide).trim_end_matches('\0').to_string();
             if !name.is_empty() && !command.is_empty() && !is_self_startup(&name, &command) {
-                out.push(StartupEntry { name, command, source });
+                let windows_enabled = windows_startup_enabled(hive, APPROVED_RUN_KEY, &name) && (hive == HKEY_CURRENT_USER || windows_startup_enabled(hive, APPROVED_RUN32_KEY, &name));
+                out.push(StartupEntry { name, command, source, windows_enabled });
             }
         }
         let _ = RegCloseKey(hkey);
     }
 }
 
-fn enum_startup_folder(dir: PathBuf, source: StartupSource, out: &mut Vec<StartupEntry>) {
+fn enum_startup_folder(dir: PathBuf, hive: HKEY, source: StartupSource, out: &mut Vec<StartupEntry>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
+        let file_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         if name.is_empty() || name.eq_ignore_ascii_case("desktop") {
             continue;
         }
         let command = path.to_string_lossy().into_owned();
         if !is_self_startup(&name, &command) {
-            out.push(StartupEntry { name, command, source });
+            let windows_enabled = windows_startup_enabled(hive, APPROVED_FOLDER_KEY, &file_name);
+            out.push(StartupEntry { name, command, source, windows_enabled });
         }
     }
 }
 
-/// Enumerates Windows startup items across `HKCU\Run`, `HKLM\Run`, and both `Startup` folders.
+/// Enumerates Windows startup items across `HKCU\Run`, `HKLM\Run`, and both `Startup` folders,
+/// preserving Windows Task Manager's `StartupApproved` enabled/disabled state.
 pub fn list_startup_entries() -> Vec<StartupEntry> {
     let mut out = Vec::new();
     enum_run_key(HKEY_CURRENT_USER, StartupSource::HkcuRun, &mut out);
     enum_run_key(HKEY_LOCAL_MACHINE, StartupSource::HklmRun, &mut out);
     if let Some(app_data) = std::env::var_os("APPDATA") {
-        enum_startup_folder(PathBuf::from(app_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup"), StartupSource::UserStartup, &mut out);
+        enum_startup_folder(PathBuf::from(app_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup"), HKEY_CURRENT_USER, StartupSource::UserStartup, &mut out);
     }
     if let Some(prog_data) = std::env::var_os("ProgramData") {
-        enum_startup_folder(PathBuf::from(prog_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup"), StartupSource::CommonStartup, &mut out);
+        enum_startup_folder(PathBuf::from(prog_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup"), HKEY_LOCAL_MACHINE, StartupSource::CommonStartup, &mut out);
     }
     out.sort_by_key(|e| e.name.to_ascii_lowercase());
     out

@@ -434,6 +434,42 @@ pub struct FilesPrefs {
     pub pinned: Vec<String>,
     pub width: i32,
     pub height: i32,
+    pub show_hidden: bool,
+}
+
+/// Parses a Windows Recycle Bin `$I*` metadata file (both v1 24-byte header and v2 Win10/11 28-byte
+/// header) returning `(original_size_bytes, deleted_unix_secs, original_path)`.
+pub fn parse_recycle_i_file(bytes: &[u8]) -> Option<(u64, i64, String)> {
+    if bytes.len() < 26 {
+        return None;
+    }
+    let version = u64::from_le_bytes(bytes[0..8].try_into().ok()?);
+    let size = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+    let filetime = u64::from_le_bytes(bytes[16..24].try_into().ok()?);
+    // Windows FILETIME (100ns since 1601-01-01) -> Unix epoch seconds.
+    let deleted_utc = (filetime / 10_000_000).saturating_sub(11_644_473_600) as i64;
+    let raw_utf16 = match version {
+        1 => &bytes[24..],
+        2 => {
+            if bytes.len() < 30 {
+                return None;
+            }
+            let char_len = u32::from_le_bytes(bytes[24..28].try_into().ok()?) as usize;
+            let byte_end = 28usize.saturating_add(char_len.saturating_mul(2)).min(bytes.len());
+            &bytes[28..byte_end]
+        }
+        _ => return None,
+    };
+    let words: Vec<u16> = raw_utf16.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&w| w != 0).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let orig = String::from_utf16_lossy(&words).trim().to_string();
+    if orig.is_empty() {
+        None
+    } else {
+        Some((size, deleted_utc, orig))
+    }
 }
 
 #[cfg(test)]
@@ -459,6 +495,26 @@ mod tests {
         assert_eq!(parent_location(r"C:\Users\Ada"), r"C:\Users");
         assert_eq!(parent_location(r"C:\Users"), r"C:\");
         assert_eq!(parent_location(r"C:\"), THIS_PC);
+    }
+
+    #[test]
+    fn parses_windows_recycle_bin_v2_metadata_header() {
+        let orig = r"C:\Users\Ada\Desktop\draft.txt";
+        let utf16: Vec<u16> = orig.encode_utf16().chain([0]).collect();
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&2u64.to_le_bytes());
+        buf.extend_from_slice(&4096u64.to_le_bytes());
+        // 2026-01-01T00:00:00Z -> 1767225600 + 11644473600 = 13411699200 s
+        buf.extend_from_slice(&((13_411_699_200u64) * 10_000_000).to_le_bytes());
+        buf.extend_from_slice(&(utf16.len() as u32).to_le_bytes());
+        for w in utf16 {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        let parsed = parse_recycle_i_file(&buf).expect("valid v2 $I header");
+        assert_eq!(parsed.0, 4096);
+        assert_eq!(parsed.1, 1_767_225_600);
+        assert_eq!(parsed.2, orig);
+        assert!(parse_recycle_i_file(&[0u8; 10]).is_none());
     }
 
     #[test]

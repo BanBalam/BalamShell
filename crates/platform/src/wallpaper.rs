@@ -15,43 +15,91 @@ pub enum Picture {
     File(String),
     Colour(u8, u8, u8),
 }
+/// Reads the current desktop wallpaper or solid background colour.
+/// Works identically both with `explorer.exe` running (`IDesktopWallpaper` COM) and in
+/// Explorer-free True Shell Mode (reading `HKCU\Control Panel\Desktop\WallPaper`,
+/// `TranscodedWallpaper`, and `HKCU\Control Panel\Colors\Background` directly).
 pub fn current(x: i32, y: i32) -> Picture {
-    let read = || -> Result<Picture> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    let mut path = String::new();
+    let mut com_color: Option<(u8, u8, u8)> = None;
+
+    // 1. Optional COM query when Explorer is running (gives exact per-monitor slideshow paths).
+    if let Ok(d) = desktop() {
         unsafe {
-            let d = desktop()?;
-            let mut path = String::new();
-            for i in 0..d.GetMonitorDevicePathCount()? {
-                let m = d.GetMonitorDevicePathAt(i)?;
-                let r: RECT = d.GetMonitorRECT(PCWSTR(m.0)).unwrap_or_default();
-                let here = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-                let p = if here { d.GetWallpaper(PCWSTR(m.0)).map(take).unwrap_or_default() } else { String::new() };
-                CoTaskMemFree(Some(m.0 as _));
-                if here {
-                    path = p;
-                    break;
+            if let Ok(count) = d.GetMonitorDevicePathCount() {
+                for i in 0..count {
+                    let Ok(m) = d.GetMonitorDevicePathAt(i) else { continue };
+                    let r: RECT = d.GetMonitorRECT(PCWSTR(m.0)).unwrap_or_default();
+                    let here = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+                    let p = if here { d.GetWallpaper(PCWSTR(m.0)).map(take).unwrap_or_default() } else { String::new() };
+                    CoTaskMemFree(Some(m.0 as _));
+                    if here {
+                        path = p;
+                        break;
+                    }
                 }
             }
             if path.is_empty() {
                 path = d.GetWallpaper(PCWSTR::null()).map(take).unwrap_or_default();
             }
-            if path.is_empty() {
-                path = crate::util::reg_text(windows::Win32::System::Registry::HKEY_CURRENT_USER, r"Control Panel\Desktop", "WallPaper").unwrap_or_default();
+            if let Ok(c) = d.GetBackgroundColor() {
+                com_color = Some((c.0 as u8, (c.0 >> 8) as u8, (c.0 >> 16) as u8));
             }
-            if !path.is_empty() && std::path::Path::new(&path).is_file() {
-                return Ok(Picture::File(path));
-            }
-            // Live wallpapers, Slideshow, and Windows Spotlight keep a rendered copy here.
-            if let Some(a) = std::env::var_os("APPDATA") {
-                let p = std::path::Path::new(&a).join(r"Microsoft\Windows\Themes\TranscodedWallpaper");
-                if p.is_file() {
-                    return Ok(Picture::File(p.to_string_lossy().into_owned()));
-                }
-            }
-            let c = d.GetBackgroundColor()?.0;
-            Ok(Picture::Colour(c as u8, (c >> 8) as u8, (c >> 16) as u8))
         }
-    };
-    read().unwrap_or(Picture::Colour(20, 22, 30))
+    }
+
+    // 2. Direct registry fallback (always works in True Shell Mode without explorer.exe).
+    if path.is_empty() || !std::path::Path::new(&path).is_file() {
+        if let Some(reg_path) = crate::util::reg_text(HKEY_CURRENT_USER, r"Control Panel\Desktop", "WallPaper") {
+            let trimmed = reg_path.trim();
+            if !trimmed.is_empty() && std::path::Path::new(trimmed).is_file() {
+                path = trimmed.to_string();
+            }
+        }
+    }
+    if !path.is_empty() && std::path::Path::new(&path).is_file() {
+        return Picture::File(path);
+    }
+
+    // 3. Live wallpapers, Slideshow, and Windows Spotlight keep a rendered copy in Themes\TranscodedWallpaper.
+    if let Some(a) = std::env::var_os("APPDATA") {
+        let themes = std::path::Path::new(&a).join(r"Microsoft\Windows\Themes");
+        let transcoded = themes.join("TranscodedWallpaper");
+        if transcoded.is_file() {
+            return Picture::File(transcoded.to_string_lossy().into_owned());
+        }
+        let cached = themes.join("CachedFiles");
+        if let Ok(rd) = std::fs::read_dir(cached) {
+            if let Some(first) = rd.flatten().map(|e| e.path()).find(|p| p.is_file()) {
+                return Picture::File(first.to_string_lossy().into_owned());
+            }
+        }
+    }
+
+    // 4. Solid background colour from COM or HKCU\Control Panel\Colors\Background ("R G B").
+    if let Some((r, g, b)) = com_color {
+        return Picture::Colour(r, g, b);
+    }
+    if let Some(bg) = crate::util::reg_text(HKEY_CURRENT_USER, r"Control Panel\Colors", "Background") {
+        let mut it = bg.split_whitespace().filter_map(|s| s.parse::<u8>().ok());
+        if let (Some(r), Some(g), Some(b)) = (it.next(), it.next(), it.next()) {
+            return Picture::Colour(r, g, b);
+        }
+    }
+    Picture::Colour(20, 22, 30)
+}
+
+/// Reads Windows' configured wallpaper fit mode (`Fill` / `Fit` / `Center`) from the Registry.
+pub fn system_fit() -> smooth_core::desktop::WallpaperFit {
+    use smooth_core::desktop::WallpaperFit;
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    match crate::util::reg_text(HKEY_CURRENT_USER, r"Control Panel\Desktop", "WallpaperStyle").as_deref().map(str::trim) {
+        Some("6") => WallpaperFit::Fit,
+        Some("0") => WallpaperFit::Center,
+        _ => WallpaperFit::Fill,
+    }
 }
 
 /// The desktop at `w`×`h`, cropped the way Windows fills the screen.
@@ -91,8 +139,8 @@ pub fn choices(max: usize) -> Vec<String> {
     if let Picture::File(f) = current(0, 0) {
         dirs.extend(std::path::Path::new(&f).parent().filter(|p| !p.ends_with("Themes")).map(|p| p.to_path_buf()));
     }
-    if let Some(h) = std::env::var_os("USERPROFILE") {
-        dirs.push(std::path::Path::new(&h).join(r"Pictures\Wallpapers"));
+    if let Some(pics) = crate::util::pictures_dir() {
+        dirs.push(pics.join("Wallpapers"));
     }
     if let Some(w) = std::env::var_os("WINDIR") {
         let web = std::path::Path::new(&w).join(r"Web\Wallpaper");

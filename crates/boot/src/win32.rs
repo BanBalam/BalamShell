@@ -22,6 +22,7 @@ pub const KEY_READ: DWORD = 0x0002_0019;
 pub const KEY_SET_VALUE: DWORD = 0x0002;
 pub const REG_SZ: DWORD = 1;
 pub const REG_EXPAND_SZ: DWORD = 2;
+pub const REG_BINARY: DWORD = 3;
 pub const REG_DWORD: DWORD = 4;
 pub const ERROR_SUCCESS: LONG = 0;
 pub const ERROR_NO_MORE_ITEMS: LONG = 259;
@@ -86,6 +87,8 @@ extern "system" {
     pub fn GetExitCodeProcess(hProcess: HANDLE, lpExitCode: *mut DWORD) -> BOOL;
     pub fn TerminateProcess(hProcess: HANDLE, uExitCode: DWORD) -> BOOL;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
+    pub fn GetCurrentProcess() -> HANDLE;
+    pub fn SetProcessWorkingSetSize(hProcess: HANDLE, dwMinimumWorkingSetSize: usize, dwMaximumWorkingSetSize: usize) -> BOOL;
     pub fn CreateProcessW(
         lpApplicationName: *const u16,
         lpCommandLine: *mut u16,
@@ -210,6 +213,39 @@ pub fn reg_read_u32(hive: HKEY, subkey: &str, value: &str) -> Option<u32> {
         let ok = RegQueryValueExW(hkey, val.as_ptr(), ptr::null_mut(), &mut kind, (&mut data as *mut u32).cast(), &mut len) == ERROR_SUCCESS && kind == REG_DWORD;
         let _ = RegCloseKey(hkey);
         ok.then_some(data)
+    }
+}
+
+pub fn reg_read_binary(hive: HKEY, subkey: &str, value: &str) -> Option<Vec<u8>> {
+    let sub = wide(subkey);
+    let val = wide(value);
+    unsafe {
+        let mut hkey: HKEY = 0;
+        if RegOpenKeyExW(hive, sub.as_ptr(), 0, KEY_READ, &mut hkey) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut kind: DWORD = 0;
+        let mut len: DWORD = 0;
+        let ok = RegQueryValueExW(hkey, val.as_ptr(), ptr::null_mut(), &mut kind, ptr::null_mut(), &mut len) == ERROR_SUCCESS && kind == REG_BINARY && len > 0 && len <= 4096;
+        let out = if ok {
+            let mut buf = vec![0u8; len as usize];
+            if RegQueryValueExW(hkey, val.as_ptr(), ptr::null_mut(), &mut kind, buf.as_mut_ptr(), &mut len) == ERROR_SUCCESS {
+                buf.truncate(len as usize);
+                Some(buf)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = RegCloseKey(hkey);
+        out
+    }
+}
+
+pub fn trim_working_set() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 

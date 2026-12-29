@@ -12,13 +12,15 @@
 mod logic;
 mod win32;
 
-use logic::{is_self_startup, parse_startup_toml, render_backup_json, render_rescue_cmd, sanitize_log, RollbackReason, StartupRule, Watchdog, WatchdogDecision, READY_TIMEOUT_MS};
+use logic::{
+    is_self_startup, is_startup_approved_disabled, parse_startup_toml, render_backup_json, render_rescue_cmd, sanitize_log, RollbackReason, StartupRule, Watchdog, WatchdogDecision, READY_TIMEOUT_MS,
+};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use win32::{
-    create_named_event, create_restore_point, get_min_animate, launch_explorer, reg_delete_value, reg_enum_sz, reg_read_sz, reg_write_sz, set_min_animate, shell_open, shift_held,
-    signal_desktop_switch_event, spawn_command_line, windows_build, AttachConsole, CloseHandle, GetExitCodeProcess, ResetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
-    ATTACH_PARENT_PROCESS, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, INFINITE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    create_named_event, create_restore_point, get_min_animate, launch_explorer, reg_delete_value, reg_enum_sz, reg_read_binary, reg_read_sz, reg_write_sz, set_min_animate, shell_open, shift_held,
+    signal_desktop_switch_event, spawn_command_line, trim_working_set, windows_build, AttachConsole, CloseHandle, GetExitCodeProcess, ResetEvent, TerminateProcess, WaitForMultipleObjects,
+    WaitForSingleObject, ATTACH_PARENT_PROCESS, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, INFINITE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 
 const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -195,6 +197,14 @@ enum LaunchTarget {
     File(PathBuf),
 }
 
+const APPROVED_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const APPROVED_RUN32_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32";
+const APPROVED_FOLDER_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+
+fn windows_startup_enabled(hive: HKEY, key: &str, name: &str) -> bool {
+    reg_read_binary(hive, key, name).is_none_or(|b| !is_startup_approved_disabled(&b))
+}
+
 fn launch_startup_items() {
     let cfg_text = std::fs::read_to_string(data_dir().join("startup.toml")).unwrap_or_default();
     let cfg = parse_startup_toml(&cfg_text);
@@ -206,7 +216,8 @@ fn launch_startup_items() {
             if is_self_startup(&name, &cmd) {
                 continue;
             }
-            match cfg.effective_rule(&name, &cmd) {
+            let win_enabled = windows_startup_enabled(hive, APPROVED_RUN_KEY, &name) && (hive == HKEY_CURRENT_USER || windows_startup_enabled(hive, APPROVED_RUN32_KEY, &name));
+            match cfg.effective_rule_with_windows(&name, &cmd, win_enabled) {
                 StartupRule::Allow => immediate.push(LaunchTarget::Command(cmd)),
                 StartupRule::Delay(secs) => delayed.push((secs, LaunchTarget::Command(cmd))),
                 StartupRule::Block => {}
@@ -216,18 +227,19 @@ fn launch_startup_items() {
 
     let mut folders = Vec::new();
     if let Some(app_data) = std::env::var_os("APPDATA") {
-        folders.push(PathBuf::from(app_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup"));
+        folders.push((HKEY_CURRENT_USER, PathBuf::from(app_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup")));
     }
     if let Some(prog_data) = std::env::var_os("ProgramData") {
-        folders.push(PathBuf::from(prog_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup"));
+        folders.push((HKEY_LOCAL_MACHINE, PathBuf::from(prog_data).join(r"Microsoft\Windows\Start Menu\Programs\Startup")));
     }
-    for dir in folders {
+    for (hive, dir) in folders {
         let Ok(rd) = std::fs::read_dir(dir) else { continue };
         for entry in rd.flatten() {
             let path = entry.path();
             if !path.is_file() {
                 continue;
             }
+            let file_name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             if name.is_empty() || name.eq_ignore_ascii_case("desktop") {
                 continue;
@@ -236,7 +248,8 @@ fn launch_startup_items() {
             if is_self_startup(&name, &cmd) {
                 continue;
             }
-            match cfg.effective_rule(&name, &cmd) {
+            let win_enabled = windows_startup_enabled(hive, APPROVED_FOLDER_KEY, &file_name);
+            match cfg.effective_rule_with_windows(&name, &cmd, win_enabled) {
                 StartupRule::Allow => immediate.push(LaunchTarget::File(path)),
                 StartupRule::Delay(secs) => delayed.push((secs, LaunchTarget::File(path))),
                 StartupRule::Block => {}
@@ -300,7 +313,8 @@ fn supervise(cmdline: &str, timeout_ms: u32, dry_run: bool, run_startup: bool) -
                 startup_done = true;
                 launch_startup_items();
             }
-            // Wait with 0% CPU until balam-shell exits.
+            // Drop working set to < 2 MB while sleeping with 0% CPU until balam-shell exits.
+            trim_working_set();
             unsafe {
                 let _ = WaitForSingleObject(child, INFINITE);
             }

@@ -135,7 +135,11 @@ pub struct DesktopManager {
 
 impl DesktopManager {
     pub fn load_initial(&mut self) {
+        let has_saved = os::desktop_fs::layout_path().is_file();
         self.layout = os::desktop_fs::load_layout();
+        if !has_saved {
+            self.layout.wallpaper_fit = os::wallpaper::system_fit();
+        }
         self.entries = os::desktop_fs::scan_desktop();
         self.dirty = true;
     }

@@ -9,7 +9,7 @@ mod render;
 mod ui;
 mod window;
 
-use crate::fs_ops::{DirWatcher, DriveInfo, ThumbLoader, UndoAction, UserFolder};
+use crate::fs_ops::{DirWatcher, DriveInfo, RecycleItem, ThumbLoader, UndoAction, UserFolder};
 use crate::quickview::{QuickContent, QuickViewState};
 use crate::ui::{ActiveEdit, ContextMenuState, FrameOut, Hit, MenuAct, QuickHit, UiState};
 use crate::window::{MouseBtn, WinEvent};
@@ -140,6 +140,7 @@ struct App {
     drives: Vec<DriveInfo>,
     folders: Vec<UserFolder>,
     recycle_info: (u64, u64),
+    recycle_items: Vec<RecycleItem>,
     hover: Option<Hit>,
     edit_mode: ActiveEdit,
     edit_box: TextBox,
@@ -220,6 +221,7 @@ fn run_app(initial_arg: Option<String>, select_file: Option<String>) -> Result<(
 
     let start_path = initial_arg
         .filter(|p| !p.trim().is_empty() && (Path::new(p).exists() || p.eq_ignore_ascii_case(THIS_PC) || p.eq_ignore_ascii_case(RECYCLE_BIN)))
+        .or_else(|| os::util::desktop_dir().map(|p| p.to_string_lossy().into_owned()))
         .or_else(|| std::env::var_os("USERPROFILE").map(|u| Path::new(&u).to_string_lossy().into_owned()))
         .unwrap_or_else(|| THIS_PC.into());
 
@@ -256,6 +258,7 @@ fn run_app(initial_arg: Option<String>, select_file: Option<String>) -> Result<(
         drives: fs_ops::list_drives(),
         folders: fs_ops::user_folders(),
         recycle_info: fs_ops::recycle_bin_info(),
+        recycle_items: Vec::new(),
         hover: None,
         edit_mode: ActiveEdit::None,
         edit_box: TextBox::default(),
@@ -375,16 +378,23 @@ impl App {
 
     fn reload_dir(&mut self) {
         let path = self.tabs.current().path.clone();
-        match fs_ops::list_directory(&path) {
-            Ok(mut list) => {
-                sort_entries(&mut list, self.sort_col, self.sort_dir);
-                self.raw_entries = list;
-                self.apply_search();
-            }
-            Err(e) => {
-                self.raw_entries.clear();
-                self.entries.clear();
-                self.status_msg = e;
+        if path.eq_ignore_ascii_case(RECYCLE_BIN) {
+            self.recycle_info = fs_ops::recycle_bin_info();
+            self.recycle_items = fs_ops::list_recycle_items();
+            self.raw_entries.clear();
+            self.entries.clear();
+        } else {
+            match fs_ops::list_directory(&path, self.prefs.show_hidden) {
+                Ok(mut list) => {
+                    sort_entries(&mut list, self.sort_col, self.sort_dir);
+                    self.raw_entries = list;
+                    self.apply_search();
+                }
+                Err(e) => {
+                    self.raw_entries.clear();
+                    self.entries.clear();
+                    self.status_msg = e;
+                }
             }
         }
         // Keep RAM bounded: clear old directory thumbnails when switching folders.
@@ -433,7 +443,14 @@ impl App {
         self.pal = pal;
         self.motion = motion;
         let backdrop = resolve_backdrop(&self.cfg);
-        if let Ok(st) = GlassStyle::new(&self.gfx, backdrop, self.scale, if pal.dark { 1.0 } else { 0.55 }, pal.finish) {
+        let shadow_strength = if !self.cfg.look.shadow {
+            0.0
+        } else if pal.dark {
+            0.45
+        } else {
+            0.30
+        };
+        if let Ok(st) = GlassStyle::new(&self.gfx, backdrop, self.scale, shadow_strength, pal.finish) {
             self.style = st;
             let _ = self.bg_glass.style(&self.style, &self.pal);
         }
@@ -455,7 +472,9 @@ impl App {
             drives: &self.drives,
             folders: &self.folders,
             pinned: &self.prefs.pinned,
+            show_hidden: self.prefs.show_hidden,
             recycle_info: self.recycle_info,
+            recycle_items: &self.recycle_items,
             hover: self.hover.clone(),
             edit_mode: self.edit_mode,
             edit_box: &self.edit_box,
@@ -518,6 +537,9 @@ impl App {
             }
             BgMsg::RecycleRefreshed(info) => {
                 self.recycle_info = info;
+                if self.tabs.current().path.eq_ignore_ascii_case(RECYCLE_BIN) {
+                    self.recycle_items = fs_ops::list_recycle_items();
+                }
                 self.dirty = true;
             }
         }
@@ -577,6 +599,7 @@ impl App {
             }
             WinEvent::Key(vk) => self.on_key(vk),
             WinEvent::Char(ch) => self.on_char(ch),
+            WinEvent::DropFiles(files, x, y) => self.on_drop_files(files, x, y),
             WinEvent::Close => {}
         }
     }
@@ -716,7 +739,41 @@ impl App {
                     wake_window(raw_hwnd);
                 });
             }
-            (MouseBtn::Left, Some(Hit::OpenRecycleBin)) => os::desktop_fs::open_recycle_bin(),
+            (MouseBtn::Left, Some(Hit::RestoreRecycle(idx))) => {
+                if let Some(item) = self.recycle_items.get(idx).cloned() {
+                    let tx = self.tx.clone();
+                    let raw_hwnd = self.hwnd.0 as isize;
+                    self.status_msg = format!("Restoring {}…", item.name);
+                    self.dirty = true;
+                    fs_ops::restore_recycle_item(item, move |msg| {
+                        let _ = tx.send(BgMsg::RecycleRefreshed(fs_ops::recycle_bin_info()));
+                        let _ = tx.send(BgMsg::OpDone(None, msg));
+                        wake_window(raw_hwnd);
+                    });
+                }
+            }
+            (MouseBtn::Left, Some(Hit::CmdNewFolder)) => self.do_new_folder(),
+            (MouseBtn::Left, Some(Hit::CmdCut)) => self.do_cut(),
+            (MouseBtn::Left, Some(Hit::CmdCopy)) => self.do_copy(),
+            (MouseBtn::Left, Some(Hit::CmdPaste)) => self.do_paste(),
+            (MouseBtn::Left, Some(Hit::CmdRename)) => self.begin_rename(),
+            (MouseBtn::Left, Some(Hit::CmdDelete)) => self.do_delete(),
+            (MouseBtn::Left, Some(Hit::CmdToggleHidden)) => {
+                self.prefs.show_hidden ^= true;
+                fs_ops::save_prefs(&self.prefs);
+                self.reload_dir();
+            }
+            (MouseBtn::Left, Some(Hit::CmdProperties)) => {
+                if let Some(p) = self.selected_paths().into_iter().next() {
+                    fs_ops::open_properties(p);
+                }
+            }
+            (MouseBtn::Left, Some(Hit::CmdTerminal)) => {
+                let dir = self.tabs.current().path.clone();
+                if !dir.starts_with("balam://") {
+                    fs_ops::open_terminal_here(&dir);
+                }
+            }
             (MouseBtn::Left, Some(Hit::Entry(idx))) => {
                 if dbl {
                     self.open_entry(idx);
@@ -896,6 +953,7 @@ impl App {
                     self.open_entry(idx);
                 }
             }
+            MenuAct::OpenWith(p) => fs_ops::open_with(p),
             MenuAct::OpenNewTab => {
                 if let Some(e) = self.tabs.current().selected.first().and_then(|&i| self.entries.get(i)) {
                     if e.is_dir {
@@ -987,15 +1045,39 @@ impl App {
             return;
         }
         if let Some((paths, is_move)) = os::clipboard::read_file_drop(self.hwnd.0 as isize) {
-            let tx = self.tx.clone();
-            let raw_hwnd = self.hwnd.0 as isize;
-            self.status_msg = if is_move { tr("Moving…") } else { tr("Copying…") }.into();
-            self.dirty = true;
-            fs_ops::spawn_paste(paths, dir, is_move, move |undo, msg| {
-                let _ = tx.send(BgMsg::OpDone(undo, msg));
-                wake_window(raw_hwnd);
-            });
+            self.start_transfer(paths, dir, is_move);
         }
+    }
+
+    fn start_transfer(&mut self, paths: Vec<String>, dest_dir: String, is_move: bool) {
+        if paths.is_empty() || dest_dir.starts_with("balam://") {
+            return;
+        }
+        let tx = self.tx.clone();
+        let raw_hwnd = self.hwnd.0 as isize;
+        self.status_msg = if is_move { tr("Moving…") } else { tr("Copying…") }.into();
+        self.dirty = true;
+        fs_ops::spawn_paste(paths, dest_dir, is_move, move |undo, msg| {
+            let _ = tx.send(BgMsg::OpDone(undo, msg));
+            wake_window(raw_hwnd);
+        });
+    }
+
+    fn on_drop_files(&mut self, files: Vec<String>, x: f32, y: f32) {
+        let target_dir = match self.frame.hit_at(x, y) {
+            Some(Hit::Entry(idx)) => self.entries.get(idx).filter(|e| e.is_dir).map(|e| e.path.clone()),
+            Some(Hit::SidebarPath(p)) | Some(Hit::DriveCard(p)) if !p.starts_with("balam://") => Some(p),
+            _ => None,
+        }
+        .unwrap_or_else(|| self.tabs.current().path.clone());
+        if target_dir.starts_with("balam://") {
+            return;
+        }
+        // Standard Windows Explorer drop semantics: copy across drives, copy/move safely on same drive (Ctrl forces copy).
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 };
+        let same_drive = files.first().and_then(|f| f.as_bytes().first().copied()).zip(target_dir.as_bytes().first().copied()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(&b));
+        let is_move = same_drive && !ctrl;
+        self.start_transfer(files, target_dir, is_move);
     }
 
     fn do_delete(&mut self) {
@@ -1181,6 +1263,18 @@ impl App {
                 self.dirty = true;
             }
             VK_N if ctrl && shift => self.do_new_folder(),
+            VK_H if ctrl => {
+                self.prefs.show_hidden ^= true;
+                fs_ops::save_prefs(&self.prefs);
+                self.reload_dir();
+            }
+            VK_C if ctrl && shift => {
+                if let Some(p) = self.selected_paths().into_iter().next() {
+                    os::clipboard::write(self.hwnd.0 as isize, &os::clipboard::Clip::Text(p));
+                    self.status_msg = tr("Copied").into();
+                    self.dirty = true;
+                }
+            }
             VK_C if ctrl => self.do_copy(),
             VK_X if ctrl => self.do_cut(),
             VK_V if ctrl => self.do_paste(),

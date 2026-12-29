@@ -163,6 +163,14 @@ pub struct StartupEntry {
     pub name: String,
     pub command: String,
     pub source: StartupSource,
+    /// Mirrors Windows Task Manager's `StartupApproved` state (`true` = enabled in Windows).
+    pub windows_enabled: bool,
+}
+
+/// Interprets a Windows `StartupApproved` binary blob (12 bytes):
+/// even first byte (`0x02`, `0x06`, …) = enabled; odd first byte (`0x01`, `0x03`, `0x07`, …) = disabled.
+pub fn is_startup_approved_disabled(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|b| (b & 1) != 0)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -206,6 +214,12 @@ impl StartupConfig {
     }
 
     pub fn effective_rule(&self, name: &str, command: &str) -> StartupRule {
+        self.effective_rule_with_windows(name, command, true)
+    }
+
+    /// Resolves the rule for a startup item, honoring explicit `startup.toml` rules first,
+    /// then Windows Task Manager's `StartupApproved` disabled state (`windows_enabled == false`).
+    pub fn effective_rule_with_windows(&self, name: &str, command: &str, windows_enabled: bool) -> StartupRule {
         let lower_name = name.trim().to_ascii_lowercase();
         for item in &self.rules {
             let pat = item.name.trim().to_ascii_lowercase();
@@ -216,6 +230,9 @@ impl StartupConfig {
             if matched {
                 return item.rule;
             }
+        }
+        if !windows_enabled {
+            return StartupRule::Block;
         }
         if self.block_edge_autolaunch && is_edge_autolaunch(name, command) {
             return StartupRule::Block;
@@ -493,5 +510,17 @@ mod tests {
         let raw = r"Failed at C:\Users\Maria\AppData\Local\BalamShell for MARIA on DESKTOP-99";
         let out = sanitize_log(raw, Some(r"C:\Users\Maria"), Some("Maria"), Some("DESKTOP-99"));
         assert_eq!(out, r"Failed at <USER>\AppData\Local\BalamShell for <USER> on <HOST>");
+    }
+
+    #[test]
+    fn startup_approved_honors_windows_disabled_entries() {
+        let cfg = StartupConfig::default();
+        assert_eq!(cfg.effective_rule_with_windows("Steam", r"C:\Steam\steam.exe", false), StartupRule::Block);
+        assert_eq!(cfg.effective_rule_with_windows("Bitwarden", r"C:\Bitwarden.exe", true), StartupRule::Allow);
+        assert!(!is_startup_approved_disabled(&[0x02, 0, 0, 0]));
+        assert!(!is_startup_approved_disabled(&[0x06, 0, 0, 0]));
+        assert!(is_startup_approved_disabled(&[0x01, 0, 0, 0]));
+        assert!(is_startup_approved_disabled(&[0x03, 0, 0, 0]));
+        assert!(is_startup_approved_disabled(&[0x07, 0, 0, 0]));
     }
 }

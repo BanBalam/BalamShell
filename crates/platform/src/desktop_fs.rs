@@ -26,11 +26,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, SW_SHOWNORMAL};
 
 pub fn user_desktop_dir() -> Option<PathBuf> {
-    std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("Desktop")).filter(|p| p.is_dir())
+    crate::util::desktop_dir()
 }
 
 pub fn public_desktop_dir() -> Option<PathBuf> {
-    std::env::var_os("PUBLIC").map(|p| PathBuf::from(p).join("Desktop")).filter(|p| p.is_dir())
+    crate::util::public_desktop_dir()
 }
 
 pub fn layout_path() -> PathBuf {

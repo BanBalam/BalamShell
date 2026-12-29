@@ -30,6 +30,7 @@ pub enum WinEvent {
     Wheel(i32, f32, f32),
     Key(u16),
     Char(char),
+    DropFiles(Vec<String>, f32, f32),
     DeviceChange,
     ThemeChange,
     Close,
@@ -78,6 +79,7 @@ pub fn create(width: i32, height: i32) -> Result<HWND> {
         SCALE.with(|c| c.set(sc));
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+        windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
         Ok(hwnd)
     }
 }
@@ -234,6 +236,30 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
                 push(WinEvent::Char(ch));
+            }
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
+            let hdrop = HDROP(wparam.0 as _);
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let _ = DragQueryPoint(hdrop, &mut pt);
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            let mut files = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, None);
+                if len > 0 {
+                    let mut buf = vec![0u16; len as usize + 1];
+                    let got = DragQueryFileW(hdrop, i, Some(&mut buf));
+                    if got > 0 {
+                        files.push(String::from_utf16_lossy(&buf[..got as usize]));
+                    }
+                }
+            }
+            DragFinish(hdrop);
+            if !files.is_empty() {
+                let sc = SCALE.with(Cell::get).max(0.5);
+                push(WinEvent::DropFiles(files, pt.x as f32 / sc, pt.y as f32 / sc));
             }
             LRESULT(0)
         }

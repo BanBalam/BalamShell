@@ -79,8 +79,19 @@ impl Default for StartupConfig {
     }
 }
 
+/// Interprets Windows Task Manager's `StartupApproved` binary record:
+/// odd first byte (`0x01`, `0x03`, `0x07`, …) means disabled in Windows.
+pub fn is_startup_approved_disabled(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|b| (b & 1) != 0)
+}
+
 impl StartupConfig {
+    #[cfg(test)]
     pub fn effective_rule(&self, name: &str, command: &str) -> StartupRule {
+        self.effective_rule_with_windows(name, command, true)
+    }
+
+    pub fn effective_rule_with_windows(&self, name: &str, command: &str, windows_enabled: bool) -> StartupRule {
         let lower = name.trim().to_ascii_lowercase();
         for (pat_raw, rule) in &self.rules {
             let pat = pat_raw.trim().to_ascii_lowercase();
@@ -91,6 +102,9 @@ impl StartupConfig {
             if matched {
                 return *rule;
             }
+        }
+        if !windows_enabled {
+            return StartupRule::Block;
         }
         if self.block_edge_autolaunch && (lower.starts_with("microsoftedgeautolaunch") || command.to_ascii_lowercase().contains("msedge.exe\" --no-startup-window")) {
             return StartupRule::Block;
@@ -330,6 +344,12 @@ mode = "block"
         assert_eq!(cfg.effective_rule("Steam", ""), StartupRule::Block);
         assert_eq!(cfg.effective_rule("MicrosoftEdgeAutoLaunch_XYZ", ""), StartupRule::Block);
         assert_eq!(cfg.effective_rule("ShareX", ""), StartupRule::Allow);
+        assert_eq!(cfg.effective_rule_with_windows("ShareX", "", false), StartupRule::Block);
+        assert_eq!(cfg.effective_rule_with_windows("Discord", "", false), StartupRule::Delay(12));
+        assert!(!is_startup_approved_disabled(&[0x02, 0, 0, 0]));
+        assert!(!is_startup_approved_disabled(&[0x06, 0, 0, 0]));
+        assert!(is_startup_approved_disabled(&[0x03, 0, 0, 0]));
+        assert!(is_startup_approved_disabled(&[0x07, 0, 0, 0]));
     }
 
     #[test]
