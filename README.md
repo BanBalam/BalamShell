@@ -18,16 +18,17 @@
   <a href="#ecosystem-binaries"><strong>Ecosystem</strong></a> ·
   <a href="#features"><strong>Features</strong></a> ·
   <a href="#configuration"><strong>Configuration</strong></a> ·
-  <a href="CHANGELOG.md"><strong>Changelog</strong></a>
+  <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
+  <a href="https://github.com/BanBalam/BalamShell/releases/download/v1.3.0/balam-shell-v1.3-promo.mp4"><strong>Watch 1080p 60fps Video</strong></a>
 </p>
 
 <br>
 
-<a href="#quick-install--update">
-  <img src="docs/images/demo.webp" width="100%" alt="Balam Shell animated preview: Hybrid Liquid Glass desktop, top Dynamic Island notch, magnifying dock, multi-monitor window drag, and adaptive wallpapers">
+<a href="https://github.com/BanBalam/BalamShell/releases/download/v1.3.0/balam-shell-v1.3-promo.mp4">
+  <img src="docs/images/demo.webp" width="100%" alt="Balam Shell v1.3.0 animated preview: Hybrid Liquid Glass desktop, Steam Downloads & Discord Call notch, Balam Files with Iris Reveal menus, 3D Carousel Alt+Tab, Memory Guard, and adaptive finishes">
 </a>
 
-<p><sub>Animated preview of the <strong>Hybrid Liquid Glass</strong> desktop, top Dynamic Island notch, magnifying dock, and multi-monitor workflows.</sub></p>
+<p><sub>Click the preview above to watch the full <strong>1080p 60fps v1.3.0 launch film with audio</strong> (<a href="https://github.com/BanBalam/BalamShell/releases/download/v1.3.0/balam-shell-v1.3-promo.mp4">balam-shell-v1.3-promo.mp4</a>).</sub></p>
 
 </div>
 
@@ -44,28 +45,38 @@ No Electron. No WebView2. No DLL injection. No `Winlogon` tampering. No system f
 <p align="center">
   <img src="docs/images/hero-hybrid.jpg" width="100%" alt="Balam Shell Hybrid Liquid Glass Desktop">
   <br>
-  <sub><strong>Hybrid Liquid Glass Desktop:</strong> top-attached Dynamic Island notch, magnifying bottom dock, classic Windows tray (keyboard layout, network, volume, 2-line clock), and RAM monitor.</sub>
+  <sub><strong>Hybrid Liquid Glass Desktop:</strong> top-attached Dynamic Island notch, magnifying bottom dock with per-app scroll volume, classic Windows tray (keyboard layout, network, volume, 2-line clock), and RAM monitor.</sub>
 </p>
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/notch-home.jpg" width="100%" alt="Top Dynamic Island Notch Home Drawer"><br>
-      <sub><strong>Top Notch & Home Drawer</strong><br>Click the top notch to expand Music, Timer/Stopwatch, Stash, To-do, Notifications, and Calendar.</sub>
+      <img src="docs/images/notch-downloads.jpg" width="100%" alt="Notch Live Downloads Tab (Steam and Balam Files)"><br>
+      <sub><strong>Reactive Steam &amp; File Downloads Notch</strong><br>Real-time synced Steam downloads and <code>balam-files.exe</code> transfers in the top Notch Downloads tab.</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/multimonitor-drag.jpg" width="100%" alt="Multi-Monitor Live Window Preview Drag"><br>
-      <sub><strong>Multi-Monitor Drag & Isolation</strong><br>Drag live window previews across monitors; fullscreen games hide strictly on their own display.</sub>
+      <img src="docs/images/call-discord.jpg" width="100%" alt="Active Call Bubble and Discord RPC Panel with VU Meters"><br>
+      <sub><strong>Active Call Bubble &amp; Discord RPC</strong><br>Live 22-segment <code>You</code> / <code>Others</code> VU meters, 1-click mute/deafen/hang-up, and audio device pickers.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/alttab-live.jpg" width="100%" alt="Native Compositor Live Alt+Tab Switcher"><br>
-      <sub><strong>Live Compositor Alt+Tab</strong><br>3D Carousel or Grid DWM thumbnails, type-to-filter, number jump (`1–9`), and zero open/close lag.</sub>
+      <img src="docs/images/balam-files-iris.jpg" width="100%" alt="Balam Files Liquid Glass Explorer with Iris Reveal Context Menu"><br>
+      <sub><strong>Balam Files (<code>Win + E</code>) &amp; Iris Reveal Menus</strong><br>Standalone tabbed Liquid Glass explorer with circular Iris context menus, QuickView (<code>Space</code>), and native ZIP.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/alttab-carousel.jpg" width="100%" alt="Native Compositor 3D Carousel Live Alt+Tab Switcher"><br>
+      <sub><strong>3D Carousel Live Alt+Tab</strong><br>Live DWM thumbnails in a spring 3D depth stack (or Grid), floating title pill, type-to-filter, and <code>1–9</code> jump.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/images/memguard-benchmark.jpg" width="100%" alt="Memory Guard Mini Task Manager and 24x Lighter RAM Benchmark"><br>
+      <sub><strong>Memory Guard &amp; 24× Lighter Footprint</strong><br>1-click <code>EcoQoS</code> &amp; <code>Trim RAM</code> with Defender protection — ~37 MB total RAM &amp; 0% idle CPU.</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/images/themes-amber.jpg" width="100%" alt="Adaptive Liquid Glass Dark Theme (Solar Amber)"><br>
-      <sub><strong>Adaptive Liquid Glass (Dark)</strong><br>Notch Home, Start/Search, and Quick Settings automatically follow your wallpaper palette.</sub>
+      <sub><strong>Four Native Finishes &amp; Adaptive Dark</strong><br><code>Liquid</code>, <code>Prism</code>, <code>Brutalist</code>, and <code>Classic</code> automatically follow your wallpaper palette.</sub>
     </td>
   </tr>
 </table>
@@ -73,7 +84,7 @@ No Electron. No WebView2. No DLL injection. No `Winlogon` tampering. No system f
 <p align="center">
   <img src="docs/images/themes-light.jpg" width="100%" alt="Adaptive Liquid Glass Daylight Theme">
   <br>
-  <sub><strong>Daylight Liquid Glass:</strong> automatic WCAG-safe contrast across bright wallpapers and light mode.</sub>
+  <sub><strong>Daylight Liquid Glass &amp; 16 Languages:</strong> automatic WCAG-safe contrast across bright wallpapers and light mode.</sub>
 </p>
 
 ---
