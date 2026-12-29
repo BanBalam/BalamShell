@@ -7,10 +7,13 @@ use crate::util;
 use smooth_core::boot::{is_self_startup, parse_startup_toml, render_rescue_cmd, render_startup_toml, BackupSnapshot, RestorePointRecord, StartupConfig, StartupEntry, StartupSource};
 use std::path::{Path, PathBuf};
 use windows::core::{s, w, Error, BOOL, HSTRING, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, FreeLibrary, ERROR_ACCESS_DENIED, ERROR_BAD_ENVIRONMENT, ERROR_NO_MORE_ITEMS, ERROR_SERVICE_DISABLED, ERROR_SUCCESS, E_FAIL};
+use windows::Win32::Foundation::{CloseHandle, FreeLibrary, ERROR_ACCESS_DENIED, ERROR_BAD_ENVIRONMENT, ERROR_NO_MORE_ITEMS, ERROR_SERVICE_DISABLED, ERROR_SUCCESS, E_FAIL, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE};
-use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET,
+    REG_NOTIFY_CHANGE_NAME, REG_SZ, REG_VALUE_TYPE,
+};
+use windows::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, WaitForMultipleObjects, EVENT_MODIFY_STATE, INFINITE};
 use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, ANIMATIONINFO, SPI_GETANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
 
 pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -21,6 +24,7 @@ const DIR_OPEN_CMD_KEY: &str = r"Software\Classes\Directory\shell\open\command";
 const DRIVE_SHELL_KEY: &str = r"Software\Classes\Drive\shell";
 const DRIVE_OPEN_CMD_KEY: &str = r"Software\Classes\Drive\shell\open\command";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const APPROVED_ROOT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 const APPROVED_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const APPROVED_RUN32_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32";
 const APPROVED_FOLDER_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
@@ -361,10 +365,14 @@ pub fn system_status() -> SystemStatus {
 const RUN32_KEY: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
 const MSIX_STARTUP_ROOT: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
 
-fn windows_startup_enabled(hive: HKEY, key: &str, value_name: &str) -> bool {
-    let hive_ok = util::reg_bytes(hive, key, value_name).is_none_or(|b| !smooth_core::boot::is_startup_approved_disabled(&b));
-    let hkcu_ok = hive == HKEY_CURRENT_USER || util::reg_bytes(HKEY_CURRENT_USER, key, value_name).is_none_or(|b| !smooth_core::boot::is_startup_approved_disabled(&b));
-    hive_ok && hkcu_ok
+fn hive_startup_enabled(hive: HKEY, key: &str, value_name: &str) -> bool {
+    util::reg_bytes(hive, key, value_name).is_none_or(|b| !smooth_core::boot::is_startup_approved_disabled(&b))
+}
+
+fn startup_enabled_pair(hive: HKEY, key: &str, value_name: &str) -> (bool, bool) {
+    let source_ok = hive_startup_enabled(hive, key, value_name);
+    let hkcu_ok = hive == HKEY_CURRENT_USER || hive_startup_enabled(HKEY_CURRENT_USER, key, value_name);
+    (source_ok && hkcu_ok, source_ok)
 }
 
 fn enum_run_key(hive: HKEY, subkey: &str, approved: &str, source: StartupSource, out: &mut Vec<StartupEntry>) {
@@ -395,9 +403,13 @@ fn enum_run_key(hive: HKEY, subkey: &str, approved: &str, source: StartupSource,
             let wide: Vec<u16> = data_buf[..data_len as usize].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             let command = String::from_utf16_lossy(&wide).trim_end_matches('\0').to_string();
             if !name.is_empty() && !command.is_empty() && !is_self_startup(&name, &command) {
-                let windows_enabled =
-                    windows_startup_enabled(hive, approved, &name) && (approved == APPROVED_RUN32_KEY || hive == HKEY_CURRENT_USER || windows_startup_enabled(hive, APPROVED_RUN32_KEY, &name));
-                out.push(StartupEntry { name, command, source, windows_enabled });
+                let (mut windows_enabled, mut source_enabled) = startup_enabled_pair(hive, approved, &name);
+                if approved != APPROVED_RUN32_KEY && hive != HKEY_CURRENT_USER {
+                    let (w32, s32) = startup_enabled_pair(hive, APPROVED_RUN32_KEY, &name);
+                    windows_enabled &= w32;
+                    source_enabled &= s32;
+                }
+                out.push(StartupEntry { name, command, source, windows_enabled, source_enabled });
             }
         }
         let _ = RegCloseKey(hkey);
@@ -422,7 +434,7 @@ fn enum_msix_startup_tasks(out: &mut Vec<StartupEntry>) {
             let Some(state) = util::reg_u32(HKEY_CURRENT_USER, &task_key, "State") else { continue };
             let name = friendly_msix_name(&pkg, &task);
             let windows_enabled = smooth_core::boot::is_msix_startup_enabled(state);
-            out.push(StartupEntry { name, command: format!("msix:{task_key}"), source: StartupSource::MsixTask, windows_enabled });
+            out.push(StartupEntry { name, command: format!("msix:{task_key}"), source: StartupSource::MsixTask, windows_enabled, source_enabled: windows_enabled });
         }
     }
 }
@@ -480,8 +492,8 @@ fn enum_startup_folder(dir: PathBuf, hive: HKEY, source: StartupSource, out: &mu
         }
         let command = path.to_string_lossy().into_owned();
         if !is_self_startup(&name, &command) {
-            let windows_enabled = windows_startup_enabled(hive, APPROVED_FOLDER_KEY, &file_name);
-            out.push(StartupEntry { name, command, source, windows_enabled });
+            let (windows_enabled, source_enabled) = startup_enabled_pair(hive, APPROVED_FOLDER_KEY, &file_name);
+            out.push(StartupEntry { name, command, source, windows_enabled, source_enabled });
         }
     }
 }
@@ -512,6 +524,58 @@ pub fn load_startup_config() -> StartupConfig {
 pub fn save_startup_config(cfg: &StartupConfig) -> windows::core::Result<()> {
     let text = render_startup_toml(cfg);
     smooth_core::store::write_atomic(&startup_config_path(), text.as_bytes()).map_err(Error::from)
+}
+
+/// Watches Windows Task Manager startup keys (`StartupApproved` in HKCU/HKLM, MSIX `SystemAppData`,
+/// and `Run` keys) and notifies `post` whenever Windows changes startup apps (0% idle CPU).
+pub fn watch_startup(post: crate::Post<()>) {
+    util::thread("startup-watch", move || unsafe {
+        let targets = [
+            (HKEY_CURRENT_USER, APPROVED_ROOT_KEY, true),
+            (HKEY_LOCAL_MACHINE, APPROVED_ROOT_KEY, true),
+            (HKEY_CURRENT_USER, MSIX_STARTUP_ROOT, true),
+            (HKEY_CURRENT_USER, RUN_KEY, false),
+            (HKEY_LOCAL_MACHINE, RUN_KEY, false),
+            (HKEY_LOCAL_MACHINE, RUN32_KEY, false),
+        ];
+        let filter = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
+        let mut items: Vec<(HKEY, HANDLE, bool)> = Vec::new();
+        for (hive, path, subtree) in targets {
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(hive, &HSTRING::from(path), Some(0), KEY_NOTIFY | KEY_READ, &mut key) != ERROR_SUCCESS {
+                continue;
+            }
+            let Ok(ev) = CreateEventW(None, false, false, None) else {
+                let _ = RegCloseKey(key);
+                continue;
+            };
+            if RegNotifyChangeKeyValue(key, subtree, filter, Some(ev), true) == ERROR_SUCCESS {
+                items.push((key, ev, subtree));
+            } else {
+                let _ = RegCloseKey(key);
+                let _ = CloseHandle(ev);
+            }
+        }
+        while !items.is_empty() {
+            let handles: Vec<HANDLE> = items.iter().map(|(_, ev, _)| *ev).collect();
+            let r = WaitForMultipleObjects(&handles, false, INFINITE);
+            let idx = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if idx >= items.len() {
+                break;
+            }
+            let (key, ev, subtree) = items[idx];
+            if RegNotifyChangeKeyValue(key, subtree, filter, Some(ev), true) != ERROR_SUCCESS {
+                let _ = RegCloseKey(key);
+                let _ = CloseHandle(ev);
+                items.remove(idx);
+            }
+            post(());
+        }
+        for (key, ev, _) in items {
+            let _ = RegCloseKey(key);
+            let _ = CloseHandle(ev);
+        }
+    });
 }
 
 #[cfg(test)]

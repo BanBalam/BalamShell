@@ -66,6 +66,7 @@ pub enum Tick {
     Switcher,
     Apps,
     Pins,
+    Startup,
     Files,
     Towns,
     Rescan,
@@ -251,6 +252,8 @@ pub struct App {
     pins_were: Vec<String>,
     /// Whether the initial snapshot of Windows taskbar pins has arrived.
     pins_loaded: bool,
+    /// Whether the initial snapshot of Windows startup entries has been captured.
+    startup_loaded: bool,
     /// Tracks when each minimized window was first seen minimized and whether Memory Guard trimmed it.
     minimized_since: HashMap<isize, (Instant, bool)>,
     quit: bool,
@@ -387,6 +390,7 @@ impl App {
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             pins_loaded: false,
+            startup_loaded: false,
             minimized_since: HashMap::new(),
             quit: false,
         };
@@ -414,6 +418,8 @@ impl App {
             os::apps::WatchEvent::Apps => Msg::AppsChanged,
             os::apps::WatchEvent::Pins => Msg::PinsChanged,
         }));
+        os::backup::watch_startup(a.link.post(|()| Msg::StartupChanged));
+        a.after(Tick::Startup, 1500);
         a.refresh_apps();
         a.request_icon(crate::icons::USER_AVATAR.into());
         a.request_icon(crate::icons::RECYCLE_EMPTY.into());
@@ -738,6 +744,7 @@ impl App {
                 }
             }
             Tick::Pins => jobs::pins(&self.link),
+            Tick::Startup => self.sync_startup(),
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 if self.st.cfg.search.files && q.chars().count() >= 2 {
@@ -1292,6 +1299,10 @@ impl App {
                 // Coalesce shortcut creation + Taskband registry flush into one fast read.
                 self.after(Tick::Pins, 300);
             }
+            Msg::StartupChanged => {
+                // Coalesce Task Manager StartupApproved / MSIX writes into one reconciliation pass.
+                self.after(Tick::Startup, 300);
+            }
             Msg::Uninstalled(_, name, Err(e)) => self.say(&format!("{}: {name}", tr("That did not work")), &e),
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
@@ -1825,6 +1836,28 @@ impl App {
         self.apps_again = vec![10_000, 4000];
         self.later(Tick::Apps, ms);
     }
+    /// Reconciles `startup.toml` and UI state with Windows Task Manager (`StartupApproved` / MSIX).
+    fn sync_startup(&mut self) {
+        let mut cfg = os::backup::load_startup_config();
+        let mut entries = os::backup::list_startup_entries();
+        let prev = self.startup_loaded.then_some(self.st.startup_entries.as_slice());
+        let (cfg_changed, mirror_hkcu) = cfg.sync_from_windows(prev, &mut entries);
+        for idx in mirror_hkcu {
+            if let Some(entry) = entries.get(idx) {
+                let _ = os::backup::set_windows_startup_approved(entry, entry.windows_enabled);
+            }
+        }
+        if cfg_changed {
+            let _ = os::backup::save_startup_config(&cfg);
+        }
+        let ui_changed = cfg != self.st.startup_cfg || entries != self.st.startup_entries;
+        self.st.startup_cfg = cfg;
+        self.st.startup_entries = entries;
+        self.startup_loaded = true;
+        if ui_changed && self.panel() == Some(&What::Settings(Page::System)) {
+            self.dirty |= topic::VIEW;
+        }
+    }
     fn refresh_search(&mut self) {
         if self.panel() != Some(&What::Start) {
             return;
@@ -2344,8 +2377,7 @@ impl App {
                 }
                 if *page == Page::System {
                     self.st.system_status = os::backup::system_status();
-                    self.st.startup_entries = os::backup::list_startup_entries();
-                    self.st.startup_cfg = os::backup::load_startup_config();
+                    self.sync_startup();
                 }
             }
             _ => {}

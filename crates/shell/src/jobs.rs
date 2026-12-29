@@ -51,6 +51,8 @@ pub enum Msg {
     AppsChanged,
     /// Windows taskbar pins changed on this computer.
     PinsChanged,
+    /// Windows startup apps (`StartupApproved` / MSIX `StartupTask`) changed externally (e.g. Task Manager).
+    StartupChanged,
     /// What is pinned to the Windows taskbar.
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),

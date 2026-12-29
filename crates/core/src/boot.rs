@@ -160,6 +160,10 @@ impl StartupSource {
             StartupSource::MsixTask => "MSIX / AppX",
         }
     }
+
+    pub fn is_hklm(self) -> bool {
+        matches!(self, StartupSource::HklmRun | StartupSource::HklmRun32 | StartupSource::CommonStartup)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +173,8 @@ pub struct StartupEntry {
     pub source: StartupSource,
     /// Mirrors Windows Task Manager's `StartupApproved` / MSIX `State` (`true` = enabled in Windows).
     pub windows_enabled: bool,
+    /// Raw `StartupApproved` state in the entry's own Windows hive (`HKLM` for machine items).
+    pub source_enabled: bool,
 }
 
 /// Interprets a Windows `StartupApproved` binary blob (12 bytes):
@@ -243,9 +249,7 @@ impl StartupConfig {
         self.effective_rule_with_windows(name, command, true)
     }
 
-    /// Resolves the rule for a startup item, honoring explicit `startup.toml` rules first,
-    /// then Windows Task Manager's `StartupApproved` disabled state (`windows_enabled == false`).
-    pub fn effective_rule_with_windows(&self, name: &str, command: &str, windows_enabled: bool) -> StartupRule {
+    pub fn explicit_rule(&self, name: &str) -> Option<StartupRule> {
         let lower_name = name.trim().to_ascii_lowercase();
         for item in &self.rules {
             let pat = item.name.trim().to_ascii_lowercase();
@@ -254,8 +258,17 @@ impl StartupConfig {
             }
             let matched = if let Some(prefix) = pat.strip_suffix('*') { lower_name.starts_with(prefix) } else { lower_name == pat };
             if matched {
-                return item.rule;
+                return Some(item.rule);
             }
+        }
+        None
+    }
+
+    /// Resolves the rule for a startup item, honoring explicit `startup.toml` rules first,
+    /// then Windows Task Manager's `StartupApproved` disabled state (`windows_enabled == false`).
+    pub fn effective_rule_with_windows(&self, name: &str, command: &str, windows_enabled: bool) -> StartupRule {
+        if let Some(rule) = self.explicit_rule(name) {
+            return rule;
         }
         if !windows_enabled {
             return StartupRule::Block;
@@ -264,6 +277,64 @@ impl StartupConfig {
             return StartupRule::Block;
         }
         StartupRule::Allow
+    }
+
+    /// Reconciles `startup.toml` against live Windows Task Manager state (`StartupApproved` / MSIX).
+    /// Returns `(config_changed, hklm_mirror_indices)` where `hklm_mirror_indices` are indices in
+    /// `current` whose `HKLM` state changed in Task Manager and should have `HKCU` mirrored.
+    pub fn sync_from_windows(&mut self, prev: Option<&[StartupEntry]>, current: &mut [StartupEntry]) -> (bool, Vec<usize>) {
+        let mut config_changed = false;
+        let mut mirror_hkcu = Vec::new();
+
+        for (idx, entry) in current.iter_mut().enumerate() {
+            let prev_entry = prev.and_then(|list| list.iter().find(|p| p.source == entry.source && p.name.eq_ignore_ascii_case(&entry.name)));
+            match prev_entry {
+                Some(old) if old.source_enabled != entry.source_enabled => {
+                    // Task Manager directly toggled this app in its own hive (HKCU, HKLM, or MSIX).
+                    let target = entry.source_enabled;
+                    if entry.source.is_hklm() && entry.windows_enabled != target {
+                        entry.windows_enabled = target;
+                        mirror_hkcu.push(idx);
+                    } else if entry.source.is_hklm() {
+                        mirror_hkcu.push(idx);
+                    }
+                    let cur = self.effective_rule_with_windows(&entry.name, &entry.command, target);
+                    if target && cur == StartupRule::Block {
+                        self.set_rule(&entry.name, StartupRule::Allow);
+                        config_changed = true;
+                    } else if !target && cur != StartupRule::Block {
+                        self.set_rule(&entry.name, StartupRule::Block);
+                        config_changed = true;
+                    }
+                }
+                Some(old) if old.windows_enabled != entry.windows_enabled => {
+                    let target = entry.windows_enabled;
+                    let cur = self.effective_rule_with_windows(&entry.name, &entry.command, target);
+                    if target && cur == StartupRule::Block {
+                        self.set_rule(&entry.name, StartupRule::Allow);
+                        config_changed = true;
+                    } else if !target && cur != StartupRule::Block {
+                        self.set_rule(&entry.name, StartupRule::Block);
+                        config_changed = true;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    // Initial load or newly added app: reconcile only explicit rules that disagree with Windows.
+                    if let Some(explicit) = self.explicit_rule(&entry.name) {
+                        if entry.windows_enabled && explicit == StartupRule::Block {
+                            self.set_rule(&entry.name, StartupRule::Allow);
+                            config_changed = true;
+                        } else if !entry.windows_enabled && explicit != StartupRule::Block {
+                            self.set_rule(&entry.name, StartupRule::Block);
+                            config_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        (config_changed, mirror_hkcu)
     }
 }
 
@@ -561,5 +632,69 @@ mod tests {
         assert!(!is_safe_diet_service("MsMpEng"));
         assert!(!is_safe_diet_service("MpsSvc"));
         assert!(!is_safe_diet_service("wuauserv"));
+    }
+
+    #[test]
+    fn sync_from_windows_tracks_task_manager_enables_and_disables() {
+        let mk =
+            |name: &str, source: StartupSource, win: bool, src: bool| StartupEntry { name: name.into(), command: format!(r"C:\Apps\{name}.exe"), source, windows_enabled: win, source_enabled: src };
+
+        // 1. Live Task Manager toggle on HKCU, MSIX, and HKLM (including stale HKCU override on HKLM).
+        let mut cfg = StartupConfig::default();
+        cfg.set_rule("Discord", StartupRule::Block);
+        cfg.set_rule("Tailscale", StartupRule::Delay(10));
+        cfg.set_rule("AnyDesk", StartupRule::Block);
+        cfg.set_rule("SpotifyMusic", StartupRule::Block);
+        cfg.set_rule("Steam", StartupRule::Delay(10));
+
+        let prev = vec![
+            mk("Discord", StartupSource::HkcuRun, false, false),
+            mk("Tailscale", StartupSource::CommonStartup, true, true),
+            mk("AnyDesk", StartupSource::CommonStartup, false, false),
+            mk("SpotifyMusic", StartupSource::MsixTask, false, false),
+            mk("Steam", StartupSource::HkcuRun, true, true),
+        ];
+        let mut now = vec![
+            mk("Discord", StartupSource::HkcuRun, true, true),
+            mk("Tailscale", StartupSource::CommonStartup, false, false),
+            // AnyDesk enabled in HKLM by Task Manager while stale HKCU still blocks it:
+            mk("AnyDesk", StartupSource::CommonStartup, false, true),
+            mk("SpotifyMusic", StartupSource::MsixTask, true, true),
+            // Steam unchanged (remains Delay(10)):
+            mk("Steam", StartupSource::HkcuRun, true, true),
+        ];
+
+        let (changed, mirror) = cfg.sync_from_windows(Some(&prev), &mut now);
+        assert!(changed);
+        assert_eq!(mirror, vec![1, 2]);
+        assert_eq!(cfg.effective_rule("Discord", ""), StartupRule::Allow);
+        assert_eq!(cfg.effective_rule("Tailscale", ""), StartupRule::Block);
+        assert_eq!(cfg.effective_rule("AnyDesk", ""), StartupRule::Allow);
+        assert!(now[2].windows_enabled, "HKLM enable clears stale HKCU override flag");
+        assert_eq!(cfg.effective_rule("SpotifyMusic", ""), StartupRule::Allow);
+        assert_eq!(cfg.effective_rule("Steam", ""), StartupRule::Delay(10), "preserves Delay when still enabled");
+
+        // 2. Initial load reconciles explicit rules that drifted while Balam Shell was closed,
+        //    without overriding the untouched Edge autolaunch preset.
+        let mut init_cfg = StartupConfig::default();
+        init_cfg.set_rule("Discord", StartupRule::Block);
+        init_cfg.set_rule("Bitwarden", StartupRule::Allow);
+        let mut init_entries = vec![
+            mk("Discord", StartupSource::HkcuRun, true, true),
+            mk("Bitwarden", StartupSource::HkcuRun, false, false),
+            StartupEntry {
+                name: "MicrosoftEdgeAutoLaunch_ABC".into(),
+                command: r#""C:\Program Files\msedge.exe" --no-startup-window"#.into(),
+                source: StartupSource::HkcuRun,
+                windows_enabled: true,
+                source_enabled: true,
+            },
+        ];
+        let (init_changed, init_mirror) = init_cfg.sync_from_windows(None, &mut init_entries);
+        assert!(init_changed);
+        assert!(init_mirror.is_empty());
+        assert_eq!(init_cfg.effective_rule("Discord", ""), StartupRule::Allow);
+        assert_eq!(init_cfg.effective_rule("Bitwarden", ""), StartupRule::Block);
+        assert_eq!(init_cfg.effective_rule("MicrosoftEdgeAutoLaunch_ABC", ""), StartupRule::Block);
     }
 }

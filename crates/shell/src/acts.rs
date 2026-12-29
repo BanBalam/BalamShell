@@ -789,7 +789,12 @@ impl App {
                 if let Some(entry) = self.st.startup_entries.iter_mut().find(|e| e.name.eq_ignore_ascii_case(&name)) {
                     let on = rule != smooth_core::boot::StartupRule::Block;
                     if smooth_platform::backup::set_windows_startup_approved(entry, on) {
-                        entry.windows_enabled = on;
+                        if entry.source.is_hklm() {
+                            entry.windows_enabled = entry.source_enabled && on;
+                        } else {
+                            entry.source_enabled = on;
+                            entry.windows_enabled = on;
+                        }
                     }
                 }
                 self.dirty |= topic::VIEW;

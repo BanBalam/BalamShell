@@ -925,18 +925,21 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFini
             command: r"C:\Users\Ada\AppData\Local\Discord\Update.exe".into(),
             source: smooth_core::boot::StartupSource::HkcuRun,
             windows_enabled: true,
+            source_enabled: true,
         },
         smooth_core::boot::StartupEntry {
             name: "MicrosoftEdgeAutoLaunch_ABC123".into(),
             command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --no-startup-window"#.into(),
             source: smooth_core::boot::StartupSource::HkcuRun,
             windows_enabled: false,
+            source_enabled: false,
         },
         smooth_core::boot::StartupEntry {
             name: "Steam".into(),
             command: r"C:\Program Files (x86)\Steam\steam.exe -silent".into(),
             source: smooth_core::boot::StartupSource::HkcuRun,
             windows_enabled: false,
+            source_enabled: false,
         },
     ];
     st.startup_cfg.set_rule("Discord", smooth_core::boot::StartupRule::Delay(10));
