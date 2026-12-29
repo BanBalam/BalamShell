@@ -350,6 +350,15 @@ impl Overlay {
         Ok(())
     }
 
+    /// Updates the live wallpaper/window backdrop texture in place (< 0.5 ms, zero restyle/redo).
+    pub fn set_backdrop(&self, bmp: &Bitmap) -> Result<()> {
+        if let Some(l) = &self.wall {
+            l.paint(bmp.w as f32, bmp.h as f32, 1.0, |p| p.image(bmp, p.area(), 0.0, 1.0))?;
+            l.stretch()?;
+        }
+        Ok(())
+    }
+
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, st: &State, on: bool) {
         if !on {

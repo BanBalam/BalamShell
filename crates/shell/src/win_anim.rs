@@ -32,8 +32,8 @@ pub fn should_animate(enabled: bool, reduced: bool, elevated: bool, fullscreen: 
 impl Flight {
     pub fn new(hwnd: isize, dir: Dir, from: Rect, to: Rect, monitor: isize, spring: Spring) -> Self {
         let duration = match dir {
-            Dir::Minimize => Duration::from_millis(210),
-            Dir::Restore => Duration::from_millis(230),
+            Dir::Minimize => Duration::from_millis(160),
+            Dir::Restore => Duration::from_millis(170),
         };
         Self { hwnd, dir, from, to, monitor, start: Instant::now(), spring, duration }
     }

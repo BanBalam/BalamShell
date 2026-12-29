@@ -67,6 +67,7 @@ pub enum Tick {
     Apps,
     Pins,
     Startup,
+    Backdrop,
     Files,
     Towns,
     Rescan,
@@ -182,6 +183,9 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    raw_walls: HashMap<isize, std::sync::Arc<os::image::Pixels>>,
+    backdrop_gen: u64,
+    hi_res_timer: bool,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -347,6 +351,9 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            raw_walls: HashMap::new(),
+            backdrop_gen: 0,
+            hi_res_timer: false,
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -730,6 +737,7 @@ impl App {
             Tick::Windows => {
                 self.windows();
                 self.look_around();
+                self.schedule_backdrop(120);
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
@@ -769,7 +777,13 @@ impl App {
                 }
             }
             Tick::Pins => jobs::pins(&self.link),
-            Tick::Startup => self.sync_startup(),
+            Tick::Startup => {
+                self.sync_startup();
+                if self.st.cfg.search.recent && self.st.recent.is_empty() {
+                    jobs::recent(&self.link);
+                }
+            }
+            Tick::Backdrop => self.capture_backdrop(),
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 if self.st.cfg.search.files && q.chars().count() >= 2 {
@@ -1237,7 +1251,10 @@ impl App {
                 // Refresh window Z-order and bar visibility immediately on desktop focus, Win+D, or monitor switch.
                 self.after(Tick::Windows, 40);
             }
-            Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
+            Msg::Windows(wins::Change::Moved) => {
+                self.after(Tick::Look, 60);
+                self.schedule_backdrop(160);
+            }
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -1385,8 +1402,10 @@ impl App {
                 self.dirty |= topic::APPS | topic::STATS;
             }
             Msg::Recent(v) => {
-                st.recent = v;
-                self.dirty |= topic::SEARCH;
+                if st.recent != v {
+                    st.recent = v;
+                    self.dirty |= topic::SEARCH;
+                }
             }
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
@@ -1452,10 +1471,11 @@ impl App {
                     self.agents(now);
                 }
             }
-            Msg::Wallpaper(small, sample, blurred) => {
+            Msg::Wallpaper(small, sample, raw, blurred) => {
                 let want_thumb = st.cfg.bar.order.contains(&Island::Wallpaper) || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::Wallpaper));
                 st.wallpaper = want_thumb.then(|| Bitmap::new(small.w, small.h, small.bgra));
                 st.wall_sampled = true;
+                self.raw_walls = raw.into_iter().collect();
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let prev_sample = st.wall_sample;
                 st.wall_sample = sample;
@@ -1467,7 +1487,22 @@ impl App {
                     self.look();
                     self.restyle();
                 }
+                if self.wants_live_backdrop() && self.st.wins.iter().any(|w| !w.minimized) {
+                    self.schedule_backdrop(80);
+                }
                 self.dirty |= topic::WALL;
+            }
+            Msg::LiveBackdrop(gen, updates) => {
+                if gen != self.backdrop_gen || !self.wants_live_backdrop() {
+                    return;
+                }
+                for (mon_id, px) in updates {
+                    let bmp = Bitmap::new(px.w, px.h, px.bgra);
+                    if let Some(screen) = self.screens.iter().find(|s| s.m.id == mon_id) {
+                        let _ = screen.set_backdrop(&bmp);
+                    }
+                    self.walls.insert(mon_id, bmp);
+                }
             }
             Msg::Wallpapers(v) => {
                 st.wallpapers = v;
@@ -1563,6 +1598,8 @@ impl App {
         if !use_wall {
             self.walls.clear();
             self.walls.shrink_to_fit();
+            self.raw_walls.clear();
+            self.raw_walls.shrink_to_fit();
         } else if self.walls.is_empty() && !self.screens.is_empty() {
             self.wallpaper();
         }
@@ -1771,6 +1808,57 @@ impl App {
         }
     }
 
+    fn wants_live_backdrop(&self) -> bool {
+        !self.run.hands_off && self.st.cfg.look.glass == Glass::Live && self.resolved_backdrop() == BackdropMode::Wallpaper && !self.raw_walls.is_empty()
+    }
+    fn schedule_backdrop(&mut self, ms: u64) {
+        if self.wants_live_backdrop() {
+            self.later(Tick::Backdrop, ms);
+        }
+    }
+    fn capture_backdrop(&mut self) {
+        if !self.wants_live_backdrop() {
+            return;
+        }
+        let own_pid = std::process::id();
+        let mut jobs_list = Vec::with_capacity(self.screens.len());
+        for s in &self.screens {
+            let Some(base) = self.raw_walls.get(&s.m.id).cloned() else { continue };
+            // Top 4 visible non-minimized windows on this monitor in back-to-front painter's order.
+            let mut wins_here: Vec<(isize, i32, i32, i32, i32)> = self
+                .st
+                .wins
+                .iter()
+                .filter(|w| !w.minimized && w.monitor == s.m.id && w.pid != own_pid)
+                .take(4)
+                .filter_map(|w| {
+                    let r = wins::window_rect(w.hwnd)?;
+                    Some((w.hwnd, r.x.round() as i32, r.y.round() as i32, r.w.round() as i32, r.h.round() as i32))
+                })
+                .collect();
+            wins_here.reverse();
+            jobs_list.push(jobs::BackdropJob { monitor: s.m.id, base, rect: (s.m.x, s.m.y, s.m.w, s.m.h), windows: wins_here });
+        }
+        if jobs_list.is_empty() {
+            return;
+        }
+        self.backdrop_gen = self.backdrop_gen.wrapping_add(1).max(1);
+        jobs::live_backdrop(&self.link, self.backdrop_gen, jobs_list);
+    }
+    fn set_hi_res_timer(&mut self, on: bool) {
+        if self.hi_res_timer == on {
+            return;
+        }
+        self.hi_res_timer = on;
+        unsafe {
+            if on {
+                let _ = windows::Win32::Media::timeBeginPeriod(1);
+            } else {
+                let _ = windows::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+
     /// Launches a temporary DWM thumbnail flight between a window and its dock icon.
     /// Returns `true` if a `Restore` flight took ownership of activating `hwnd` upon landing.
     pub fn start_window_anim(&mut self, hwnd: isize, id: &str, monitor: isize, dir: crate::win_anim::Dir) -> bool {
@@ -1801,6 +1889,7 @@ impl App {
         let (r0, op0, _) = flight.sample(flight.start);
         self.screens[screen_idx].set_flight(Some(smooth_compose::ThumbItem::with_opacity(hwnd, r0, op0)));
         self.win_anim = Some(flight);
+        self.set_hi_res_timer(true);
         self.later(Tick::WinAnim, 8);
         dir == crate::win_anim::Dir::Restore
     }
@@ -1817,6 +1906,7 @@ impl App {
         }
         if done {
             self.win_anim = None;
+            self.set_hi_res_timer(false);
             if flight.dir == crate::win_anim::Dir::Restore && wins::exists(flight.hwnd) {
                 wins::activate(flight.hwnd);
             }
@@ -1827,6 +1917,7 @@ impl App {
 
     fn clear_window_anim(&mut self) {
         self.cancel(Tick::WinAnim);
+        self.set_hi_res_timer(false);
         if let Some(flight) = self.win_anim.take() {
             if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == flight.monitor) {
                 s.set_flight(None);
@@ -2283,6 +2374,7 @@ impl App {
         }
         if fresh || was {
             self.prepare(&what);
+            self.schedule_backdrop(20);
         }
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
@@ -2428,7 +2520,6 @@ impl App {
         self.soft = false;
         self.switch_cursor = None;
         self.dirty |= topic::VIEW;
-        self.later(Tick::Trim, 2500);
         let mine = wins::foreground();
         if back && self.before != 0 && self.screens.iter().any(|s| s.input == mine) {
             // The window that was in front may be the one that was just closed.

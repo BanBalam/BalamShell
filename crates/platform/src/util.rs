@@ -481,6 +481,19 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Spawns a COM STA (`COINIT_APARTMENTTHREADED`) worker thread, required by `ShellExecuteW`
+/// on virtual shell namespaces (`shell:AppsFolder`) and `IApplicationActivationManager`.
+pub fn thread_sta(name: &str, f: impl FnOnce() + Send + 'static) {
+    let r = std::thread::Builder::new().name(name.into()).stack_size(256 * 1024).spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        f();
+        CoUninitialize();
+    });
+    if let Err(e) = r {
+        eprintln!("cannot start a thread: {e}");
+    }
+}
+
 pub fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

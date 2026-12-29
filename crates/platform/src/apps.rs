@@ -426,20 +426,65 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
-pub fn launch(id: &str, admin: bool) -> bool {
+fn activate_uwp(aumid: &str) -> bool {
+    unsafe {
+        let Ok(m) = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL) else {
+            return false;
+        };
+        m.ActivateApplication(&HSTRING::from(aumid), PCWSTR::null(), AO_NONE).is_ok()
+    }
+}
+
+/// Launches any taskbar/Start app reliably in both Explorer and Explorer-free True Shell Mode:
+/// - MSIX/UWP (`!`): lazily starts `ShellAppRuntime.exe` on demand, then retries `shell:AppsFolder`
+///   and `IApplicationActivationManager` so the first click opens immediately.
+/// - Win32 / KnownFolder / `.lnk` pins: resolves the backing executable + arguments directly first,
+///   then falls back to `shell:AppsFolder`, pinned `.lnk`, and target `.exe`.
+pub fn launch_app(id: &str, fallback_exe: &str, fallback_lnk: &str, admin: bool) -> bool {
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
-    let direct = id.contains(":\\");
-    if admin && !direct {
-        // Only a real program can be started as administrator.
-        let (target, args) = behind(id);
-        if !target.is_empty() {
-            return crate::util::run(&target, &args, true);
+    if id.contains('!') {
+        let _ = crate::util::ensure_shell_app_runtime();
+        let apps_target = format!("shell:AppsFolder\\{id}");
+        for attempt in 0..5 {
+            if crate::util::run(&apps_target, "", admin) {
+                return true;
+            }
+            if !admin && activate_uwp(id) {
+                return true;
+            }
+            if attempt < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
         }
-        return crate::util::run(&format!("shell:AppsFolder\\{id}"), "", true);
+        return false;
     }
-    crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
+    if id.contains(":\\") {
+        return crate::util::run(id, "", admin);
+    }
+    let (target, args) = behind(id);
+    if !target.is_empty() && Path::new(&target).is_file() && crate::util::run(&target, &args, admin) {
+        return true;
+    }
+    let apps_target = format!("shell:AppsFolder\\{id}");
+    if crate::util::run(&apps_target, "", admin) {
+        return true;
+    }
+    if !fallback_lnk.is_empty() && Path::new(fallback_lnk).is_file() && crate::util::run(fallback_lnk, "", admin) {
+        return true;
+    }
+    if !fallback_exe.is_empty() && Path::new(fallback_exe).is_file() && crate::util::run(fallback_exe, "", admin) {
+        return true;
+    }
+    if crate::util::ensure_shell_app_runtime() {
+        return crate::util::run(&apps_target, "", admin);
+    }
+    false
+}
+
+pub fn launch(id: &str, admin: bool) -> bool {
+    launch_app(id, "", "", admin)
 }
 
 /// What is pinned to the Windows taskbar, in its order.

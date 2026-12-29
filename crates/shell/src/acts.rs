@@ -1045,14 +1045,17 @@ impl App {
         if !admin && self.st.cfg.general.balam_files_key && is_explorer_app(&id) {
             if let Some(exe) = smooth_platform::backup::files_exe_path() {
                 let exe = exe.to_string_lossy().into_owned();
-                util::thread("balam-files", move || {
+                util::thread_sta("balam-files", move || {
                     let _ = util::run(&exe, "", false);
                 });
                 return;
             }
         }
-        util::thread("launch", move || {
-            apps::launch(&id, admin);
+        let shortcut = self.st.shortcuts.iter().find(|s| s.id == id);
+        let fallback_lnk = shortcut.map(|s| s.file.clone()).unwrap_or_default();
+        let fallback_exe = self.st.app(&id).map(|a| a.target.clone()).filter(|t| !t.is_empty()).or_else(|| shortcut.map(|s| s.program.clone())).unwrap_or_default();
+        util::thread_sta("launch", move || {
+            apps::launch_app(&id, &fallback_exe, &fallback_lnk, admin);
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {

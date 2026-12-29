@@ -170,3 +170,104 @@ pub fn choices(max: usize) -> Vec<String> {
     out.truncate(max);
     out
 }
+
+#[link(name = "user32")]
+extern "system" {
+    fn PrintWindow(hwnd: windows::Win32::Foundation::HWND, hdcblt: windows::Win32::Graphics::Gdi::HDC, nflags: u32) -> windows::core::BOOL;
+}
+
+/// Composites the real visible windows on one monitor onto the monitor's 1/8-scale wallpaper
+/// using `PrintWindow(PW_RENDERFULLCONTENT)` and blurs the result so True Shell Mode glass
+/// reflects open windows (like File Explorer or Brave) without relying on `HostBackdropBrush`.
+pub fn capture_live_backdrop(base: &Pixels, mon: (i32, i32, i32, i32), windows: &[(isize, i32, i32, i32, i32)]) -> Pixels {
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let (bw, bh) = (base.w, base.h);
+    let (mx, my, mw, mh) = mon;
+    if bw == 0 || bh == 0 || mw <= 0 || mh <= 0 || windows.is_empty() {
+        let mut out = base.clone();
+        out.blur(9);
+        return out;
+    }
+
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            let mut out = base.clone();
+            out.blur(9);
+            return out;
+        }
+        let dst_dc = CreateCompatibleDC(Some(screen_dc));
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: bw as i32,
+                biHeight: -(bh as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(dst_bmp) = CreateDIBSection(Some(dst_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dst_dc);
+            let _ = ReleaseDC(None, screen_dc);
+            let mut out = base.clone();
+            out.blur(9);
+            return out;
+        };
+        let byte_len = (bw as usize) * (bh as usize) * 4;
+        if !bits.is_null() && base.bgra.len() == byte_len {
+            std::ptr::copy_nonoverlapping(base.bgra.as_ptr(), bits.cast::<u8>(), byte_len);
+        }
+        let old_dst = SelectObject(dst_dc, dst_bmp.into());
+        let _ = SetStretchBltMode(dst_dc, HALFTONE);
+        let _ = SetBrushOrgEx(dst_dc, 0, 0, None);
+
+        const PW_RENDERFULLCONTENT: u32 = 2;
+        for &(h, wx, wy, ww, wh) in windows {
+            if ww < 40 || wh < 40 {
+                continue;
+            }
+            let hwnd = crate::util::hwnd(h);
+            if !IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            let src_dc = CreateCompatibleDC(Some(screen_dc));
+            let src_bmp = CreateCompatibleBitmap(screen_dc, ww, wh);
+            if !src_bmp.is_invalid() {
+                let old_src = SelectObject(src_dc, src_bmp.into());
+                if PrintWindow(hwnd, src_dc, PW_RENDERFULLCONTENT).as_bool() {
+                    let dx = (((wx - mx) as i64 * bw as i64) / mw as i64) as i32;
+                    let dy = (((wy - my) as i64 * bh as i64) / mh as i64) as i32;
+                    let dw = ((ww as i64 * bw as i64) / mw as i64).max(1) as i32;
+                    let dh = ((wh as i64 * bh as i64) / mh as i64).max(1) as i32;
+                    let _ = StretchBlt(dst_dc, dx, dy, dw, dh, Some(src_dc), 0, 0, ww, wh, SRCCOPY);
+                }
+                let _ = SelectObject(src_dc, old_src);
+                let _ = DeleteObject(src_bmp.into());
+            }
+            let _ = DeleteDC(src_dc);
+        }
+
+        let mut bgra = vec![0u8; byte_len];
+        if !bits.is_null() {
+            std::ptr::copy_nonoverlapping(bits.cast::<u8>(), bgra.as_mut_ptr(), byte_len);
+            // GDI StretchBlt clears alpha on 32bpp DIBs; restore opaque premultiplied alpha.
+            for px in bgra.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
+        let _ = SelectObject(dst_dc, old_dst);
+        let _ = DeleteObject(dst_bmp.into());
+        let _ = DeleteDC(dst_dc);
+        let _ = ReleaseDC(None, screen_dc);
+
+        let mut out = Pixels { w: bw, h: bh, bgra };
+        out.blur(9);
+        out
+    }
+}

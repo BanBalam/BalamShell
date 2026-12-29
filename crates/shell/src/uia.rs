@@ -17,6 +17,7 @@ use smooth_platform::util::{hwnd, id as handle};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::SAFEARRAY;
@@ -101,8 +102,13 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
     Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
 }
 
-/// Copy what is shown now.
+static QUERIED: AtomicBool = AtomicBool::new(false);
+
+/// Copy what is shown now. Skips full tree construction when no UIA/screen-reader client is active.
 pub fn publish(a: &App) {
+    if !listening() && !QUERIED.load(Relaxed) {
+        return;
+    }
     let all = a.screens.iter().map(|s| {
         let mut out = Snap { origin: (s.m.x, s.m.y), ..Default::default() };
         let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
@@ -193,7 +199,11 @@ pub fn forget(win: isize) {
 
 pub fn answer(h: HWND, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let win = handle(h);
-    if l.0 as i32 != UiaRootObjectId || !SNAPS.with_borrow(|s| s.contains_key(&win)) {
+    if l.0 as i32 != UiaRootObjectId {
+        return None;
+    }
+    QUERIED.store(true, Relaxed);
+    if !SNAPS.with_borrow(|s| s.contains_key(&win)) {
         return None;
     }
     let root: IRawElementProviderSimple = Root { win }.into();
