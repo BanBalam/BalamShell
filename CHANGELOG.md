@@ -3,6 +3,20 @@
 All notable changes to **Balam Shell** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) with **batched SemVer releases** audited on `dev` before merging to `main`.
 
+## [v1.0.2] - 2026-12-28
+
+### Added
+- **System-Wide File Explorer Replacement (`balam-files.exe`):**
+  - Registers `balam-files.exe` as the current user's default folder & drive handler (`HKCU\Software\Classes\Directory\shell` and `Drive\shell` only — never touches `HKLM` or virtual `Folder` CLSIDs so Control Panel and Windows Settings stay 100% intact).
+  - Routes pinned **File Explorer** (`Microsoft.Windows.Explorer`) dock/Start clicks, **"Show in folder"** (`Act::Reveal` via `/select,"<path>"`), and external app folder opens (browser downloads, Steam, VS Code, Desktop folders) directly to `balam-files.exe`.
+  - Added Explorer-compatible CLI parsing in `balam-files.exe` (`/select,"<file>"` highlights the file, `shell:RecycleBinFolder`, `shell:MyComputerFolder`) and automatic 100% rollback in `--restore`, `balam-boot --restore-all`, `BalamRescue.cmd`, and `balam-setup --uninstall`.
+- **Optional Drop Shadow Toggle (`look.shadow`, default `false`):**
+  - Ported from `BalamShell-Taskbar` `v0.7.2`: removes heavy drop shadows behind the notch, dock, panels, and `balam-files.exe` by default for crisp borderless Liquid Glass, with an optional **Drop shadow** toggle in **Settings → Appearance** localized in all 16 languages.
+
+### Fixed
+- **Suppress Native Windows 11 Toast Banners (`IQuietHoursSettings`):**
+  - Ported from `BalamShell-Taskbar`: eliminates duplicate native Windows 11 toast popups on all monitors while Dynamic Island alerts are active, saving the prior Do Not Disturb profile to `banners.txt` and restoring it reliably on exit, crash (`guard.rs`), `--restore`, `WM_ENDSESSION`, and `balam-setup --uninstall`.
+
 ## [v1.0.1] - 2026-12-28
 
 ### Added

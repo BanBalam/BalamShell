@@ -283,6 +283,8 @@ pub fn render_rescue_cmd(windows_build: &str, winlogon_shell_original: Option<&s
          echo Restoring Windows default shell (HKCU only)...\r\n\
          {}\r\n\
          reg add \"HKCU\\Control Panel\\Desktop\\WindowMetrics\" /v MinAnimate /t REG_SZ /d \"{}\" /f >nul 2>&1\r\n\
+         reg delete \"HKCU\\Software\\Classes\\Directory\\shell\\open\\command\" /f >nul 2>&1\r\n\
+         reg delete \"HKCU\\Software\\Classes\\Drive\\shell\\open\\command\" /f >nul 2>&1\r\n\
          if exist \"%LOCALAPPDATA%\\BalamShell\\taskbar.txt\" del /q \"%LOCALAPPDATA%\\BalamShell\\taskbar.txt\" >nul 2>&1\r\n\
          if exist \"%LOCALAPPDATA%\\BalamShell\\anim.txt\" del /q \"%LOCALAPPDATA%\\BalamShell\\anim.txt\" >nul 2>&1\r\n\
          echo Launching Windows Explorer...\r\n\

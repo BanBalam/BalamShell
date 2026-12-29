@@ -72,6 +72,8 @@ jobs:
           echo [BalamRescue] Restoring Windows Explorer shell (HKCU only)...
           reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f >nul 2>&1
           reg add "HKCU\Control Panel\Desktop\WindowMetrics" /v MinAnimate /t REG_SZ /d 1 /f >nul 2>&1
+          reg delete "HKCU\Software\Classes\Directory\shell\open\command" /f >nul 2>&1
+          reg delete "HKCU\Software\Classes\Drive\shell\open\command" /f >nul 2>&1
           start "" "%SystemRoot%\explorer.exe"
           endlocal
           "@ | Set-Content -Path (Join-Path $stage 'BalamRescue.cmd') -Encoding ascii

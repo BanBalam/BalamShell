@@ -24,7 +24,7 @@ mod views;
 mod win;
 mod win_anim;
 
-use smooth_platform::{taskbar, util, wins};
+use smooth_platform::{notify, taskbar, util, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
@@ -77,6 +77,8 @@ fn main() {
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => {
+            notify::restore_banners();
+            smooth_platform::backup::disable_default_file_manager();
             taskbar::restore();
             wins::restore_min_animate();
         }
@@ -122,7 +124,8 @@ fn run(trial: bool, shell_mode: bool, desktop_preview: bool) {
         util::wait_shell_ready(Duration::from_secs(10));
     }
     if !trial && !shell_mode {
-        // A copy that did not end properly may have left the taskbar hidden.
+        // A copy that did not end properly may have left the taskbar hidden or banners suppressed.
+        notify::restore_banners();
         taskbar::give_back(PATIENCE);
         guard::start();
     }
@@ -135,6 +138,7 @@ fn run(trial: bool, shell_mode: bool, desktop_preview: bool) {
     match std::panic::catch_unwind(|| app::start(how)) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
+            notify::restore_banners();
             if !shell_mode {
                 taskbar::give_back(PATIENCE);
             }
@@ -145,6 +149,7 @@ fn run(trial: bool, shell_mode: bool, desktop_preview: bool) {
             std::process::exit(1);
         }
         Err(_) => {
+            notify::restore_banners();
             if !shell_mode {
                 taskbar::give_back(PATIENCE);
             }

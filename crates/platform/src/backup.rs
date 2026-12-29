@@ -16,6 +16,10 @@ use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, ANIMATIONIN
 pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 pub const SHELL_VALUE: &str = "Shell";
 pub const READY_EVENT_NAME: &str = r"Local\BalamShellReady";
+const DIR_SHELL_KEY: &str = r"Software\Classes\Directory\shell";
+const DIR_OPEN_CMD_KEY: &str = r"Software\Classes\Directory\shell\open\command";
+const DRIVE_SHELL_KEY: &str = r"Software\Classes\Drive\shell";
+const DRIVE_OPEN_CMD_KEY: &str = r"Software\Classes\Drive\shell\open\command";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const CURRENT_VERSION_KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
@@ -178,6 +182,44 @@ pub fn files_exe_path() -> Option<PathBuf> {
     installed.exists().then_some(installed)
 }
 
+/// Registers `balam-files.exe` as the current user's default folder & drive handler
+/// (`HKCU\Software\Classes\Directory\shell` and `Drive\shell` only — never `HKLM` and never
+/// virtual `Folder` CLSIDs so Control Panel and Windows Settings remain 100% intact).
+pub fn enable_default_file_manager(files_exe: &Path) -> windows::core::Result<()> {
+    if !files_exe.exists() {
+        return Err(Error::new(E_FAIL, "balam-files.exe not found"));
+    }
+    let cmd = format!("\"{}\" \"%1\"", files_exe.display());
+    for (shell_key, cmd_key) in [(DIR_SHELL_KEY, DIR_OPEN_CMD_KEY), (DRIVE_SHELL_KEY, DRIVE_OPEN_CMD_KEY)] {
+        util::reg_set_text(HKEY_CURRENT_USER, shell_key, "", "open")?;
+        util::reg_set_text(HKEY_CURRENT_USER, cmd_key, "", &cmd)?;
+        util::reg_set_text(HKEY_CURRENT_USER, cmd_key, "DelegateExecute", "")?;
+    }
+    unsafe {
+        windows::Win32::UI::Shell::SHChangeNotify(windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED, windows::Win32::UI::Shell::SHCNF_IDLIST, None, None);
+    }
+    Ok(())
+}
+
+/// Removes Balam Files' per-user folder & drive shell handler if it currently points to `balam-files.exe`.
+pub fn disable_default_file_manager() {
+    let mut changed = false;
+    for (shell_key, cmd_key) in [(DIR_SHELL_KEY, DIR_OPEN_CMD_KEY), (DRIVE_SHELL_KEY, DRIVE_OPEN_CMD_KEY)] {
+        if util::reg_text(HKEY_CURRENT_USER, cmd_key, "").is_some_and(|v| v.to_ascii_lowercase().contains("balam-files.exe")) {
+            util::reg_delete_tree(HKEY_CURRENT_USER, cmd_key);
+            if util::reg_text(HKEY_CURRENT_USER, shell_key, "").is_some_and(|v| v.eq_ignore_ascii_case("open")) {
+                util::reg_delete(HKEY_CURRENT_USER, shell_key, "");
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        unsafe {
+            windows::Win32::UI::Shell::SHChangeNotify(windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED, windows::Win32::UI::Shell::SHCNF_IDLIST, None, None);
+        }
+    }
+}
+
 /// Reads the current user's `HKCU\...\Winlogon\Shell` value (never touches `HKLM`).
 pub fn winlogon_shell() -> Option<String> {
     util::reg_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE).filter(|s| !s.trim().is_empty())
@@ -272,6 +314,7 @@ pub fn disable_true_shell() -> windows::core::Result<()> {
 /// restores `iMinAnimate`, restores Explorer taskbar, and starts `explorer.exe` if needed.
 pub fn restore_all() -> windows::core::Result<()> {
     disable_true_shell()?;
+    disable_default_file_manager();
     if let Ok(raw) = std::fs::read_to_string(backup_path()) {
         if let Ok(snap) = BackupSnapshot::from_json(&raw) {
             crate::diet::restore_all_from_backup(&snap);

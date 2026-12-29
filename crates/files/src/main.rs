@@ -58,13 +58,51 @@ fn main() {
         }
         return;
     }
-    let initial = args.first().cloned();
-    if let Err(e) = run_app(initial) {
+    let (start_path, select_file) = parse_launch_target(&args);
+    if let Err(e) = run_app(start_path, select_file) {
         let msg = format!("balam-files error: {e}\n");
         let _ = std::fs::write(os::util::data_dir().join("crash-files.txt"), msg.as_bytes());
         eprintln!("{msg}");
         std::process::exit(1);
     }
+}
+
+/// Parses Explorer-compatible CLI arguments (`<dir>`, `<file>`, `/select,"<file>"`,
+/// `shell:RecycleBinFolder`, `shell:MyComputerFolder`) into `(directory_to_open, optional_selected_path)`.
+fn parse_launch_target(args: &[String]) -> (Option<String>, Option<String>) {
+    if args.is_empty() {
+        return (None, None);
+    }
+    let joined = args.join(" ");
+    let trimmed = joined.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("recyclebinfolder") || lower.contains("645ff040-5081-101b-9f08-00aa002f954e") {
+        return (Some(RECYCLE_BIN.into()), None);
+    }
+    if lower.contains("mycomputerfolder") || lower.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
+        return (Some(THIS_PC.into()), None);
+    }
+    if let Some(rest) = lower.strip_prefix("/select,").map(|_| trimmed[8..].trim()) {
+        let clean = rest.trim_matches('"').trim();
+        if !clean.is_empty() {
+            let p = Path::new(clean);
+            let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|| clean.to_string());
+            return (Some(dir), Some(clean.to_string()));
+        }
+    }
+    let first = args[0].trim().trim_matches('"');
+    if first.is_empty() {
+        return (None, None);
+    }
+    if first.eq_ignore_ascii_case(THIS_PC) || first.eq_ignore_ascii_case(RECYCLE_BIN) {
+        return (Some(first.to_string()), None);
+    }
+    let p = Path::new(first);
+    if p.is_file() {
+        let dir = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|| first.to_string());
+        return (Some(dir), Some(first.to_string()));
+    }
+    (Some(first.to_string()), None)
 }
 
 struct App {
@@ -127,7 +165,7 @@ fn wake_window(raw_hwnd: isize) {
     }
 }
 
-fn run_app(initial_arg: Option<String>) -> Result<()> {
+fn run_app(initial_arg: Option<String>, select_file: Option<String>) -> Result<()> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
     // Must stay alive for the entire lifetime of the UI thread (see docs/DESIGN.md).
     let _queue =
@@ -150,7 +188,14 @@ fn run_app(initial_arg: Option<String>) -> Result<()> {
     target.SetRoot(&root)?;
 
     let backdrop = resolve_backdrop(&cfg);
-    let style = GlassStyle::new(&gfx, backdrop, scale, if pal.dark { 1.0 } else { 0.55 }, pal.finish)?;
+    let shadow_strength = if !cfg.look.shadow {
+        0.0
+    } else if pal.dark {
+        0.45
+    } else {
+        0.30
+    };
+    let style = GlassStyle::new(&gfx, backdrop, scale, shadow_strength, pal.finish)?;
 
     let bg_glass = Glass::new(&gfx, (w_px as f32, h_px as f32))?;
     bg_glass.style(&style, &pal)?;
@@ -229,6 +274,12 @@ fn run_app(initial_arg: Option<String>) -> Result<()> {
     };
 
     app.reload_dir();
+    if let Some(target) = select_file {
+        if let Some(pos) = app.entries.iter().position(|e| e.path.eq_ignore_ascii_case(&target)) {
+            app.tabs.current_mut().selected = vec![pos];
+            app.tabs.current_mut().anchor = Some(pos);
+        }
+    }
     app.paint()?;
     app.gfx.trim();
     os::util::give_back();
@@ -1196,5 +1247,19 @@ impl App {
             self.apply_search();
         }
         self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_explorer_compatible_cli_arguments() {
+        assert_eq!(parse_launch_target(&[]), (None, None));
+        assert_eq!(parse_launch_target(&[r"C:\Users\Ada\Downloads".into()]), (Some(r"C:\Users\Ada\Downloads".into()), None));
+        assert_eq!(parse_launch_target(&[r#"/select,"C:\Users\Ada\Downloads\report.pdf""#.into()]), (Some(r"C:\Users\Ada\Downloads".into()), Some(r"C:\Users\Ada\Downloads\report.pdf".into())));
+        assert_eq!(parse_launch_target(&["shell:RecycleBinFolder".into()]), (Some(RECYCLE_BIN.into()), None));
+        assert_eq!(parse_launch_target(&["::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into()]), (Some(THIS_PC.into()), None));
     }
 }

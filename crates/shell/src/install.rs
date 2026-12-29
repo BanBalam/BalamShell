@@ -128,6 +128,8 @@ pub fn uninstall() -> Done {
     let to = home().join("balam-shell.exe");
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
+    smooth_platform::notify::restore_banners();
+    smooth_platform::backup::disable_default_file_manager();
     taskbar::restore();
     smooth_platform::wins::restore_min_animate();
     if claude_undo().is_ok() {

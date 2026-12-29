@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "balam-boot"
-version = "1.0.1"
+version = "1.0.2"
 
 [[package]]
 name = "balam-files"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde_json",
  "smooth-compose",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "balam-setup"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "smooth-compose",
  "smooth-core",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-compose"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "smooth-motion",
  "smooth-shapes",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -170,11 +170,11 @@ dependencies = [
 
 [[package]]
 name = "smooth-motion"
-version = "1.0.1"
+version = "1.0.2"
 
 [[package]]
 name = "smooth-platform"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "smooth-core",
  "windows",
@@ -184,14 +184,14 @@ dependencies = [
 
 [[package]]
 name = "smooth-shapes"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "smooth-shell"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde_json",
  "smooth-compose",
