@@ -930,6 +930,56 @@ pub fn expand_env_vars(input: &str) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
+/// Marks Windows' per-session volatile `Explorer\SessionInfo\<SessionId>` startup flags
+/// (`RunStuffHasBeenRun` and `StartupHasBeenRun`) so starting `ShellAppRuntime.exe` (or
+/// `explorer.exe`) later in a True Shell session does not re-launch `HKLM/HKCU\Run`,
+/// `RunOnce`, Startup folders, or MSIX `StartupTask` apps.
+pub fn mark_windows_startup_run() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+    }
+    let mut sid = 0u32;
+    unsafe {
+        if ProcessIdToSessionId(std::process::id(), &mut sid) == 0 {
+            return false;
+        }
+        let mut h_info = HKEY::default();
+        if RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo"),
+            None,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut h_info,
+            None,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let mut h_sess = HKEY::default();
+        let ok = RegCreateKeyExW(h_info, &HSTRING::from(sid.to_string()), None, None, REG_OPTION_VOLATILE, KEY_WRITE, None, &mut h_sess, None).is_ok();
+        let _ = RegCloseKey(h_info);
+        if !ok {
+            return false;
+        }
+        let mut all_ok = true;
+        for marker in ["RunStuffHasBeenRun", "StartupHasBeenRun"] {
+            let mut h_sub = HKEY::default();
+            if RegCreateKeyExW(h_sess, &HSTRING::from(marker), None, None, REG_OPTION_VOLATILE, KEY_WRITE, None, &mut h_sub, None).is_ok() {
+                let _ = RegCloseKey(h_sub);
+            } else {
+                all_ok = false;
+            }
+        }
+        let _ = RegCloseKey(h_sess);
+        all_ok
+    }
+}
+
 /// Ensures Windows 11's lightweight `ShellAppRuntime.exe` immersive broker is running when
 /// `explorer.exe` is absent (True Shell Mode), enabling native `ms-settings:` (`Win+I`),
 /// instant `ms-screenclip:` (`Win+Shift+S`), and `Win+Tab` Virtual Desktops without launching Explorer.
@@ -967,8 +1017,9 @@ pub fn ensure_shell_app_runtime() -> bool {
     if running {
         return true;
     }
-    // Ensure disabled StartupApproved entries carry real FILETIMEs before ShellAppRuntime starts,
-    // otherwise Windows treats all-zero disabled blobs as enabled and launches those startup apps.
+    // Mark Windows' volatile session startup flags before starting ShellAppRuntime so it skips
+    // its logon Run/StartupTask runner (balam-boot already executed the user's startup.toml).
+    let _ = mark_windows_startup_run();
     crate::backup::repair_startup_approved_timestamps();
     let ok = run_command_line(r#""C:\Windows\System32\ShellAppRuntime.exe""#);
     if ok {
@@ -1003,5 +1054,24 @@ mod tests {
         assert_eq!(back.len(), 41);
         assert_eq!(back[18], 0x13);
         assert_eq!(super::parse_night_light(&back), Some(false));
+    }
+    #[test]
+    fn marks_windows_session_startup_run_flags() {
+        assert!(super::mark_windows_startup_run());
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn ProcessIdToSessionId(dw_process_id: u32, p_session_id: *mut u32) -> i32;
+        }
+        let mut sid = 0u32;
+        assert_ne!(unsafe { ProcessIdToSessionId(std::process::id(), &mut sid) }, 0);
+        for marker in ["RunStuffHasBeenRun", "StartupHasBeenRun"] {
+            let path = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{sid}\{marker}");
+            let mut hk = super::HKEY::default();
+            let opened = unsafe { super::RegOpenKeyExW(super::HKEY_CURRENT_USER, &super::HSTRING::from(&path), None, super::KEY_READ, &mut hk) }.is_ok();
+            if opened {
+                let _ = unsafe { super::RegCloseKey(hk) };
+            }
+            assert!(opened, "missing volatile session marker: {path}");
+        }
     }
 }

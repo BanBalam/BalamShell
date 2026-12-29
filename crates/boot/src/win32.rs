@@ -19,7 +19,9 @@ pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as i32 as isize;
 pub const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002u32 as i32 as isize;
 
 pub const KEY_READ: DWORD = 0x0002_0019;
+pub const KEY_WRITE: DWORD = 0x0002_0006;
 pub const KEY_SET_VALUE: DWORD = 0x0002;
+pub const REG_OPTION_VOLATILE: DWORD = 1;
 pub const REG_SZ: DWORD = 1;
 pub const REG_EXPAND_SZ: DWORD = 2;
 pub const REG_BINARY: DWORD = 3;
@@ -89,6 +91,8 @@ extern "system" {
     pub fn TerminateProcess(hProcess: HANDLE, uExitCode: DWORD) -> BOOL;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
     pub fn GetCurrentProcess() -> HANDLE;
+    fn GetCurrentProcessId() -> DWORD;
+    fn ProcessIdToSessionId(dwProcessId: DWORD, pSessionId: *mut DWORD) -> BOOL;
     pub fn SetProcessWorkingSetSize(hProcess: HANDLE, dwMinimumWorkingSetSize: usize, dwMaximumWorkingSetSize: usize) -> BOOL;
     pub fn CreateProcessW(
         lpApplicationName: *const u16,
@@ -175,6 +179,38 @@ pub fn signal_shell_ready_events() -> bool {
         }
     }
     any
+}
+
+/// Marks `HKCU\...\Explorer\SessionInfo\<SessionId>\{RunStuffHasBeenRun,StartupHasBeenRun}` as
+/// volatile keys so `ShellAppRuntime.exe` or a later `explorer.exe` launch skips re-running
+/// Windows startup items after `balam-boot.exe` has already handled session startup.
+pub fn mark_windows_startup_run() {
+    let mut sid: DWORD = 0;
+    unsafe {
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut sid) == 0 {
+            return;
+        }
+        let mut h_info: HKEY = 0;
+        let info = wide(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo");
+        if RegCreateKeyExW(HKEY_CURRENT_USER, info.as_ptr(), 0, ptr::null(), 0, KEY_WRITE, ptr::null(), &mut h_info, ptr::null_mut()) != ERROR_SUCCESS {
+            return;
+        }
+        let mut h_sess: HKEY = 0;
+        let sid_w = wide(&sid.to_string());
+        let ok = RegCreateKeyExW(h_info, sid_w.as_ptr(), 0, ptr::null(), REG_OPTION_VOLATILE, KEY_WRITE, ptr::null(), &mut h_sess, ptr::null_mut()) == ERROR_SUCCESS;
+        let _ = RegCloseKey(h_info);
+        if !ok {
+            return;
+        }
+        for marker in ["RunStuffHasBeenRun", "StartupHasBeenRun"] {
+            let mut h_sub: HKEY = 0;
+            let mw = wide(marker);
+            if RegCreateKeyExW(h_sess, mw.as_ptr(), 0, ptr::null(), REG_OPTION_VOLATILE, KEY_WRITE, ptr::null(), &mut h_sub, ptr::null_mut()) == ERROR_SUCCESS {
+                let _ = RegCloseKey(h_sub);
+            }
+        }
+        let _ = RegCloseKey(h_sess);
+    }
 }
 
 pub fn create_named_event(name: &str) -> Option<HANDLE> {

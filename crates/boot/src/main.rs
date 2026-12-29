@@ -18,9 +18,9 @@ use logic::{
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use win32::{
-    create_named_event, create_restore_point, enable_per_monitor_dpi, get_min_animate, launch_explorer, reg_delete_value, reg_enum_sz, reg_read_binary, reg_read_sz, reg_write_sz, set_min_animate,
-    shell_open, shift_held, signal_shell_ready_events, spawn_command_line, trim_working_set, windows_build, AttachConsole, CloseHandle, GetExitCodeProcess, ResetEvent, TerminateProcess,
-    WaitForMultipleObjects, WaitForSingleObject, ATTACH_PARENT_PROCESS, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, INFINITE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    create_named_event, create_restore_point, enable_per_monitor_dpi, get_min_animate, launch_explorer, mark_windows_startup_run, reg_delete_value, reg_enum_sz, reg_read_binary, reg_read_sz,
+    reg_write_sz, set_min_animate, shell_open, shift_held, signal_shell_ready_events, spawn_command_line, trim_working_set, windows_build, AttachConsole, CloseHandle, GetExitCodeProcess, ResetEvent,
+    TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, ATTACH_PARENT_PROCESS, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, INFINITE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 
 const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -209,6 +209,8 @@ fn windows_startup_enabled(hive: HKEY, key: &str, name: &str) -> bool {
 }
 
 fn launch_startup_items() {
+    // Tell Windows this session's startup items are owned by Balam so ShellAppRuntime/Explorer never re-run them.
+    mark_windows_startup_run();
     let cfg_text = std::fs::read_to_string(data_dir().join("startup.toml")).unwrap_or_default();
     let cfg = parse_startup_toml(&cfg_text);
     let mut immediate: Vec<LaunchTarget> = Vec::new();
