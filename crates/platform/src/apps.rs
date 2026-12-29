@@ -426,6 +426,80 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
+fn xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!("{attr}=\"");
+    let low_tag = tag.to_ascii_lowercase();
+    let low_needle = needle.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(pos) = low_tag[from..].find(&low_needle) {
+        let start = from + pos;
+        let boundary = start == 0 || !tag.as_bytes()[start - 1].is_ascii_alphanumeric();
+        let val_start = start + needle.len();
+        if boundary {
+            if let Some(end) = tag[val_start..].find('"') {
+                return Some(&tag[val_start..val_start + end]);
+            }
+        }
+        from = val_start;
+    }
+    None
+}
+
+/// Extracts the `ExecutionAlias` executable name for a `Windows.FullTrustApplication` entry in `AppxManifest.xml`.
+fn parse_msix_fulltrust_alias(manifest: &str, app_id: &str) -> Option<String> {
+    let mut rest = manifest;
+    while let Some(pos) = rest.find("<Application") {
+        let after = &rest[pos + "<Application".len()..];
+        let next_ch = after.as_bytes().first().copied().unwrap_or(0);
+        if !next_ch.is_ascii_whitespace() {
+            rest = after;
+            continue;
+        }
+        let open_end = after.find('>')?;
+        let open_tag = &after[..open_end];
+        let body_and_rest = &after[open_end + 1..];
+        let close_pos = body_and_rest.find("</Application>").unwrap_or(body_and_rest.len());
+        let body = &body_and_rest[..close_pos];
+        rest = &body_and_rest[close_pos..];
+
+        let id_match = xml_attr(open_tag, "Id").is_some_and(|v| v.eq_ignore_ascii_case(app_id));
+        let full_trust = xml_attr(open_tag, "EntryPoint").is_some_and(|v| v.eq_ignore_ascii_case("Windows.FullTrustApplication"));
+        if !id_match || !full_trust {
+            continue;
+        }
+        let mut scan = body;
+        while let Some(apos) = scan.find("ExecutionAlias") {
+            let chunk = &scan[apos..];
+            let end = chunk.find('>').unwrap_or(chunk.len());
+            if let Some(alias) = xml_attr(&chunk[..end], "Alias").filter(|a| !a.is_empty() && !a.contains(['\\', '/'])) {
+                return Some(alias.to_string());
+            }
+            scan = &chunk[end..];
+        }
+        return None;
+    }
+    None
+}
+
+/// Resolves `%LOCALAPPDATA%\Microsoft\WindowsApps\<PackageFamilyName>\<Alias>` for Desktop Bridge
+/// (`Windows.FullTrustApplication`) MSIX apps so they launch directly without starting `ShellAppRuntime.exe`.
+fn resolve_msix_fulltrust_alias(aumid: &str) -> Option<PathBuf> {
+    let (pfn, app_id) = aumid.split_once('!')?;
+    if pfn.is_empty() || app_id.is_empty() || pfn.contains(['\\', '/', '\0']) || pfn.contains("..") {
+        return None;
+    }
+    let place = item(aumid).ok().and_then(|i| i.cast::<IShellItem2>().ok()).map(|i| prop(&i, &PACKAGE_PLACE)).filter(|p| !p.is_empty())?;
+    let manifest = std::fs::read_to_string(Path::new(&place).join("AppxManifest.xml")).ok()?;
+    let alias = parse_msix_fulltrust_alias(&manifest, app_id)?;
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let per_pkg = PathBuf::from(&local).join(r"Microsoft\WindowsApps").join(pfn).join(&alias);
+    if per_pkg.is_file() {
+        return Some(per_pkg);
+    }
+    let flat = PathBuf::from(local).join(r"Microsoft\WindowsApps").join(&alias);
+    flat.is_file().then_some(flat)
+}
+
 fn activate_uwp(aumid: &str) -> bool {
     unsafe {
         let Ok(m) = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_ALL) else {
@@ -436,8 +510,10 @@ fn activate_uwp(aumid: &str) -> bool {
 }
 
 /// Launches any taskbar/Start app reliably in both Explorer and Explorer-free True Shell Mode:
-/// - MSIX/UWP (`!`): lazily starts `ShellAppRuntime.exe` on demand, then retries `shell:AppsFolder`
-///   and `IApplicationActivationManager` so the first click opens immediately.
+/// - Desktop Bridge MSIX (`Windows.FullTrustApplication` with `ExecutionAlias`): launches the
+///   `WindowsApps` alias directly without starting `ShellAppRuntime.exe` (0 bloat, 0 startup leaks).
+/// - Pure UWP/MSIX (`!`): repairs zero-FILETIME `StartupApproved` blobs, lazily starts
+///   `ShellAppRuntime.exe`, then activates via `shell:AppsFolder` / `IApplicationActivationManager`.
 /// - Win32 / KnownFolder / `.lnk` pins: resolves the backing executable + arguments directly first,
 ///   then falls back to `shell:AppsFolder`, pinned `.lnk`, and target `.exe`.
 pub fn launch_app(id: &str, fallback_exe: &str, fallback_lnk: &str, admin: bool) -> bool {
@@ -445,6 +521,11 @@ pub fn launch_app(id: &str, fallback_exe: &str, fallback_lnk: &str, admin: bool)
         return crate::util::open(id);
     }
     if id.contains('!') {
+        if let Some(alias) = resolve_msix_fulltrust_alias(id) {
+            if crate::util::run(&alias.to_string_lossy(), "", admin) {
+                return true;
+            }
+        }
         let _ = crate::util::ensure_shell_app_runtime();
         let apps_target = format!("shell:AppsFolder\\{id}");
         for attempt in 0..5 {
@@ -775,5 +856,28 @@ mod tests {
         let px = extract_file_icon(&explorer, 64).expect("explorer.exe has an embedded icon");
         assert!(px.w > 0 && px.h > 0);
         assert!(px.bgra.as_chunks::<4>().0.iter().any(|p| p[3] > 200));
+    }
+    #[test]
+    fn parses_fulltrust_msix_execution_alias_and_skips_pure_uwp() {
+        let fulltrust = r#"<Applications>
+            <Application Id="App" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication">
+              <Extensions>
+                <uap3:Extension Category="windows.appExecutionAlias">
+                  <uap3:AppExecutionAlias><desktop:ExecutionAlias Alias="chatgpt-desktop.exe" /></uap3:AppExecutionAlias>
+                </uap3:Extension>
+              </Extensions>
+            </Application>
+        </Applications>"#;
+        assert_eq!(parse_msix_fulltrust_alias(fulltrust, "App").as_deref(), Some("chatgpt-desktop.exe"));
+        assert_eq!(parse_msix_fulltrust_alias(fulltrust, "Other"), None);
+
+        let pure_uwp = r#"<Applications>
+            <Application Id="App" Executable="WinStore.App.exe" EntryPoint="WinStore.App">
+              <Extensions>
+                <uap3:AppExecutionAlias><desktop:ExecutionAlias Alias="microsoftstore.exe" /></uap3:AppExecutionAlias>
+              </Extensions>
+            </Application>
+        </Applications>"#;
+        assert_eq!(parse_msix_fulltrust_alias(pure_uwp, "App"), None);
     }
 }

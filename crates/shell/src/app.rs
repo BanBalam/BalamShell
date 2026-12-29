@@ -1952,6 +1952,9 @@ impl App {
     }
     /// Reconciles `startup.toml` and UI state with Windows Task Manager (`StartupApproved` / MSIX).
     fn sync_startup(&mut self) {
+        if !self.startup_loaded {
+            os::backup::repair_startup_approved_timestamps();
+        }
         let mut cfg = os::backup::load_startup_config();
         let mut entries = os::backup::list_startup_entries();
         let prev = self.startup_loaded.then_some(self.st.startup_entries.as_slice());

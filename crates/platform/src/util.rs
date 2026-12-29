@@ -967,6 +967,9 @@ pub fn ensure_shell_app_runtime() -> bool {
     if running {
         return true;
     }
+    // Ensure disabled StartupApproved entries carry real FILETIMEs before ShellAppRuntime starts,
+    // otherwise Windows treats all-zero disabled blobs as enabled and launches those startup apps.
+    crate::backup::repair_startup_approved_timestamps();
     let ok = run_command_line(r#""C:\Windows\System32\ShellAppRuntime.exe""#);
     if ok {
         std::thread::sleep(std::time::Duration::from_millis(900));

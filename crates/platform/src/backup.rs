@@ -10,7 +10,7 @@ use windows::core::{s, w, Error, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FreeLibrary, ERROR_ACCESS_DENIED, ERROR_BAD_ENVIRONMENT, ERROR_NO_MORE_ITEMS, ERROR_SERVICE_DISABLED, ERROR_SUCCESS, E_FAIL, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET,
+    RegCloseKey, RegEnumValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_BINARY, REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET,
     REG_NOTIFY_CHANGE_NAME, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
@@ -466,6 +466,54 @@ fn startup_approved_bytes(enabled: bool) -> [u8; 12] {
         bytes[8..12].copy_from_slice(&ft.dwHighDateTime.to_le_bytes());
     }
     bytes
+}
+
+/// Repairs disabled `HKCU\...\StartupApproved\{Run,Run32,StartupFolder}` blobs that have an
+/// all-zero FILETIME (`03 00 00 00 00 00 00 00 00 00 00 00`). Windows' `ShellAppRuntime.exe`
+/// ignores disabled entries with zero timestamps and launches them anyway.
+pub fn repair_startup_approved_timestamps() {
+    let ft = unsafe { GetSystemTimeAsFileTime() };
+    let lo = ft.dwLowDateTime.to_le_bytes();
+    let hi = ft.dwHighDateTime.to_le_bytes();
+    for subkey in [APPROVED_RUN_KEY, APPROVED_RUN32_KEY, APPROVED_FOLDER_KEY] {
+        let mut to_fix: Vec<(String, [u8; 12])> = Vec::new();
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(subkey), Some(0), KEY_READ, &mut hkey) != ERROR_SUCCESS {
+                continue;
+            }
+            let mut idx = 0u32;
+            let mut name_buf = [0u16; 260];
+            let mut data_buf = [0u8; 64];
+            loop {
+                let mut name_len = name_buf.len() as u32;
+                let mut data_len = data_buf.len() as u32;
+                let mut kind = 0u32;
+                let status = RegEnumValueW(hkey, idx, Some(PWSTR(name_buf.as_mut_ptr())), &mut name_len, None, Some(&mut kind), Some(data_buf.as_mut_ptr()), Some(&mut data_len));
+                if status == ERROR_NO_MORE_ITEMS {
+                    break;
+                }
+                idx += 1;
+                if status != ERROR_SUCCESS || REG_VALUE_TYPE(kind) != REG_BINARY || data_len != 12 {
+                    continue;
+                }
+                let mut bytes = [0u8; 12];
+                bytes.copy_from_slice(&data_buf[..12]);
+                if smooth_core::boot::is_startup_approved_disabled(&bytes) && bytes[4..12].iter().all(|&b| b == 0) {
+                    bytes[4..8].copy_from_slice(&lo);
+                    bytes[8..12].copy_from_slice(&hi);
+                    let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                    if !name.is_empty() {
+                        to_fix.push((name, bytes));
+                    }
+                }
+            }
+            let _ = RegCloseKey(hkey);
+        }
+        for (name, bytes) in to_fix {
+            let _ = util::reg_set_bytes(HKEY_CURRENT_USER, subkey, &name, &bytes);
+        }
+    }
 }
 
 fn quote_win32_arg(arg: &str) -> String {
