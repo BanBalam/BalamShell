@@ -177,6 +177,7 @@ where
 {
     on_progress(0.15, "Restoring Windows shell and defaults…");
     if targets.touch_system {
+        os::notify::restore_banners();
         let boot = targets.install_dir.join("balam-boot.exe");
         if boot.is_file() {
             let _ = Command::new(&boot).arg("--restore-all").creation_flags(CREATE_NO_WINDOW.0).status();
