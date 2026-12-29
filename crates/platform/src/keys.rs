@@ -26,6 +26,8 @@ pub enum Key {
     Emoji,
     /// Win+E: Balam Files (`balam-files.exe`).
     Files,
+    /// Win+Tab in True Shell Mode: Task View with Virtual Desktops.
+    TaskView,
     /// Ctrl+Win+V: the volume of each app, and where the sound goes.
     Sound,
     /// Alt+Tab pressed; true goes backwards.
@@ -286,6 +288,8 @@ impl Machine {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     0xBE | 0xBA if on.emoji && !self.shift => Some(Key::Emoji),
                     0x45 if on.files && !self.shift => Some(Key::Files),
+                    // Win+Tab: native Windows Task View in Safe Mode; Balam Virtual Desktops Task View in True Shell Mode.
+                    0x09 if on.shell_mode && !self.shift => Some(Key::TaskView),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),

@@ -344,14 +344,20 @@ pub fn dev_editors() -> Vec<(&'static str, String)> {
     if let Some(p) = code_candidates.into_iter().flatten().find(|p| p.is_file()) {
         out.push(("Open with Code", p.to_string_lossy().into_owned()));
     }
-    let vs_roots = [
-        r"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\devenv.exe",
-        r"C:\Program Files\Microsoft Visual Studio\2022\Professional\Common7\IDE\devenv.exe",
-        r"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\devenv.exe",
-        r"C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\devenv.exe",
-    ];
-    if let Some(p) = vs_roots.into_iter().map(PathBuf::from).find(|p| p.is_file()) {
-        out.push(("Open with Visual Studio", p.to_string_lossy().into_owned()));
+    let vs_base = Path::new(r"C:\Program Files\Microsoft Visual Studio");
+    if let Ok(entries) = std::fs::read_dir(vs_base) {
+        let mut years: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        years.sort();
+        years.reverse();
+        'vs: for y in years {
+            for ed in ["Enterprise", "Professional", "Community", "Preview", "Insiders"] {
+                let devenv = y.join(ed).join(r"Common7\IDE\devenv.exe");
+                if devenv.is_file() {
+                    out.push(("Open with Visual Studio", devenv.to_string_lossy().into_owned()));
+                    break 'vs;
+                }
+            }
+        }
     }
     out
 }

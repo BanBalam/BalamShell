@@ -768,3 +768,4 @@ Minimize = 최소화
 Open in new window = 새 창에서 열기
 Open with Code = Code로 열기
 Open with Visual Studio = Visual Studio로 열기
+New desktop = 새 데스크톱

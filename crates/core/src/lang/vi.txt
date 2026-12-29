@@ -770,3 +770,4 @@ Minimize = Thu nhỏ
 Open in new window = Mở trong cửa sổ mới
 Open with Code = Mở bằng Code
 Open with Visual Studio = Mở bằng Visual Studio
+New desktop = Màn hình nền mới

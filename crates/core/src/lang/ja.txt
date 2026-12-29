@@ -769,3 +769,4 @@ Minimize = 最小化
 Open in new window = 新しいウィンドウで開く
 Open with Code = Code で開く
 Open with Visual Studio = Visual Studio で開く
+New desktop = 新しいデスクトップ

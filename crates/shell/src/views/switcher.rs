@@ -13,6 +13,7 @@ const PILL_H: f32 = 36.0;
 const PILL_GAP: f32 = 16.0;
 const DOTS_GAP: f32 = 10.0;
 const DOTS_H: f32 = 10.0;
+const VDESK_H: f32 = 54.0;
 const FOOTER_H: f32 = PILL_GAP + PILL_H + DOTS_GAP + DOTS_H;
 const MAX_DOTS: usize = 15;
 
@@ -167,20 +168,22 @@ fn carousel_layout(n: usize, selected: usize, ctx: Ctx, has_filter: bool) -> Car
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let n = st.switch.len();
     let has_filter = !st.draft(Field::Filter).is_empty();
-    if st.cfg.general.switcher_style == SwitcherStyle::Carousel {
+    if !st.task_view && st.cfg.general.switcher_style == SwitcherStyle::Carousel {
         let l = carousel_layout(n, st.selected, ctx, has_filter);
         return (l.w, l.h);
     }
     let filter = if has_filter { FILTER_H } else { 0.0 };
+    let vdesk = if st.task_view { VDESK_H } else { 0.0 };
     if n == 0 {
-        return (380.0, 130.0 + filter);
+        return (420.0, 130.0 + filter + vdesk);
     }
     let (cols, w, h) = grid(n, ctx);
-    ((cols as f32 * w + 2.0 * PAD).max(260.0), n.div_ceil(cols) as f32 * h + 2.0 * PAD + filter)
+    let min_w = if st.task_view { 480.0 } else { 260.0 };
+    ((cols as f32 * w + 2.0 * PAD).max(min_w), n.div_ceil(cols) as f32 * h + 2.0 * PAD + filter + vdesk)
 }
 
 pub fn draw(ui: &mut Ui) {
-    if ui.st.cfg.general.switcher_style == SwitcherStyle::Carousel {
+    if !ui.st.task_view && ui.st.cfg.general.switcher_style == SwitcherStyle::Carousel {
         draw_carousel(ui);
     } else {
         draw_grid(ui);
@@ -273,37 +276,76 @@ fn draw_grid(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
     draw_filter(ui, &mut a);
+    let vdesk_bar = st.task_view.then(|| a.cut_bottom(VDESK_H));
     if st.switch.is_empty() {
-        return ui.empty(a, g::WINDOW, tr("No windows"), if st.draft(Field::Filter).is_empty() { "" } else { tr("Nothing matches") });
+        ui.empty(a, g::WINDOW, tr("No windows"), if st.draft(Field::Filter).is_empty() { "" } else { tr("Nothing matches") });
+    } else {
+        let (cols, w, h) = grid(st.switch.len(), ui.ctx);
+        let left = a.cx() - cols as f32 * w / 2.0;
+        for (i, hwnd) in st.switch.iter().enumerate() {
+            let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
+            let id = st.owner.get(hwnd).cloned().unwrap_or_default();
+            let (x, y) = cell(i, st.switch.len(), cols);
+            let r = rect(left + x * w, a.y + y * h, w, h).inset(4.0, 4.0);
+            let on = i == st.selected;
+            if on {
+                ui.out.ring = Some((r, 16.0));
+            }
+            let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
+            s.role = Role::Radio(on);
+            s.glow = None;
+            let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
+            ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
+            t.cut_left(7.0);
+            if i < 9 {
+                ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
+            }
+            ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+            let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
+            ui.p.fill(shot, 11.0, c.card);
+            if win.minimized {
+                // The window manager keeps the last picture of it, which covers this. One that was never open has none.
+                ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
+            }
+            ui.out.thumbs.push(ThumbItem::new(*hwnd, shot));
+        }
     }
-    let (cols, w, h) = grid(st.switch.len(), ui.ctx);
-    let left = a.cx() - cols as f32 * w / 2.0;
-    for (i, hwnd) in st.switch.iter().enumerate() {
-        let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
-        let id = st.owner.get(hwnd).cloned().unwrap_or_default();
-        let (x, y) = cell(i, st.switch.len(), cols);
-        let r = rect(left + x * w, a.y + y * h, w, h).inset(4.0, 4.0);
-        let on = i == st.selected;
-        if on {
-            ui.out.ring = Some((r, 16.0));
+    if let Some(mut bar) = vdesk_bar {
+        let sep = bar.cut_top(10.0);
+        ui.p.fill(rect(sep.x, sep.cy(), sep.w, 1.0), 0.0, c.line);
+        let mut x = bar.x;
+        let pill_h = 34.0;
+        let pill_y = bar.y + (bar.h - pill_h) * 0.5;
+        let can_close = st.vdesks.len() > 1;
+        for i in 0..st.vdesks.len() {
+            let active = i == st.vdesk_active;
+            let label = format!("{} {}", tr("Desktop"), i + 1);
+            let pw = (ui.p.measure(&label, 12.0, 600) + if can_close { 46.0 } else { 26.0 }).clamp(96.0, 150.0);
+            let r = rect(x, pill_y, pw, pill_h);
+            ui.p.fill(r, tokens::RADIUS_SM, if active { c.accent.alpha(0.24) } else { c.card });
+            ui.p.stroke(r, tokens::RADIUS_SM, 1.0, if active { c.accent } else { c.line });
+            let mut inner = r.inset(10.0, 0.0);
+            if can_close {
+                let close_r = inner.cut_right(18.0).center(18.0, 18.0);
+                ui.spot(close_r, tr("Close"), 4.0, Act::VDeskClose(i));
+                ui.p.icon(g::CLOSE, close_r, 10.0, c.dim);
+            }
+            ui.spot(rect(r.x, r.y, if can_close { r.w - 24.0 } else { r.w }, r.h), &label, tokens::RADIUS_SM, Act::VDeskSwitch(i));
+            ui.text(&label, inner, 12.0, if active { 600 } else { 500 }, if active { c.text } else { c.dim });
+            x += pw + 8.0;
         }
-        let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
-        s.role = Role::Radio(on);
-        s.glow = None;
-        let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
-        t.cut_left(7.0);
-        if i < 9 {
-            ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
+        if st.vdesks.len() < 8 {
+            let add_label = tr("New desktop");
+            let aw = (ui.p.measure(add_label, 12.0, 600) + 42.0).clamp(112.0, 170.0);
+            let r = rect(x, pill_y, aw, pill_h);
+            ui.p.fill(r, tokens::RADIUS_SM, c.card);
+            ui.p.stroke(r, tokens::RADIUS_SM, 1.0, c.line);
+            ui.spot(r, add_label, tokens::RADIUS_SM, Act::VDeskNew);
+            let mut inner = r.inset(10.0, 0.0);
+            ui.p.icon(g::ADD, inner.cut_left(16.0), 12.0, c.text);
+            inner.cut_left(6.0);
+            ui.text(add_label, inner, 12.0, 600, c.text);
         }
-        ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
-        let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
-        ui.p.fill(shot, 11.0, c.card);
-        if win.minimized {
-            // The window manager keeps the last picture of it, which covers this. One that was never open has none.
-            ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
-        }
-        ui.out.thumbs.push(ThumbItem::new(*hwnd, shot));
     }
 }
 

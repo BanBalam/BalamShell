@@ -767,3 +767,4 @@ Minimize = Minimalizovat
 Open in new window = Otevřít v novém okně
 Open with Code = Otevřít v Code
 Open with Visual Studio = Otevřít ve Visual Studio
+New desktop = Nová plocha

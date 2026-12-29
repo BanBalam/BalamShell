@@ -331,12 +331,18 @@ fn run_app(initial_arg: Option<String>, select_file: Option<String>) -> Result<(
             }
             app.handle_event(ev);
         }
+        let mut got_bg = false;
         while let Ok(msg) = app.rx.try_recv() {
             app.handle_bg(msg);
+            got_bg = true;
         }
         if app.dirty && !quit {
             let _ = app.paint();
             app.dirty = false;
+            if got_bg {
+                app.gfx.trim();
+                os::util::give_back();
+            }
         }
     }
 

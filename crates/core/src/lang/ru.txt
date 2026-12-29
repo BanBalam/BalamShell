@@ -766,3 +766,4 @@ Minimize = Свернуть
 Open in new window = Открыть в новом окне
 Open with Code = Открыть в Code
 Open with Visual Studio = Открыть в Visual Studio
+New desktop = Новый рабочий стол

@@ -1270,6 +1270,19 @@ impl App {
                     });
                 }
             }
+            Key::TaskView => {
+                if self.panel() == Some(&What::Switcher) && self.st.task_view {
+                    self.close(true);
+                } else {
+                    self.windows();
+                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    self.st.switch = self.switch_all.clone();
+                    self.st.selected = 0;
+                    self.st.task_view = true;
+                    self.st.drafts.remove(&Field::Filter);
+                    self.open(What::Switcher, Some(self.here()), None);
+                }
+            }
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Notifications => {
@@ -1307,6 +1320,7 @@ impl App {
                     self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
+                    self.st.task_view = false;
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
@@ -1424,6 +1438,7 @@ impl App {
     pub fn clear_switch(&mut self) {
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
+        self.st.task_view = false;
         self.st.switch.clear();
         self.switch_all.clear();
     }

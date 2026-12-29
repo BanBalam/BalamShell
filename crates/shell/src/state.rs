@@ -246,6 +246,9 @@ pub enum Act {
     DiscordDisconnect,
     /// Minimizes active downloads out of the notch so the user can keep using the notch normally.
     MinimizeDownloads,
+    VDeskSwitch(usize),
+    VDeskNew,
+    VDeskClose(usize),
     Mixer,
     Mute,
     MuteApp(String, bool),
@@ -573,6 +576,11 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    /// True when `What::Switcher` was opened via `Win+Tab` (Task View with Virtual Desktops strip).
+    pub task_view: bool,
+    /// Virtual desktop workspaces (window HWNDs per desktop) for True Shell Mode `Win+Tab`.
+    pub vdesks: Vec<Vec<isize>>,
+    pub vdesk_active: usize,
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
@@ -675,6 +683,9 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            task_view: false,
+            vdesks: vec![vec![]],
+            vdesk_active: 0,
             monitor: 0,
             main: 0,
             claude_ready: false,

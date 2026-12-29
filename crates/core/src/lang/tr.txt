@@ -769,3 +769,4 @@ Minimize = Simge durumuna küçült
 Open in new window = Yeni pencerede aç
 Open with Code = Code ile aç
 Open with Visual Studio = Visual Studio ile aç
+New desktop = Yeni masaüstü

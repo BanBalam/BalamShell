@@ -767,3 +767,4 @@ Minimize = Réduire
 Open in new window = Ouvrir dans une nouvelle fenêtre
 Open with Code = Ouvrir avec Code
 Open with Visual Studio = Ouvrir avec Visual Studio
+New desktop = Nouveau bureau

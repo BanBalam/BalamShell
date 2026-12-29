@@ -396,6 +396,56 @@ impl App {
                 }
                 self.dirty |= topic::PILL | topic::VIEW;
             }
+            Act::VDeskSwitch(idx) => {
+                if idx < self.st.vdesks.len() && idx != self.st.vdesk_active {
+                    let cur = self.st.vdesk_active;
+                    // Save visible windows on the departing desktop and minimize them offscreen (ARW_HIDE).
+                    let active_wins: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
+                    for &h in &active_wins {
+                        wins::minimize(h);
+                    }
+                    if let Some(slot) = self.st.vdesks.get_mut(cur) {
+                        *slot = active_wins;
+                    }
+                    self.st.vdesk_active = idx;
+                    let live: std::collections::HashSet<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let to_show: Vec<isize> = self.st.vdesks.get(idx).cloned().unwrap_or_default().into_iter().filter(|h| live.contains(h)).collect();
+                    if let Some(slot) = self.st.vdesks.get_mut(idx) {
+                        *slot = to_show.clone();
+                    }
+                    for h in to_show {
+                        wins::activate(h);
+                    }
+                }
+                self.close(false);
+            }
+            Act::VDeskNew => {
+                if self.st.vdesks.len() < 8 {
+                    let cur = self.st.vdesk_active;
+                    let active_wins: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
+                    for &h in &active_wins {
+                        wins::minimize(h);
+                    }
+                    if let Some(slot) = self.st.vdesks.get_mut(cur) {
+                        *slot = active_wins;
+                    }
+                    self.st.vdesks.push(vec![]);
+                    self.st.vdesk_active = self.st.vdesks.len() - 1;
+                }
+                self.close(false);
+            }
+            Act::VDeskClose(idx) => {
+                if self.st.vdesks.len() > 1 && idx < self.st.vdesks.len() {
+                    let orphans = self.st.vdesks.remove(idx);
+                    if let Some(first) = self.st.vdesks.first_mut() {
+                        first.extend(orphans);
+                    }
+                    if self.st.vdesk_active >= self.st.vdesks.len() {
+                        self.st.vdesk_active = self.st.vdesks.len() - 1;
+                    }
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Act::Mixer => {
                 self.st.mixer ^= true;
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));

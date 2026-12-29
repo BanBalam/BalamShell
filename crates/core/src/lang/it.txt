@@ -766,3 +766,4 @@ Minimize = Riduci a icona
 Open in new window = Apri in una nuova finestra
 Open with Code = Apri con Code
 Open with Visual Studio = Apri con Visual Studio
+New desktop = Nuovo desktop
