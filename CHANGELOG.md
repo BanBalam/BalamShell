@@ -3,6 +3,29 @@
 All notable changes to **Balam Shell** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) with **batched SemVer releases** audited on `dev` before merging to `main`.
 
+## [v1.1.0] - 2026-12-28
+
+Major True Shell cold-boot stability release, Windows Known Folder & StartupApproved fidelity, interactive Setup wizard upgrade, and BalamFiles v2 File Explorer parity.
+
+### Fixed
+- **True Shell Wallpaper & Black Bar on Cold Boot (`wallpaper.rs`, `main.rs`, `app.rs`):**
+  - Decoupled `wallpaper::current()` from `IDesktopWallpaper` COM (which depends on `explorer.exe`), falling back directly to `HKCU\Control Panel\Desktop\WallPaper`, `TranscodedWallpaper`, `CachedFiles`, and `HKCU\Control Panel\Colors\Background` plus `WallpaperStyle` fit mode.
+  - Waits for `DwmIsCompositionEnabled()` in `--shell-mode`, rebinds visuals after uploading the real wallpaper, and resolves `BackdropMode::Wallpaper` automatically in Explorer-free True Shell Mode so cold boots never render an opaque black bar.
+- **OneDrive & Known Folder Desktop Icons (`util.rs`, `desktop_fs.rs`, `indexer.rs`, `balam-files`):**
+  - Replaced hardcoded `%USERPROFILE%\Desktop` / `Documents` / `Pictures` / `Downloads` / `Videos` / `Music` paths with `SHGetKnownFolderPath(FOLDERID_*)` so OneDrive-redirected Desktops and libraries preserve 100% of icons and files.
+- **Windows `StartupApproved` Fidelity (`balam-boot`, `backup.rs`, `boot.rs`):**
+  - Reads Windows Task Manager's `StartupApproved\Run`, `Run32`, and `StartupFolder` binary records (odd first byte = disabled) so apps disabled in Windows never launch under `balam-boot`.
+  - Trims `balam-boot.exe` working set right before idling (`SetProcessWorkingSetSize`), dropping standby RAM from ~25 MB to `< 2 MB`, and cleans up redundant `HKCU\Run\BalamShell` when True Shell is active.
+
+### Added
+- **Interactive Startup & System Diet Step in `BalamShell-Setup-x64.exe` (`crates/setup`):**
+  - Added a dedicated **Startup & Performance** wizard screen pre-populated from Windows' `StartupApproved` state so users can toggle startup apps and optional reversible System Diet switches (Widgets, CrossDevice & Edge AutoLaunch) during installation while preserving the prominent Emergency Explorer Recovery banner on every screen.
+- **`BalamFiles` v2 — File Explorer Parity (`crates/files`, `crates/core/src/files_model.rs`):**
+  - Windows 11-style **Command Action Bar** (`New folder`, `Cut`, `Copy`, `Paste`, `Rename`, `Delete`, `Hidden (Ctrl+H)`, `Properties`, `Terminal`).
+  - **External Drag & Drop (`DragAcceptFiles` / `WM_DROPFILES`)** supporting dropping files onto folder rows, sidebar folders, or the active viewport with Explorer move/copy semantics.
+  - **Real Windows Recycle Bin (`$Recycle.Bin` `$I*`/`$R*` parser):** lists deleted items with original paths, sizes, and individual **Restore** buttons plus **Empty Recycle Bin**.
+  - **"Open with…"** (`OpenAs_RunDLL`) in the Iris context menu for any file extension, `Ctrl+H` hidden files toggle, and `Ctrl+Shift+C` copy path.
+
 ## [v1.0.2] - 2026-12-28
 
 ### Added
