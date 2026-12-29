@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use win32::{
     create_named_event, create_restore_point, enable_per_monitor_dpi, get_min_animate, launch_explorer, reg_delete_value, reg_enum_sz, reg_read_binary, reg_read_sz, reg_write_sz, set_min_animate,
-    shell_open, shift_held, signal_desktop_switch_event, spawn_command_line, trim_working_set, windows_build, AttachConsole, CloseHandle, GetExitCodeProcess, ResetEvent, TerminateProcess,
+    shell_open, shift_held, signal_shell_ready_events, spawn_command_line, trim_working_set, windows_build, AttachConsole, CloseHandle, GetExitCodeProcess, ResetEvent, TerminateProcess,
     WaitForMultipleObjects, WaitForSingleObject, ATTACH_PARENT_PROCESS, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, INFINITE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 
@@ -185,6 +185,7 @@ fn rollback(reason: RollbackReason, exit_code: Option<u32>, dry_run: bool) {
             set_min_animate(val);
             let _ = std::fs::remove_file(&anim_file);
         }
+        let _ = signal_shell_ready_events();
         launch_explorer();
     }
     write_crash_update_log(reason, exit_code, dry_run);
@@ -316,6 +317,11 @@ fn supervise(cmdline: &str, timeout_ms: u32, dry_run: bool, run_startup: bool) -
         if wait == WAIT_OBJECT_0 {
             if !startup_done {
                 startup_done = true;
+                // Signal Winlogon ONLY after balam-shell has painted its wallpaper & Liquid Glass bar
+                // so the sign-in screen fades directly into the ready desktop with zero grey flash.
+                if !dry_run {
+                    let _ = signal_shell_ready_events();
+                }
                 launch_startup_items();
             }
             // Drop working set to < 2 MB while sleeping with 0% CPU until balam-shell exits.
@@ -358,13 +364,13 @@ fn supervise(cmdline: &str, timeout_ms: u32, dry_run: bool, run_startup: bool) -
 fn run_session() -> i32 {
     // 1. Immediate Shift bypass -> launch Explorer directly and exit cleanly.
     if shift_held() {
+        let _ = signal_shell_ready_events();
         launch_explorer();
         return 0;
     }
-    // 2. Dismiss Windows logon screen in < 1 s.
-    let _ = signal_desktop_switch_event();
 
-    // 3. Locate balam-shell.exe and supervise with 8-second watchdog.
+    // 2. Locate balam-shell.exe and supervise with 8-second watchdog; Winlogon switch events
+    //    are signaled the exact millisecond Local\BalamShellReady fires after first paint.
     let Some(shell) = sibling_shell_exe() else {
         rollback(RollbackReason::SpawnFailed, None, false);
         return 1;

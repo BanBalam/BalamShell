@@ -387,7 +387,8 @@ fn apply_config(gfx: &Gfx, cfg: &Config) -> (Palette, Motion) {
 
 fn resolve_backdrop(cfg: &Config) -> Backdrop {
     let look = os::util::system_look();
-    if cfg.look.glass == CfgGlass::Solid || cfg.look.finish == GlassFinish::Obsidian || !os::util::win11() || !look.transparency {
+    let no_explorer = os::taskbar::explorer_bars().is_empty();
+    if cfg.look.glass == CfgGlass::Solid || cfg.look.finish == GlassFinish::Obsidian || !os::util::win11() || !look.transparency || no_explorer {
         Backdrop::Solid
     } else {
         Backdrop::Live

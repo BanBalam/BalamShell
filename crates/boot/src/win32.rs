@@ -149,18 +149,32 @@ pub fn shift_held() -> bool {
     unsafe { GetAsyncKeyState(VK_SHIFT) < 0 }
 }
 
-/// Signals `ShellDesktopSwitchEvent` so the Windows welcome screen disappears immediately.
-pub fn signal_desktop_switch_event() -> bool {
-    let name = wide("ShellDesktopSwitchEvent");
-    unsafe {
-        let h = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
-        if h.is_null() {
-            return false;
+/// Signals `ShellDesktopSwitchEvent`, `msgina: ShellReadyEvent`, and `Local\ShellReadyEvent`
+/// so Winlogon smoothly transitions straight from the sign-in screen into the painted desktop.
+pub fn signal_shell_ready_events() -> bool {
+    let mut any = false;
+    for ev_name in ["msgina: ShellReadyEvent", "ShellDesktopSwitchEvent"] {
+        let name = wide(ev_name);
+        unsafe {
+            let h = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+            if !h.is_null() {
+                if SetEvent(h) != 0 {
+                    any = true;
+                }
+                let _ = CloseHandle(h);
+            }
         }
-        let ok = SetEvent(h) != 0;
-        let _ = CloseHandle(h);
-        ok
     }
+    // Keep Local\ShellReadyEvent signaled for apps waiting on standard Windows shell readiness.
+    let local_ready = wide(r"Local\ShellReadyEvent");
+    unsafe {
+        let h = CreateEventW(ptr::null(), 1, 1, local_ready.as_ptr());
+        if !h.is_null() {
+            let _ = SetEvent(h);
+            // Intentionally keep handle open for session lifetime so wait_shell_ready() sees it.
+        }
+    }
+    any
 }
 
 pub fn create_named_event(name: &str) -> Option<HANDLE> {

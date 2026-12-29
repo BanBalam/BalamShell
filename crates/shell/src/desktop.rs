@@ -32,7 +32,7 @@ pub struct DesktopSurface {
     wall_layer: Layer,
     /// Tightly-bounded transparent icon overlay sized strictly to visible icons + active lasso/drag.
     icon_layer: Layer,
-    wall_painted: bool,
+    pub wall_painted: bool,
 }
 
 impl DesktopSurface {
