@@ -197,6 +197,9 @@ pub struct App {
     pub turned: i32,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
+    pub focus_power: bool,
+    /// Remaining cold-boot DWM HostBackdrop rebind passes (0% CPU once exhausted).
+    boot_rebinds: u8,
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
     pub focus_name: String,
@@ -351,6 +354,8 @@ impl App {
             turned: 0,
             grab: crate::input::Grab::None,
             focus_tray: false,
+            focus_power: false,
+            boot_rebinds: if run.shell_mode { 2 } else { 1 },
             focus: None,
             focus_name: String::new(),
             soft: false,
@@ -468,11 +473,6 @@ impl App {
                 taskbar::init_work_areas(&mons);
                 wins::hide_minimized_windows();
                 os::backup::signal_shell_ready();
-                // Warm up Windows 11's lightweight ShellAppRuntime in background so Win+I,
-                // Win+Shift+S direct region snip, and Win+Tab Virtual Desktops work instantly.
-                util::thread("shell-app-runtime", || {
-                    let _ = util::ensure_shell_app_runtime();
-                });
             }
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
             // other way, however similar, leaves its changes lying around until something else happens.
@@ -801,7 +801,15 @@ impl App {
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
-            Tick::Rebind => self.rebind_backdrop(),
+            Tick::Rebind => {
+                self.rebind_backdrop();
+                if self.boot_rebinds > 1 {
+                    self.boot_rebinds -= 1;
+                    self.later(Tick::Rebind, 4000);
+                } else {
+                    self.boot_rebinds = 0;
+                }
+            }
             Tick::Display => {
                 self.rebuild();
                 if self.run.shell_mode {

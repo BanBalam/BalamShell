@@ -177,11 +177,11 @@ pub fn readable(mut out: Color) -> Color {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum GlassFinish {
-    /// 04 — Iridescent Dichroic Prism Glass (diagonal spectral rim & luminous crystal).
-    #[default]
-    Prism,
     /// iOS Liquid Glass (monochrome specular top catch-light & soft translucent depth).
+    #[default]
     Liquid,
+    /// 04 — Iridescent Dichroic Prism Glass (diagonal spectral rim & luminous crystal).
+    Prism,
     /// Matte Obsidian Black (deep opaque charcoal-black pills with crisp glass rim).
     Obsidian,
     /// 15 — Neo-Brutalist Glass & Ink (2px solid ink outline, hard offset shadow, Acid Lime + Cobalt).
@@ -190,7 +190,7 @@ pub enum GlassFinish {
     Classic,
 }
 impl GlassFinish {
-    pub const ALL: &'static [GlassFinish] = &[GlassFinish::Prism, GlassFinish::Liquid, GlassFinish::Obsidian, GlassFinish::Brutalist, GlassFinish::Classic];
+    pub const ALL: &'static [GlassFinish] = &[GlassFinish::Liquid, GlassFinish::Prism, GlassFinish::Obsidian, GlassFinish::Brutalist, GlassFinish::Classic];
 }
 
 /// The five spectral stops for iridescent Dichroic Prism edges & audio waveforms.

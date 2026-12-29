@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_F5, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP, VK_V, VK_X,
+    VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_F4, VK_F5, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP, VK_V, VK_X,
 };
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::SpriteVisual;
@@ -123,6 +123,8 @@ pub enum DesktopOutcome {
     CutPaths(Vec<String>),
     PasteFiles,
     RefreshEntries,
+    Properties(String),
+    ShutdownDialog,
 }
 
 #[derive(Default)]
@@ -470,7 +472,17 @@ impl DesktopManager {
         }
         let ctrl = win::held(VK_CONTROL);
         let shift = win::held(VK_SHIFT);
+        let alt = win::held(VK_MENU);
         match k {
+            VK_F4 if alt => DesktopOutcome::ShutdownDialog,
+            VK_RETURN if alt => {
+                if let Some(id) = self.selected.iter().next() {
+                    if let Some(e) = self.entries.iter().find(|e| e.id == *id && !e.path.is_empty()) {
+                        return DesktopOutcome::Properties(e.path.clone());
+                    }
+                }
+                DesktopOutcome::None
+            }
             VK_A if ctrl => {
                 self.selected = self.entries.iter().map(|e| e.id.clone()).collect();
                 self.dirty = true;

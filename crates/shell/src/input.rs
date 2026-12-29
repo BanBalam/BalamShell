@@ -163,8 +163,22 @@ impl App {
                 }
             }
             DesktopOutcome::RefreshEntries => crate::jobs::desktop_scan(&self.link),
+            DesktopOutcome::Properties(path) => {
+                util::thread("props", move || {
+                    smooth_platform::desktop_fs::show_properties(&path);
+                });
+            }
+            DesktopOutcome::ShutdownDialog => self.open_shutdown_menu(),
         }
         true
+    }
+
+    /// Opens Balam's keyboard-driven Shut Down menu centered on the active monitor (`Alt+F4` on Desktop).
+    fn open_shutdown_menu(&mut self) {
+        let m = self.here();
+        let (cx, cy) = self.screen(m).map_or((600.0, 360.0), |s| ((s.ctx.w * 0.5 - 95.0).max(20.0), (s.ctx.h * 0.5 - 110.0).max(20.0)));
+        self.focus_power = true;
+        self.open_menu(What::Menu(Menu::Power), m, cx, cy);
     }
 
     // The mouse.
@@ -1001,6 +1015,9 @@ impl App {
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
+            if k == VK_F4 && win::held(VK_MENU) {
+                self.open_shutdown_menu();
+            }
             return;
         }
         let menu = self.shown.menu.is_some();
@@ -1198,7 +1215,14 @@ impl App {
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
             self.hover = None;
         }
-        if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
+        if std::mem::take(&mut self.focus_power) && self.shown.menu.as_ref().is_some_and(|m| m.what == What::Menu(Menu::Power)) {
+            if let Some((n, slot)) = self.front() {
+                let p = self.screens[n].surface(slot).and_then(|s| s.page.order().into_iter().find(|&p| matches!(s.page.spot(p).map(|x| &x.act), Some(Act::Session(Session::ShutDown)))));
+                if let Some(p) = p {
+                    self.focus_on(n, slot, p);
+                }
+            }
+        } else if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
             if let Some((n, slot)) = self.front() {
                 let p = self.screens[n].surface(slot).and_then(|s| first_tray(s.page.order().into_iter().filter_map(|p| Some((p, &s.page.spot(p)?.act)))));
                 if let Some(p) = p {

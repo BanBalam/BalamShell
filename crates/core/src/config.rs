@@ -421,7 +421,7 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
-            finish: GlassFinish::Prism,
+            finish: GlassFinish::Liquid,
             tint: 0.24,
             shadow: false,
             accent: String::new(),

@@ -388,13 +388,17 @@ pub fn show_window(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
 }
 
 /// Bottom-anchored desktop canvas window for one monitor (immune to Alt+Tab and Win+D).
+/// Deliberately omits `DWMWA_USE_HOSTBACKDROPBRUSH` so DWM includes the desktop wallpaper
+/// inside `CreateHostBackdropBrush` for the live glass taskbar, notch, and panels above it.
 pub fn desktop_window(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         let win = CreateWindowExW(ex, DESKTOP_CLASS, w!(""), WS_POPUP | WS_CLIPSIBLINGS, x, y, w, h, None, None, Some(hi.into()), None)?;
         DragAcceptFiles(win, true);
-        mark_overlay(win);
+        let _ = SetPropW(win, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
+        let on = BOOL(1);
+        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(win, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
         let _ = SetWindowPos(win, Some(HWND_BOTTOM), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         Ok(id(win))
     }

@@ -437,6 +437,35 @@ pub fn set_msix_startup_enabled(command: &str, enabled: bool) -> bool {
     util::reg_set_u32(HKEY_CURRENT_USER, subkey, "State", state).is_ok()
 }
 
+/// Persists a user's enable/disable decision into Windows' own per-user `StartupApproved`
+/// (or MSIX `StartupTask`) so both `balam-boot.exe` AND Windows (`ShellAppRuntime` / `explorer.exe`)
+/// strictly obey the user's startup choices. Never modifies `HKLM`.
+pub fn set_windows_startup_approved(entry: &StartupEntry, enabled: bool) -> bool {
+    match entry.source {
+        StartupSource::MsixTask => set_msix_startup_enabled(&entry.command, enabled),
+        StartupSource::HkcuRun | StartupSource::HklmRun | StartupSource::HklmRun32 | StartupSource::UserStartup | StartupSource::CommonStartup => {
+            let subkey = match entry.source {
+                StartupSource::HkcuRun | StartupSource::HklmRun => APPROVED_RUN_KEY,
+                StartupSource::HklmRun32 => APPROVED_RUN32_KEY,
+                StartupSource::UserStartup | StartupSource::CommonStartup => APPROVED_FOLDER_KEY,
+                StartupSource::MsixTask => unreachable!(),
+            };
+            let value_name = match entry.source {
+                StartupSource::UserStartup | StartupSource::CommonStartup => Path::new(&entry.command).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| entry.name.clone()),
+                _ => entry.name.clone(),
+            };
+            let mut bytes = [0u8; 12];
+            bytes[0] = if enabled { 0x02 } else { 0x03 };
+            let ok = util::reg_set_bytes(HKEY_CURRENT_USER, subkey, &value_name, &bytes).is_ok();
+            // For HKLM\Run entries, also mirror to Run32 if a legacy key exists so Windows never bypasses it.
+            if entry.source == StartupSource::HklmRun && util::reg_bytes(HKEY_CURRENT_USER, APPROVED_RUN32_KEY, &value_name).is_some() {
+                let _ = util::reg_set_bytes(HKEY_CURRENT_USER, APPROVED_RUN32_KEY, &value_name, &bytes);
+            }
+            ok
+        }
+    }
+}
+
 fn enum_startup_folder(dir: PathBuf, hive: HKEY, source: StartupSource, out: &mut Vec<StartupEntry>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {

@@ -30,6 +30,10 @@ impl App {
         self.close(false);
         if !taskbar::toggle_desktop() {
             self.say(tr("Show desktop"), tr("That did not work"));
+        } else if self.desktop_active() {
+            if let Some(s) = self.desktop.surfaces.first() {
+                crate::win::focus(s.hwnd);
+            }
         }
     }
     pub fn act(&mut self, a: Act, at: At) {
@@ -782,9 +786,9 @@ impl App {
             Act::StartupRule(name, rule) => {
                 self.st.startup_cfg.set_rule(&name, rule);
                 let _ = smooth_platform::backup::save_startup_config(&self.st.startup_cfg);
-                if let Some(entry) = self.st.startup_entries.iter_mut().find(|e| e.name.eq_ignore_ascii_case(&name) && e.source == smooth_core::boot::StartupSource::MsixTask) {
+                if let Some(entry) = self.st.startup_entries.iter_mut().find(|e| e.name.eq_ignore_ascii_case(&name)) {
                     let on = rule != smooth_core::boot::StartupRule::Block;
-                    if smooth_platform::backup::set_msix_startup_enabled(&entry.command, on) {
+                    if smooth_platform::backup::set_windows_startup_approved(entry, on) {
                         entry.windows_enabled = on;
                     }
                 }

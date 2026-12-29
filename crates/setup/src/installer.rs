@@ -190,9 +190,9 @@ where
         let _ = write_atomic(&startup_path, smooth_core::boot::render_startup_toml(&scfg).as_bytes());
         if targets.touch_system {
             let live_entries = os::backup::list_startup_entries();
-            for entry in live_entries.into_iter().filter(|e| e.source == smooth_core::boot::StartupSource::MsixTask) {
+            for entry in &live_entries {
                 if let Some((_, enabled)) = opts.startup_choices.iter().find(|(n, _)| n.eq_ignore_ascii_case(&entry.name)) {
-                    let _ = os::backup::set_msix_startup_enabled(&entry.command, *enabled);
+                    let _ = os::backup::set_windows_startup_approved(entry, *enabled);
                 }
             }
         }
