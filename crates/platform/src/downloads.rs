@@ -7,8 +7,10 @@
 //! Uses 0% CPU when no downloads or transfers are active.
 use crate::Post;
 use smooth_core::activity::{
-    clean_download_name, parse_pipe_message, parse_steam_content_log_rate, parse_steam_manifest_with_hints, Source, Tracker, Transfer, TransferUpdate, MAX_PIPE_MESSAGE_BYTES, STALE_TIMEOUT_MS,
+    clean_download_name, parse_pipe_message, parse_steam_content_log, parse_steam_manifest_raw, parse_steam_manifest_with_log, Source, SteamLogState, Tracker, Transfer, TransferUpdate,
+    MAX_PIPE_MESSAGE_BYTES, STALE_TIMEOUT_MS,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
@@ -20,8 +22,9 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadDirectoryChangesW, ReadFile, FILE_ACTION, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
     FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
 };
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, OpenProcess, OpenProcessToken, IO_COUNTERS, PROCESS_QUERY_LIMITED_INFORMATION};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\balam-transfers";
 
@@ -274,53 +277,76 @@ fn scan_downloads_folder(dir: &Path, tracker: &mut Tracker, now_ms: u64) {
     tracker.retain_prefix("dl:", &live_ids);
 }
 
-fn dir_size_bounded(dir: &Path, max_files: &mut usize, depth: usize) -> u64 {
-    if depth > 6 || *max_files == 0 || !dir.is_dir() {
-        return 0;
-    }
-    let mut sum = 0u64;
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if *max_files == 0 {
-            break;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        if meta.is_file() {
-            *max_files = max_files.saturating_sub(1);
-            sum = sum.saturating_add(meta.len());
-        } else if meta.is_dir() {
-            sum = sum.saturating_add(dir_size_bounded(&entry.path(), max_files, depth + 1));
-        }
-    }
-    sum
+/// Real-time interpolation anchor for one active Steam AppID between `appmanifest_*.acf` flushes.
+struct SteamAnchor {
+    base_done: u64,
+    total: u64,
+    base_write_io: u64,
+    write_to_dl_ratio: f64,
+    last_write_io: u64,
+    last_ms: u64,
+    shown_done: u64,
 }
 
-fn read_steam_log_rate(libs: &[PathBuf]) -> Option<f64> {
+/// Checks if `steam.exe` is currently running and sums its total `WriteTransferCount` bytes.
+/// Returns `None` when Steam is not running, guaranteeing downloads clear immediately on close.
+fn steam_process_write_io() -> Option<u64> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut total_write = 0u64;
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case("steam.exe") {
+                    found = true;
+                    if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID) {
+                        let mut io = IO_COUNTERS::default();
+                        if GetProcessIoCounters(h, &mut io).is_ok() {
+                            total_write = total_write.saturating_add(io.WriteTransferCount);
+                        }
+                        let _ = CloseHandle(h);
+                    }
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        found.then_some(total_write)
+    }
+}
+
+fn read_steam_content_log(libs: &[PathBuf]) -> Option<SteamLogState> {
     use std::io::{Read, Seek, SeekFrom};
     for lib in libs {
         let log = lib.join("logs").join("content_log.txt");
         let Ok(mut f) = std::fs::File::open(&log) else { continue };
         let Ok(meta) = f.metadata() else { continue };
-        let fresh = meta.modified().ok().and_then(|m| SystemTime::now().duration_since(m).ok()).is_none_or(|d| d.as_secs() <= 120);
-        if !fresh {
-            continue;
-        }
         let len = meta.len();
-        let start = len.saturating_sub(8192);
+        let start = len.saturating_sub(65_536);
         if f.seek(SeekFrom::Start(start)).is_ok() {
             let mut buf = Vec::with_capacity((len - start) as usize);
             if f.read_to_end(&mut buf).is_ok() {
-                if let Some(rate) = parse_steam_content_log_rate(&String::from_utf8_lossy(&buf)) {
-                    return Some(rate);
-                }
+                return Some(parse_steam_content_log(&String::from_utf8_lossy(&buf)));
             }
         }
     }
     None
 }
 
-fn scan_steam_libs(libs: &[PathBuf], tracker: &mut Tracker, now_ms: u64) {
+fn scan_steam_libs(libs: &[PathBuf], tracker: &mut Tracker, anchors: &mut HashMap<String, SteamAnchor>, now_ms: u64) {
+    let Some(write_io) = steam_process_write_io() else {
+        anchors.clear();
+        tracker.retain_prefix("steam:", &[]);
+        return;
+    };
+    let log_state = read_steam_content_log(libs);
+    let log_rate = log_state.as_ref().and_then(|s| s.rate_bps);
     let mut live_ids = vec![];
-    let mut cached_rate: Option<Option<f64>> = None;
     for lib in libs {
         let dir = lib.join("steamapps");
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -330,17 +356,76 @@ fn scan_steam_libs(libs: &[PathBuf], tracker: &mut Tracker, now_ms: u64) {
             }
             let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
             let appid = name.strip_prefix("appmanifest_").and_then(|s| s.strip_suffix(".acf")).unwrap_or("");
-            let dl_dir = dir.join("downloading").join(appid);
-            let mut budget = 1500usize;
-            let disk_bytes = if !appid.is_empty() && dl_dir.is_dir() { dir_size_bounded(&dl_dir, &mut budget, 0) } else { 0 };
-            // Only read Steam's content_log.txt when a manifest actually looks active (0% idle I/O).
-            let rate = if parse_steam_manifest_with_hints(&text, disk_bytes, None).is_some() { *cached_rate.get_or_insert_with(|| read_steam_log_rate(libs)) } else { None };
-            if let Some(upd) = parse_steam_manifest_with_hints(&text, disk_bytes, rate) {
-                live_ids.push(upd.id.clone());
-                tracker.upsert(upd, now_ms);
+            let log_app = log_state.as_ref().and_then(|s| s.apps.get(appid));
+            let Some(mut upd) = parse_steam_manifest_with_log(&text, log_app, log_rate) else {
+                continue;
+            };
+            let total = upd.total.unwrap_or(0);
+            if total == 0 {
+                continue;
             }
+            let raw = parse_steam_manifest_raw(&text);
+            let default_ratio = match raw.as_ref() {
+                Some(m) if m.dl_total > 0 && m.dl_done < m.dl_total && m.stage_total > 0 => (m.dl_total as f64 / m.stage_total as f64).clamp(0.15, 1.0),
+                _ => 1.0,
+            };
+            let preallocating = log_app.is_some_and(|l| l.preallocating);
+
+            let anchor = anchors.entry(upd.id.clone()).or_insert_with(|| SteamAnchor {
+                base_done: upd.done,
+                total,
+                base_write_io: write_io,
+                write_to_dl_ratio: default_ratio,
+                last_write_io: write_io,
+                last_ms: now_ms,
+                shown_done: upd.done,
+            });
+
+            if anchor.total != total {
+                // Phase switched (e.g., Download -> Staging) or new update size: re-anchor cleanly.
+                *anchor = SteamAnchor { base_done: upd.done, total, base_write_io: write_io, write_to_dl_ratio: default_ratio, last_write_io: write_io, last_ms: now_ms, shown_done: upd.done };
+            } else if upd.done > anchor.base_done {
+                // Steam flushed a fresh real BytesDownloaded checkpoint to .acf: re-calibrate ratio & snap!
+                let acf_delta = (upd.done - anchor.base_done) as f64;
+                let io_delta = write_io.saturating_sub(anchor.base_write_io) as f64;
+                if io_delta >= 1_048_576.0 {
+                    let measured = (acf_delta / io_delta).clamp(0.10, 1.25);
+                    anchor.write_to_dl_ratio = anchor.write_to_dl_ratio * 0.4 + measured * 0.6;
+                }
+                anchor.base_done = upd.done;
+                anchor.base_write_io = write_io;
+                anchor.shown_done = anchor.shown_done.max(upd.done).min(total.saturating_sub(1));
+            }
+
+            let dt_ms = now_ms.saturating_sub(anchor.last_ms);
+            let step_io = write_io.saturating_sub(anchor.last_write_io);
+            let live_speed = if !preallocating && dt_ms >= 250 {
+                let io_speed = (step_io as f64 * anchor.write_to_dl_ratio) * 1000.0 / dt_ms as f64;
+                if io_speed > 1024.0 {
+                    Some(io_speed)
+                } else {
+                    log_rate.or(Some(0.0))
+                }
+            } else {
+                log_rate
+            };
+
+            if !preallocating {
+                let since_anchor_io = write_io.saturating_sub(anchor.base_write_io);
+                let est_delta = (since_anchor_io as f64 * anchor.write_to_dl_ratio) as u64;
+                let est_done = anchor.base_done.saturating_add(est_delta).min(total.saturating_sub(1));
+                anchor.shown_done = anchor.shown_done.max(est_done).min(total.saturating_sub(1));
+            }
+            anchor.last_write_io = write_io;
+            anchor.last_ms = now_ms;
+
+            upd.done = anchor.shown_done;
+            upd.speed_bps = live_speed;
+            live_ids.push(upd.id.clone());
+            tracker.upsert(upd, now_ms);
         }
     }
+    anchors.retain(|id, _| live_ids.contains(id));
     tracker.retain_prefix("steam:", &live_ids);
 }
 
@@ -365,12 +450,16 @@ pub fn start(post: Post<Vec<Transfer>>) -> Sender<Cmd> {
         watch_directory(dir, is_temp_download, ev_tx.clone(), || Ev::DownloadsChanged);
     }
 
-    // Source 2: Steam steamapps watchers.
+    // Source 2: Steam steamapps & logs watchers.
     let steam_libs = crate::apps::steam_libs();
     for lib in &steam_libs {
         let dir = lib.join("steamapps");
         if dir.is_dir() {
             watch_directory(dir, |n| n.starts_with("appmanifest_") && n.ends_with(".acf"), ev_tx.clone(), || Ev::SteamChanged);
+        }
+        let logs = lib.join("logs");
+        if logs.is_dir() {
+            watch_directory(logs, |n| n.eq_ignore_ascii_case("content_log.txt"), ev_tx.clone(), || Ev::SteamChanged);
         }
     }
 
@@ -401,8 +490,17 @@ pub fn start(post: Post<Vec<Transfer>>) -> Sender<Cmd> {
         let origin = Instant::now();
         let now_ms = || origin.elapsed().as_millis() as u64;
         let mut tracker = Tracker::new();
+        let mut steam_anchors: HashMap<String, SteamAnchor> = HashMap::new();
         let mut enabled = true;
         let mut last: Vec<Transfer> = vec![];
+        if !steam_libs.is_empty() {
+            scan_steam_libs(&steam_libs, &mut tracker, &mut steam_anchors, now_ms());
+            let initial = tracker.list();
+            if !initial.is_empty() {
+                last = initial.clone();
+                post(initial);
+            }
+        }
         loop {
             let msg = if tracker.is_empty() { ev_rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { ev_rx.recv_timeout(Duration::from_millis(900)) };
             let t = now_ms();
@@ -411,6 +509,7 @@ pub fn start(post: Post<Vec<Transfer>>) -> Sender<Cmd> {
                     enabled = on;
                     if !on {
                         tracker = Tracker::new();
+                        steam_anchors.clear();
                     }
                 }
                 Ok(Ev::Cmd(Cmd::TaskbarProgress { hwnd, title, progress })) => {
@@ -428,7 +527,7 @@ pub fn start(post: Post<Vec<Transfer>>) -> Sender<Cmd> {
                         scan_downloads_folder(dir, &mut tracker, t);
                     }
                 }
-                Ok(Ev::SteamChanged) if enabled => scan_steam_libs(&steam_libs, &mut tracker, t),
+                Ok(Ev::SteamChanged) if enabled => scan_steam_libs(&steam_libs, &mut tracker, &mut steam_anchors, t),
                 Ok(Ev::Pipe(u)) if enabled => tracker.upsert(u, t),
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) if enabled => {
@@ -436,7 +535,7 @@ pub fn start(post: Post<Vec<Transfer>>) -> Sender<Cmd> {
                         scan_downloads_folder(dir, &mut tracker, t);
                     }
                     if !steam_libs.is_empty() {
-                        scan_steam_libs(&steam_libs, &mut tracker, t);
+                        scan_steam_libs(&steam_libs, &mut tracker, &mut steam_anchors, t);
                     }
                     tracker.prune(t, STALE_TIMEOUT_MS);
                 }

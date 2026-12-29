@@ -744,3 +744,5 @@ Open in new window = 在新窗口中打开
 Open with Code = 用 Code 打开
 Open with Visual Studio = 用 Visual Studio 打开
 New desktop = 新建桌面
+Lock all positions = 锁定所有位置
+Unlock all positions = 解锁所有位置

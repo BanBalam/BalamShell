@@ -389,12 +389,16 @@ impl App {
             Act::DiscordDisconnect => {
                 let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::Disconnect);
             }
-            Act::MinimizeDownloads => {
-                self.st.downloads_minimized = true;
-                if self.panel() == Some(&What::Widget(smooth_core::config::Island::Downloads)) {
-                    self.close(false);
+            Act::OpenHomeTab(t) => {
+                if self.is_open(&What::Home, at.monitor) && !self.soft && self.st.tab == t {
+                    self.close(true);
+                } else {
+                    self.set_field(None);
+                    self.st.tab = t;
+                    let from = (self.st.cfg.bar.floating_panels && panel_owner(&What::Home).is_some()).then_some(at.from);
+                    self.open(What::Home, Some(at.monitor), from);
+                    self.dirty |= topic::VIEW;
                 }
-                self.dirty |= topic::PILL | topic::VIEW;
             }
             Act::Mixer => {
                 self.st.mixer ^= true;

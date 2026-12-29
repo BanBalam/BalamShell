@@ -741,3 +741,5 @@ Open in new window = Открыть в новом окне
 Open with Code = Открыть в Code
 Open with Visual Studio = Открыть в Visual Studio
 New desktop = Новый рабочий стол
+Lock all positions = Закрепить все позиции
+Unlock all positions = Разблокировать все позиции

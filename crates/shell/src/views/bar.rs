@@ -146,7 +146,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::AppVolume { app_id, volume } => (format!("{}: {}", st.app_name(&app_id), percent(volume)), Act::Toggle(What::Quick(Quick::Sound))),
             Pill::Downloads => {
                 let first = st.downloads.first()?;
-                (format!("{} ({})", first.title, first.source.label()), Act::Toggle(What::Widget(Island::Downloads)))
+                (format!("{} ({})", first.title, first.source.label()), Act::OpenHomeTab(Tab::Downloads))
             }
             Pill::Call => {
                 let call = st.sound.call.as_ref()?;
@@ -592,8 +592,8 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 };
                 ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
             }
-            // Show download progress bar directly on the matching app's taskbar icon when configured for Taskbar (or minimized from Notch).
-            if (st.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::BarBubble || st.downloads_minimized) && !st.downloads.is_empty() {
+            // Show download progress bar directly on the matching app's taskbar icon when configured for Taskbar.
+            if st.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::BarBubble && !st.downloads.is_empty() {
                 let low = format!("{} {}", t.id, st.app_name(&t.id)).to_ascii_lowercase();
                 let dl = st.downloads.iter().find(|d| match d.source {
                     smooth_core::activity::Source::Steam => low.contains("steam"),
@@ -1163,7 +1163,8 @@ fn downloads_compact(f: &mut Flow, st: &State, k: f32) {
     let c = f.c;
     let Some(first) = st.downloads.first() else { return };
     let frac = first.fraction().unwrap_or(0.25);
-    let label = first.percent().map(smooth_core::i18n::percent).unwrap_or_else(|| speed(first.speed_bps));
+    let pct = first.percent().map(smooth_core::i18n::percent);
+    let spd = (first.speed_bps > 1024.0).then(|| speed(first.speed_bps));
     f.gap(12.0 * k);
     let ring_s = (24.0 * k).round();
     f.add(ring_s, |ui, r| {
@@ -1171,7 +1172,16 @@ fn downloads_compact(f: &mut Flow, st: &State, k: f32) {
         ui.p.icon(g::DOWNLOAD, r, 10.0 * k, c.text);
     });
     f.gap(8.0 * k);
-    f.sized(&label, "100%", 13.0 * k, 600, c.text);
+    match (pct, spd) {
+        (Some(p), Some(s)) => {
+            f.sized(&p, "99%", 13.0 * k, 600, c.text);
+            f.gap(6.0 * k);
+            f.sized(&s, "88.8 MB/s", 12.0 * k, 500, c.dim);
+        }
+        (Some(p), None) => f.sized(&p, "99%", 13.0 * k, 600, c.text),
+        (None, Some(s)) => f.sized(&s, "88.8 MB/s", 12.5 * k, 600, c.text),
+        (None, None) => f.text(tr("Downloads"), 12.5 * k, 600, c.text),
+    }
     f.gap(14.0 * k);
 }
 

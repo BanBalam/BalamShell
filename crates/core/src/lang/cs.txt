@@ -742,3 +742,5 @@ Open in new window = Otevřít v novém okně
 Open with Code = Otevřít v Code
 Open with Visual Studio = Otevřít ve Visual Studio
 New desktop = Nová plocha
+Lock all positions = Zamknout všechny pozice
+Unlock all positions = Odemknout všechny pozice

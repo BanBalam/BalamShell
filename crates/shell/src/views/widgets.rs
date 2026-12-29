@@ -36,7 +36,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Downloads => {
                 let extra = st.downloads.len().saturating_sub(1).min(4) as f32;
                 let extra_h = if extra > 0.0 { 14.0 + extra * 48.0 } else { 0.0 };
-                (344.0, (PAD * 2.0 + 74.0 + extra_h + 44.0).min(max))
+                (344.0, (PAD * 2.0 + 84.0 + extra_h).min(max))
             }
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -53,21 +53,30 @@ fn downloads_panel(ui: &mut Ui, mut a: Rect) {
     let Some(first) = st.downloads.first() else {
         return ui.empty(a, g::DOWNLOAD, tr("Downloads"), "");
     };
-    let hero = a.cut_top(74.0);
+    let hero = a.cut_top(84.0);
     let mut row = hero;
     let ring_box = row.cut_left(52.0);
-    let frac = first.fraction().unwrap_or(0.25);
+    let frac = first.fraction().unwrap_or(0.0);
     ui.p.ring(ring_box.cx(), ring_box.cy(), 22.0, 3.6, frac, c.good, c.track);
     ui.p.icon(g::DOWNLOAD, ring_box, 16.0, c.text);
     row.cut_left(14.0);
-    ui.text(&first.title, rect(row.x, row.y + 6.0, row.w, 20.0), 14.0, 600, c.text);
+    let mut top = rect(row.x, row.y + 4.0, row.w, 20.0);
+    if let Some(pct) = first.percent() {
+        ui.right(&smooth_core::i18n::percent(pct), top.cut_right(48.0), 14.0, 700, c.text);
+    }
+    ui.text(&first.title, top, 14.0, 600, c.text);
     let detail = match first.total {
         Some(total) if total > 0 => format!("{} · {}", first.source.label(), tr("{} of {}").replacen("{}", &bytes(first.done), 1).replacen("{}", &bytes(total), 1)),
         _ => format!("{} · {}", first.source.label(), bytes(first.done)),
     };
-    ui.text(&detail, rect(row.x, row.y + 28.0, row.w, 18.0), 12.0, 400, c.dim);
-    if first.speed_bps > 1.0 {
-        ui.text(&speed(first.speed_bps), rect(row.x, row.y + 48.0, row.w, 18.0), 12.0, 600, c.accent);
+    ui.text(&detail, rect(row.x, row.y + 26.0, row.w, 18.0), 12.0, 400, c.dim);
+    if first.speed_bps > 1024.0 {
+        ui.text(&speed(first.speed_bps), rect(row.x, row.y + 46.0, row.w, 18.0), 12.0, 600, c.accent);
+    }
+    let bar = rect(row.x, row.y + 70.0, row.w, 5.0);
+    ui.p.fill(bar, 2.5, c.track);
+    if frac > 0.0 {
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * frac).max(5.0), bar.h), 2.5, c.good);
     }
     if st.downloads.len() > 1 {
         let div = a.cut_top(14.0);
@@ -75,7 +84,7 @@ fn downloads_panel(ui: &mut Ui, mut a: Rect) {
         for item in st.downloads.iter().skip(1).take(4) {
             let mut r = a.cut_top(48.0).inset(0.0, 3.0);
             let rb = r.cut_left(30.0);
-            let f = item.fraction().unwrap_or(0.25);
+            let f = item.fraction().unwrap_or(0.0);
             ui.p.ring(rb.cx(), rb.cy(), 12.0, 2.5, f, c.good, c.track);
             ui.p.icon(g::DOWNLOAD, rb, 10.5, c.dim);
             r.cut_left(10.0);
@@ -84,18 +93,10 @@ fn downloads_panel(ui: &mut Ui, mut a: Rect) {
                 ui.right(&pct_str, r.cut_right(46.0), 13.0, 600, c.text);
             }
             ui.text(&item.title, rect(r.x, r.y + 4.0, r.w, 18.0), 13.0, 600, c.text);
-            let sub = if item.speed_bps > 1.0 { format!("{} · {}", item.source.label(), speed(item.speed_bps)) } else { item.source.label().to_string() };
+            let sub = if item.speed_bps > 1024.0 { format!("{} · {}", item.source.label(), speed(item.speed_bps)) } else { item.source.label().to_string() };
             ui.text(&sub, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
         }
     }
-    a.cut_top(10.0);
-    let actions = a.cut_top(32.0).columns(2, 8.0);
-    ui.p.fill(actions[0], 10.0, c.card);
-    ui.center(tr("Open notch"), actions[0], 12.0, 500, c.text);
-    ui.spot(actions[0], tr("Open notch"), 10.0, Act::Open(What::Home));
-    ui.p.fill(actions[1], 10.0, c.card);
-    ui.center(tr("Minimize"), actions[1], 12.0, 500, c.dim);
-    ui.spot(actions[1], tr("Minimize"), 10.0, Act::MinimizeDownloads);
 }
 
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {

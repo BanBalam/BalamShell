@@ -742,3 +742,5 @@ Open in new window = Ouvrir dans une nouvelle fenêtre
 Open with Code = Ouvrir avec Code
 Open with Visual Studio = Ouvrir avec Visual Studio
 New desktop = Nouveau bureau
+Lock all positions = Verrouiller toutes les positions
+Unlock all positions = Déverrouiller toutes les positions

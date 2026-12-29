@@ -274,6 +274,19 @@ impl Bar {
             self.locked.push(island);
         }
     }
+    pub fn all_locked(&self) -> bool {
+        Island::ALL.iter().all(|i| self.locked.contains(i)) && self.locked.contains(&Island::Downloads) && self.locked.contains(&Island::Call)
+    }
+    pub fn toggle_lock_all(&mut self) {
+        if self.all_locked() {
+            self.locked.clear();
+        } else {
+            self.locked.clear();
+            self.locked.extend_from_slice(Island::ALL);
+            self.locked.push(Island::Downloads);
+            self.locked.push(Island::Call);
+        }
+    }
     pub fn reset_island(&mut self, island: Island) {
         self.places.remove(&island);
         self.locked.retain(|i| *i != island);
@@ -689,5 +702,10 @@ mod tests {
         l.bar.places.insert(Island::Pill, IslandPlace { edge: Edge::Top, x: 0.8 });
         l.bar.reset_island(Island::Pill);
         assert!(l.bar.places.is_empty() && l.bar.locked.is_empty());
+        assert!(!l.bar.all_locked());
+        l.bar.toggle_lock_all();
+        assert!(l.bar.all_locked());
+        l.bar.toggle_lock_all();
+        assert!(!l.bar.all_locked() && l.bar.locked.is_empty());
     }
 }

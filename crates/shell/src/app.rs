@@ -1115,11 +1115,8 @@ impl App {
                 if st.downloads != list {
                     let empty = list.is_empty();
                     st.downloads = list;
-                    if empty {
-                        st.downloads_minimized = false;
-                        if self.panel() == Some(&What::Widget(Island::Downloads)) {
-                            self.close(false);
-                        }
+                    if empty && self.panel() == Some(&What::Widget(Island::Downloads)) {
+                        self.close(false);
                     }
                     self.dirty |= topic::PILL | topic::VIEW;
                 }
@@ -2196,7 +2193,9 @@ impl App {
         self.st.now = util::local_now();
         if crate::layout::notch_active(&self.st) {
             let h = &self.st.cfg.home;
-            if h.timer && (self.st.timer.is_some() || self.st.stopwatch.is_some()) {
+            if !self.st.downloads.is_empty() && self.st.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Notch {
+                self.st.tab = Tab::Downloads;
+            } else if h.timer && (self.st.timer.is_some() || self.st.stopwatch.is_some()) {
                 self.st.tab = Tab::Timer;
             } else if h.media && self.st.track.is_some() {
                 self.st.tab = Tab::Media;

@@ -744,3 +744,5 @@ Open in new window = Yeni pencerede aç
 Open with Code = Code ile aç
 Open with Visual Studio = Visual Studio ile aç
 New desktop = Yeni masaüstü
+Lock all positions = Tüm konumları sabitle
+Unlock all positions = Tüm konumların kilidini aç

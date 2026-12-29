@@ -1,5 +1,5 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{degrees, greeting, music_color, sky_glyph, volume_glyph};
+use super::bar::{degrees, greeting, music_color, sky_glyph, speed, volume_glyph};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
@@ -17,13 +17,13 @@ const LIST: f32 = 186.0;
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
     if crate::layout::notch_active(st) {
-        [(h.media, Tab::Media), (h.timer, Tab::Timer), (h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes), (h.calendar, Tab::Calendar)]
+        [(h.media, Tab::Media), (h.timer, Tab::Timer), (true, Tab::Downloads), (h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes), (h.calendar, Tab::Calendar)]
             .into_iter()
             .filter(|t| t.0)
             .map(|t| t.1)
             .collect()
     } else {
-        [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+        [(!st.downloads.is_empty(), Tab::Downloads), (h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
     }
 }
 /// The tab on show; the chosen one may have been switched off.
@@ -35,6 +35,7 @@ fn tab_meta(t: Tab) -> (char, &'static str) {
     match t {
         Tab::Media => (g::MUSIC, tr("Music")),
         Tab::Timer => (g::TIMER, tr("Timer")),
+        Tab::Downloads => (g::DOWNLOAD, tr("Downloads")),
         Tab::Stash => (g::STASH, tr("Stash")),
         Tab::Todo => (g::TODO, tr("To do")),
         Tab::Notes => (g::BELL, tr("Notifications")),
@@ -65,6 +66,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let h = match tab(st) {
             Some(Tab::Media) => 222.0 + collapse_h,
             Some(Tab::Timer) => 194.0 + collapse_h,
+            Some(Tab::Downloads) => 222.0 + collapse_h,
             Some(Tab::Stash | Tab::Todo) => 266.0 + collapse_h,
             Some(Tab::Notes) => 270.0 + collapse_h,
             Some(Tab::Calendar) => {
@@ -131,6 +133,7 @@ pub fn draw(ui: &mut Ui) {
             .into_iter()
             .map(|t| {
                 let (name, n) = match t {
+                    Tab::Downloads => (tr("Downloads"), st.downloads.len()),
                     Tab::Stash => (tr("Stash"), 0),
                     Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
                     Tab::Notes => (tr("Notifications"), st.unread()),
@@ -173,6 +176,7 @@ pub fn draw(ui: &mut Ui) {
                     let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
                     ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
                 }
+                Tab::Downloads => ui.empty(list, g::DOWNLOAD, tr("Downloads"), tr("Nothing here yet")),
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
                 Tab::Media | Tab::Timer | Tab::Calendar => {}
             }
@@ -251,6 +255,7 @@ fn draw_notch(ui: &mut Ui) {
             };
             ui.p.icon(gl, r, 14.0, fg);
             let badge = match t {
+                Tab::Downloads if !on && !st.downloads.is_empty() => Some(c.good),
                 Tab::Notes if !on && st.unread() > 0 => Some(c.accent),
                 Tab::Timer if !on && (st.timer.is_some() || st.stopwatch.is_some()) => Some(c.warn),
                 Tab::Media if !on && st.track.as_ref().is_some_and(|m| m.playing) => Some(c.accent),
@@ -273,6 +278,7 @@ fn draw_notch(ui: &mut Ui) {
     match active {
         Some(Tab::Media) => notch_media(ui, a),
         Some(Tab::Timer) => notch_timer(ui, a),
+        Some(Tab::Downloads) => notch_downloads(ui, a),
         Some(Tab::Stash | Tab::Todo | Tab::Notes) => notch_list(ui, a, active.unwrap()),
         Some(Tab::Calendar) => notch_calendar(ui, a),
         None => {
@@ -458,6 +464,65 @@ fn notch_timer(ui: &mut Ui, r: Rect) {
         row.cut_left(8.0);
     }
     ui.button(row.cut_right(124.0), Some(g::TIMER), "Stopwatch", Kind::Normal, Act::StopwatchStart);
+}
+
+fn notch_downloads(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.card(r);
+    let mut a = r.inset(14.0, 12.0);
+    let Some(first) = st.downloads.first() else {
+        return ui.empty(a, g::DOWNLOAD, tr("Downloads"), tr("Nothing here yet"));
+    };
+    let mut hero = a.cut_top(80.0);
+    let ring = hero.cut_left(52.0);
+    let frac = first.fraction().unwrap_or(0.0);
+    ui.p.ring(ring.cx(), ring.cy(), 22.0, 3.8, frac, c.good, c.track);
+    ui.p.icon(g::DOWNLOAD, ring, 16.0, c.text);
+    hero.cut_left(14.0);
+
+    let mut top = hero.cut_top(22.0);
+    if let Some(pct) = first.percent() {
+        ui.right(&smooth_core::i18n::percent(pct), top.cut_right(54.0), 15.0, 700, c.text);
+    }
+    ui.text(&first.title, top, 14.5, 600, c.text);
+
+    let mut meta = hero.cut_top(20.0);
+    if first.speed_bps > 1024.0 {
+        let spd = speed(first.speed_bps);
+        let sw = ui.p.measure(&spd, 12.5, 600) + 6.0;
+        ui.right(&spd, meta.cut_right(sw), 12.5, 600, c.accent);
+    }
+    let detail = match first.total {
+        Some(total) if total > 0 => format!("{} · {}", first.source.label(), tr("{} of {}").replacen("{}", &bytes(first.done), 1).replacen("{}", &bytes(total), 1)),
+        _ => format!("{} · {}", first.source.label(), bytes(first.done)),
+    };
+    ui.text(&detail, meta, 12.0, 400, c.dim);
+
+    hero.cut_top(10.0);
+    let bar = rect(hero.x, hero.y, hero.w, 6.0);
+    ui.p.fill(bar, 3.0, c.track);
+    if frac > 0.0 {
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * frac).max(6.0), bar.h), 3.0, c.good);
+    }
+
+    if st.downloads.len() > 1 {
+        let div = a.cut_top(12.0);
+        ui.p.fill(rect(div.x, div.cy() - 0.5, div.w, 1.0), 0.0, c.line);
+        for item in st.downloads.iter().skip(1).take(2) {
+            let mut row = a.cut_top(38.0).inset(0.0, 2.0);
+            let rb = row.cut_left(26.0);
+            let f = item.fraction().unwrap_or(0.0);
+            ui.p.ring(rb.cx(), rb.cy(), 10.0, 2.4, f, c.good, c.track);
+            ui.p.icon(g::DOWNLOAD, rb, 9.5, c.dim);
+            row.cut_left(10.0);
+            if let Some(pct) = item.percent() {
+                ui.right(&smooth_core::i18n::percent(pct), row.cut_right(46.0), 12.5, 600, c.text);
+            }
+            ui.text(&item.title, rect(row.x, row.y + 1.0, row.w, 17.0), 12.5, 600, c.text);
+            let sub = if item.speed_bps > 1024.0 { format!("{} · {}", item.source.label(), speed(item.speed_bps)) } else { item.source.label().to_string() };
+            ui.text(&sub, rect(row.x, row.y + 18.0, row.w, 15.0), 11.0, 400, c.dim);
+        }
+    }
 }
 
 fn notch_list(ui: &mut Ui, mut list: Rect, on: Tab) {
@@ -720,6 +785,7 @@ fn timer(ui: &mut Ui, r: Rect) {
 
 fn rows(st: &State, t: Tab) -> usize {
     match t {
+        Tab::Downloads => st.downloads.len(),
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.todos.len(),
         Tab::Notes => st.notes.len(),
@@ -728,6 +794,7 @@ fn rows(st: &State, t: Tab) -> usize {
 }
 fn row_height(t: Tab) -> f32 {
     match t {
+        Tab::Downloads => 56.0,
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
         Tab::Notes => 62.0,
@@ -750,6 +817,37 @@ pub fn body(ui: &mut Ui) {
     let mut a = ui.p.area();
     let h = row_height(t);
     match t {
+        Tab::Downloads => {
+            for item in &st.downloads {
+                let mut r = a.cut_top(h).inset(4.0, 4.0);
+                let rb = r.cut_left(34.0);
+                let frac = item.fraction().unwrap_or(0.0);
+                ui.p.ring(rb.cx(), rb.cy(), 13.0, 2.8, frac, c.good, c.track);
+                ui.p.icon(g::DOWNLOAD, rb, 11.0, c.text);
+                r.cut_left(10.0);
+                let mut top = r.cut_top(20.0);
+                if let Some(pct) = item.percent() {
+                    ui.right(&smooth_core::i18n::percent(pct), top.cut_right(46.0), 13.0, 600, c.text);
+                }
+                ui.text(&item.title, top, 13.0, 600, c.text);
+                let mut sub = r.cut_top(16.0);
+                if item.speed_bps > 1024.0 {
+                    let spd = speed(item.speed_bps);
+                    let sw = ui.p.measure(&spd, 11.5, 600) + 4.0;
+                    ui.right(&spd, sub.cut_right(sw), 11.5, 600, c.accent);
+                }
+                let detail = match item.total {
+                    Some(total) if total > 0 => format!("{} · {}", item.source.label(), tr("{} of {}").replacen("{}", &bytes(item.done), 1).replacen("{}", &bytes(total), 1)),
+                    _ => format!("{} · {}", item.source.label(), bytes(item.done)),
+                };
+                ui.text(&detail, sub, 11.5, 400, c.dim);
+                let bar = rect(r.x, r.bottom() - 4.0, r.w, 4.0);
+                ui.p.fill(bar, 2.0, c.track);
+                if frac > 0.0 {
+                    ui.p.fill(rect(bar.x, bar.y, (bar.w * frac).max(4.0), bar.h), 2.0, c.good);
+                }
+            }
+        }
         Tab::Stash => {
             for i in &st.stash.items {
                 let mut r = a.cut_top(h);

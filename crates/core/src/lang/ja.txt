@@ -744,3 +744,5 @@ Open in new window = 新しいウィンドウで開く
 Open with Code = Code で開く
 Open with Visual Studio = Visual Studio で開く
 New desktop = 新しいデスクトップ
+Lock all positions = すべての位置を固定
+Unlock all positions = すべての位置固定を解除

@@ -742,3 +742,5 @@ Open in new window = Megnyitás új ablakban
 Open with Code = Megnyitás Code-dal
 Open with Visual Studio = Megnyitás Visual Studióval
 New desktop = Új asztal
+Lock all positions = Összes pozíció zárolása
+Unlock all positions = Összes pozíció feloldása

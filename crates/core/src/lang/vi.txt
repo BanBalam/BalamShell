@@ -745,3 +745,5 @@ Open in new window = Mở trong cửa sổ mới
 Open with Code = Mở bằng Code
 Open with Visual Studio = Mở bằng Visual Studio
 New desktop = Màn hình nền mới
+Lock all positions = Khóa tất cả vị trí
+Unlock all positions = Mở khóa tất cả vị trí

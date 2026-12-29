@@ -117,7 +117,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             if let Some(isl) = *island {
                 let locked = st.cfg.bar.locked.contains(&isl);
+                let all_locked = st.cfg.bar.all_locked();
                 v.push(i(if locked { g::UNPIN } else { g::PIN }, if locked { tr("Unlock position") } else { tr("Lock position") }, Act::Set(std::rc::Rc::new(move |c| c.bar.toggle_lock(isl)))));
+                v.push(i(
+                    if all_locked { g::UNPIN } else { g::PIN },
+                    if all_locked { tr("Unlock all positions") } else { tr("Lock all positions") },
+                    Act::Set(std::rc::Rc::new(|c| c.bar.toggle_lock_all())),
+                ));
                 v.push(i(g::RESTART, tr("Reset position"), Act::Set(std::rc::Rc::new(move |c| c.bar.reset_island(isl)))));
                 v.push(None);
             }
@@ -135,11 +141,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::Clock => {
             let isl = smooth_core::config::Island::Status;
             let locked = st.cfg.bar.locked.contains(&isl);
+            let all_locked = st.cfg.bar.all_locked();
             vec![
                 i(g::CLOCK, tr("Date and time"), Act::Url("ms-settings:dateandtime".into())),
                 i(g::BELL, tr("Notifications"), Act::Url("ms-settings:notifications".into())),
                 None,
                 i(if locked { g::UNPIN } else { g::PIN }, if locked { tr("Unlock position") } else { tr("Lock position") }, Act::Set(std::rc::Rc::new(move |c| c.bar.toggle_lock(isl)))),
+                i(if all_locked { g::UNPIN } else { g::PIN }, if all_locked { tr("Unlock all positions") } else { tr("Lock all positions") }, Act::Set(std::rc::Rc::new(|c| c.bar.toggle_lock_all()))),
                 i(g::RESTART, tr("Reset position"), Act::Set(std::rc::Rc::new(move |c| c.bar.reset_island(isl)))),
             ]
         }

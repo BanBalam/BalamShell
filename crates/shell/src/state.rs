@@ -105,6 +105,7 @@ impl Page {
 pub enum Tab {
     Media,
     Timer,
+    Downloads,
     #[default]
     Stash,
     Todo,
@@ -238,8 +239,8 @@ pub enum Act {
     CallHangUp,
     DiscordConnect,
     DiscordDisconnect,
-    /// Minimizes active downloads out of the notch so the user can keep using the notch normally.
-    MinimizeDownloads,
+    /// Opens the Notch / Home panel directly on a specific tab (toggles closed if already on it).
+    OpenHomeTab(Tab),
     Mixer,
     Mute,
     MuteApp(String, bool),
@@ -507,8 +508,6 @@ pub struct State {
     pub volume_until: Option<Instant>,
     pub app_volume: Option<AppVolume>,
     pub downloads: Vec<smooth_core::activity::Transfer>,
-    /// True when the user minimized active downloads out of the notch to keep using it normally.
-    pub downloads_minimized: bool,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -609,7 +608,6 @@ impl State {
             volume_until: None,
             app_volume: None,
             downloads: vec![],
-            downloads_minimized: false,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -748,7 +746,7 @@ impl State {
             Pill::Code
         } else if self.cfg.bar.call_island == smooth_core::config::ReactivePlacement::Notch && self.sound.call.is_some() {
             Pill::Call
-        } else if self.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Notch && !self.downloads.is_empty() && !self.downloads_minimized {
+        } else if self.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Notch && !self.downloads.is_empty() {
             Pill::Downloads
         } else if self.timer.is_some() {
             Pill::Timer
