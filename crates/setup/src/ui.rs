@@ -6,7 +6,7 @@ use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::{rect, tokens, Rect};
 
 pub const W: f32 = 580.0;
-pub const H: f32 = 508.0;
+pub const H: f32 = 562.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -33,6 +33,7 @@ pub enum Action {
     ToggleTrueShell,
     ToggleShortcut,
     ToggleBalamFiles,
+    ToggleDietHeavyServices,
     ToggleDietWidgets,
     ToggleDietCrossDevice,
     ToggleStartup(usize),
@@ -106,17 +107,21 @@ fn paint_welcome(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
     let (c, es) = (st.pal, st.es);
     let title = if st.existing { t(es, "Balam Shell is already installed", "Balam Shell ya está instalado") } else { t(es, "Welcome to Balam Shell", "Bienvenido a Balam Shell") };
     let sub = if st.existing {
-        t(es, "Update cleanly while keeping your config.toml, repair files, or uninstall.", "Actualiza conservando tu config.toml, repara los archivos o desinstala.")
+        t(
+            es,
+            "Update smoothly without losing your personal preferences, repair missing files, or uninstall completely.",
+            "Actualiza sin perder tus preferencias personales, repara archivos si algo falla o desinstala por completo.",
+        )
     } else {
         t(
             es,
-            "Native Liquid Glass shell, Balam Files, and resilient boot supervisor for Windows 11. Installs per-user without admin elevation.",
-            "Shell nativo Liquid Glass, Balam Files y supervisor de arranque resiliente para Windows 11. Se instala para tu usuario sin permisos de administrador.",
+            "A faster, cleaner desktop and file explorer for Windows 11. Asks for admin permission once so heavy Windows parts stay off after restart.",
+            "Un escritorio y explorador mucho más rápidos para Windows 11. Pide permiso de administrador una vez para ahorrar memoria desde el reinicio.",
         )
     };
     p.text(title, a.cut_top(34.0), TextStyle { size: 22.0, weight: 600, align: Align::Left, color: c.text, wrap: false });
     a.cut_top(6.0);
-    p.text(sub, a.cut_top(44.0), TextStyle { size: 13.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+    p.text(sub, a.cut_top(48.0), TextStyle { size: 13.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
     a.cut_top(12.0);
 
     // Info card.
@@ -125,9 +130,9 @@ fn paint_welcome(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
     p.stroke(card, tokens::RADIUS_MD, 1.0, c.line);
     let mut inner = card.inset(16.0, 13.0);
     for (label, val) in [
-        (t(es, "Location", "Ubicación"), r"%LOCALAPPDATA%\Programs\BalamShell\"),
-        (t(es, "Included", "Incluye"), "balam-shell · balam-boot · balam-files · BalamRescue.cmd"),
-        (t(es, "Integrity", "Integridad"), t(es, "SHA-256 verified · zero UPX packers · 100% reversible", "Verificado con SHA-256 · sin packers UPX · 100% reversible")),
+        (t(es, "Install folder", "Carpeta"), t(es, "Your Windows user folder (Programs\\BalamShell)", "Tu carpeta de usuario (Programs\\BalamShell)")),
+        (t(es, "What you get", "Incluye"), t(es, "New desktop & dock · Fast File Explorer · Safe startup · Rescue tool", "Nuevo escritorio y barra · Explorador rápido · Inicio seguro · Rescate")),
+        (t(es, "Safety", "Seguridad"), t(es, "Automatic backup · Antivirus untouched · 100% reversible", "Respaldo automático · Antivirus intacto · 100% reversible")),
     ] {
         let mut row = inner.cut_top(28.0);
         p.text(label, row.cut_left(104.0), TextStyle { size: 12.0, weight: 600, align: Align::Left, color: c.dim, wrap: false });
@@ -157,26 +162,26 @@ fn paint_options(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
 
     let items = [
         (
-            t(es, "Start with Windows", "Iniciar con Windows"),
-            t(es, "Launch Balam Shell automatically at sign-in", "Inicia Balam Shell automáticamente al iniciar sesión"),
+            t(es, "Start automatically with Windows", "Abrir automáticamente al encender"),
+            t(es, "Balam Shell opens as soon as you sign in to your PC", "Balam Shell se abre solo cada vez que inicias sesión en tu PC"),
             st.opts.start_with_windows,
             Action::ToggleStartWindows,
         ),
         (
-            t(es, "True Shell mode (balam-boot)", "Modo True Shell (balam-boot)"),
-            t(es, "Off = Safe Mode over Explorer (recommended); On = Explorer-free boot", "Apagado = Modo Seguro sobre Explorer (recomendado); Encendido = sin Explorer"),
+            t(es, "Replace the default Windows desktop (Recommended)", "Reemplazar el escritorio antiguo de Windows (Recomendado)"),
+            t(es, "Maximum RAM savings after restart; off runs over classic Windows", "Ahorra mucha memoria al reiniciar; apagado corre encima de Windows"),
             st.opts.true_shell,
             Action::ToggleTrueShell,
         ),
         (
-            t(es, "Start Menu shortcut", "Acceso directo en Menú Inicio"),
-            t(es, "Adds Balam Shell to Windows Start Menu", "Añade Balam Shell al Menú Inicio de Windows"),
+            t(es, "Add shortcut to Start Menu", "Crear acceso directo en el Menú Inicio"),
+            t(es, "Makes it easy to open or find Balam Shell anytime", "Te permite encontrar y abrir Balam Shell fácilmente cuando quieras"),
             st.opts.start_menu_shortcut,
             Action::ToggleShortcut,
         ),
         (
-            t(es, "Use Balam Files on Win+E", "Usar Balam Files con Win+E"),
-            t(es, "Replace File Explorer shortcut with ultralight Balam Files", "Reemplaza el atajo del Explorador con Balam Files ultraligero"),
+            t(es, "Use Balam Files as your File Explorer", "Usar Balam Files como tu explorador de archivos"),
+            t(es, "Opens folders and Win+E with Balam's fast explorer instead of the heavy Windows one", "Abre carpetas y Win+E con el explorador ligero de Balam en lugar del antiguo"),
             st.opts.balam_files_win_e,
             Action::ToggleBalamFiles,
         ),
@@ -210,14 +215,14 @@ fn paint_options(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
 
 fn paint_startup_diet(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut Vec<(Rect, Action)>) {
     let (c, es) = (st.pal, st.es);
-    p.text(t(es, "Startup & Performance", "Inicio y rendimiento"), a.cut_top(28.0), TextStyle { size: 20.0, weight: 600, align: Align::Left, color: c.text, wrap: false });
+    p.text(t(es, "Startup & Memory Savings", "Inicio y ahorro de memoria"), a.cut_top(28.0), TextStyle { size: 20.0, weight: 600, align: Align::Left, color: c.text, wrap: false });
     a.cut_top(4.0);
     p.text(
-        t(es, "Mirrors your Windows Startup apps by default. Toggle what to keep or trim:", "Copia exactamente tus apps de inicio de Windows por defecto. Elige qué dejar o quitar:"),
+        t(es, "Matches your current Windows startup apps. Uncheck any you don't want on boot:", "Mantiene exactamente tus apps actuales de inicio. Desmarca las que no necesites:"),
         a.cut_top(20.0),
         TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: false },
     );
-    a.cut_top(8.0);
+    a.cut_top(6.0);
 
     // Windows startup apps (paginated 4 per page so window stays clean and crisp).
     const PER_PAGE: usize = 4;
@@ -271,28 +276,34 @@ fn paint_startup_diet(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: 
         }
     }
 
-    a.cut_top(8.0);
-    // Optional System Diet toggles (100% reversible).
+    a.cut_top(6.0);
+    // Optional 100% reversible memory-saving switches in plain, non-technical language.
     for (title, sub, on, act) in [
         (
-            t(es, "Disable Windows Widgets (optional)", "Desactivar Widgets de Windows (opcional)"),
-            t(es, "Frees ~275 MB of WebView2 RAM · 100% reversible", "Libera ~275 MB de RAM de WebView2 · 100% reversible"),
+            t(es, "Turn off heavy Windows parts that Balam replaces", "Apagar servicios pesados que Balam ya reemplaza"),
+            t(es, "Stops old Windows search & hidden background tasks (up to 4 GB RAM). Antivirus safe.", "Apaga el buscador viejo y procesos ocultos (hasta 4 GB RAM). Antivirus intacto."),
+            st.opts.diet_heavy_services,
+            Action::ToggleDietHeavyServices,
+        ),
+        (
+            t(es, "Turn off Windows News & Widgets panel", "Quitar el panel de noticias y widgets de Windows"),
+            t(es, "Saves memory by stopping hidden widget windows you don't use · 100% reversible", "Ahorra memoria quitando ventanas ocultas de widgets que no usas · 100% reversible"),
             st.opts.diet_widgets,
             Action::ToggleDietWidgets,
         ),
         (
-            t(es, "Disable CrossDevice & Edge AutoLaunch (optional)", "Desactivar CrossDevice y Edge AutoLaunch (opcional)"),
-            t(es, "Stops background phone-link & Edge preload · 100% reversible", "Detiene precarga de Edge y CrossDevice · 100% reversible"),
+            t(es, "Stop Windows apps from preloading in the background", "Evitar que programas de Windows se abran solos en segundo plano"),
+            t(es, "Stops Edge and phone background helpers from using RAM before you open them", "Impide que Edge y funciones en segundo plano consuman memoria sin que los abras"),
             st.opts.diet_cross_device,
             Action::ToggleDietCrossDevice,
         ),
     ] {
-        let r = a.cut_top(48.0).inset(0.0, 2.0);
+        let r = a.cut_top(46.0).inset(0.0, 2.0);
         p.fill(r, tokens::RADIUS_SM, if st.hover == Some(act) { c.track } else { c.card });
         p.stroke(r, tokens::RADIUS_SM, 1.0, c.line);
         let q = r.inset(12.0, 0.0);
-        p.text(title, rect(q.x, q.y + 4.0, q.w - 56.0, 18.0), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: c.text, wrap: false });
-        p.text(sub, rect(q.x, q.y + 22.0, q.w - 56.0, 16.0), TextStyle { size: 11.0, weight: 400, align: Align::Left, color: c.dim, wrap: false });
+        p.text(title, rect(q.x, q.y + 4.0, q.w - 56.0, 17.0), TextStyle { size: 12.2, weight: 600, align: Align::Left, color: c.text, wrap: false });
+        p.text(sub, rect(q.x, q.y + 21.0, q.w - 56.0, 16.0), TextStyle { size: 10.8, weight: 400, align: Align::Left, color: c.dim, wrap: false });
         let sw = rect(q.right() - 38.0, q.cy() - 10.0, 38.0, 20.0);
         p.fill(sw, 10.0, if on { c.accent } else { c.track });
         let kx = if on { sw.right() - 10.0 } else { sw.x + 10.0 };
@@ -342,9 +353,13 @@ fn paint_done(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut Vec
         p.text(msg, a.cut_top(32.0), TextStyle { size: 21.0, weight: 600, align: Align::Center, color: c.text, wrap: false });
         a.cut_top(6.0);
         let sub = if st.uninstalled {
-            t(es, "Windows Explorer and all original shell defaults have been restored.", "El Explorador de Windows y la configuración original se restauraron.")
+            t(es, "Your classic Windows desktop, File Explorer, and original settings are all back.", "Tu escritorio clásico de Windows, el Explorador y tu configuración original están de vuelta.")
         } else {
-            t(es, "All binaries passed SHA-256 verification and BalamRescue.cmd is in place.", "Todos los binarios pasaron la verificación SHA-256 y BalamRescue.cmd está listo.")
+            t(
+                es,
+                "Everything is installed and backed up. Restart your PC when convenient to enjoy full memory savings.",
+                "Todo quedó instalado y respaldado. Reinicia tu PC cuando quieras para disfrutar el máximo ahorro de memoria.",
+            )
         };
         p.text(sub, a.cut_top(42.0), TextStyle { size: 13.0, weight: 400, align: Align::Center, color: c.dim, wrap: true });
         if !st.uninstalled {
@@ -373,8 +388,8 @@ fn paint_uninstall(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mu
     p.text(
         t(
             es,
-            "This will run balam-boot --restore-all to restore Windows Explorer, window animations, and any System Diet changes from balam-backup.json, then remove the installed binaries.",
-            "Esto ejecutará balam-boot --restore-all para restaurar el Explorador de Windows, las animaciones y cualquier cambio de System Diet desde balam-backup.json, y eliminará los binarios.",
+            "This will bring back the original Windows desktop, File Explorer, animations, and every Windows service that was turned off, then remove Balam Shell cleanly.",
+            "Esto devolverá el escritorio original de Windows, el Explorador clásico, las animaciones y todos los servicios de Windows que se apagaron, y luego eliminará Balam Shell.",
         ),
         a.cut_top(66.0),
         TextStyle { size: 13.0, weight: 400, align: Align::Left, color: c.dim, wrap: true },
@@ -387,12 +402,12 @@ fn paint_uninstall(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mu
     p.stroke(r, tokens::RADIUS_SM, 1.0, c.line);
     let q = r.inset(14.0, 0.0);
     p.text(
-        t(es, "Keep my settings (config.toml)", "Conservar mi configuración (config.toml)"),
+        t(es, "Keep my personal settings", "Conservar mi configuración personal"),
         rect(q.x, q.y + 10.0, q.w - 60.0, 19.0),
         TextStyle { size: 13.0, weight: 600, align: Align::Left, color: c.text, wrap: false },
     );
     p.text(
-        t(es, "Keeps your pins, theme, and preferences if you reinstall later", "Conserva tus pines, tema y preferencias si vuelves a instalar"),
+        t(es, "Saves your pinned apps, theme, and colors in case you reinstall later", "Guarda tus apps ancladas, tema y colores por si vuelves a instalarlo"),
         rect(q.x, q.y + 30.0, q.w - 60.0, 17.0),
         TextStyle { size: 11.5, weight: 400, align: Align::Left, color: c.dim, wrap: false },
     );
@@ -433,11 +448,11 @@ fn paint_rescue_banner(p: &mut Painter, c: Palette, es: bool, r: Rect, emphasize
 
     let text_x = r.x + 56.0;
     let text_w = r.w - 68.0;
-    let heading = t(es, "EMERGENCY EXPLORER RECOVERY", "RESCATE DE EMERGENCIA (EXPLORER)");
+    let heading = t(es, "EMERGENCY WINDOWS RECOVERY", "RESCATE DE EMERGENCIA DE WINDOWS");
     let body = t(
         es,
-        "Hold SHIFT at sign-in to launch Windows Explorer directly, or run BalamRescue.cmd (Ctrl+Shift+Esc → Run new task).",
-        "Mantén SHIFT al iniciar sesión para abrir Explorer directo, o ejecuta BalamRescue.cmd (Ctrl+Shift+Esc → Nueva tarea).",
+        "If you ever need classic Windows back: hold SHIFT when signing in, or press Ctrl+Shift+Esc → Run new task → BalamRescue.cmd.",
+        "Si alguna vez necesitas volver al Windows clásico: mantén SHIFT al iniciar sesión, o pulsa Ctrl+Shift+Esc → Nueva tarea → BalamRescue.cmd.",
     );
     p.text(heading, rect(text_x, r.y + pad_y, text_w, 19.0), TextStyle { size: if compact { 12.5 } else { 13.5 }, weight: 700, align: Align::Left, color: warn, wrap: false });
     p.text(body, rect(text_x, r.y + pad_y + 20.0, text_w, r.h - pad_y * 2.0 - 20.0), TextStyle { size: if compact { 12.0 } else { 13.0 }, weight: 600, align: Align::Left, color: c.text, wrap: true });

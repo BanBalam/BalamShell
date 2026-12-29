@@ -753,3 +753,7 @@ Stops PC Manager background service (~120 MB, requires admin) = PC Manager arka 
 Stops WorkloadsSessionHost background AI processes (saves up to 3.5 GB, requires admin) = WorkloadsSessionHost arka plan yapay zeka işlemlerini durdurur (3,5 GB'a kadar tasarruf, yönetici gerekir)
 Tiles = Döşemeler
 Windows AI Host updated = Windows AI Host güncellendi
+Update channel = Güncelleme kanalı
+Stable receives official releases; Staging gets test builds before release = Kararlı resmi sürümleri alır; Staging yayın öncesi test derlemelerini alır
+Stable = Kararlı
+Staging (Test) = Staging (Test)

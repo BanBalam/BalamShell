@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-changed=../shell/res");
+    println!("cargo:rerun-if-changed=res");
     println!("cargo:rerun-if-env-changed=BALAM_SETUP_PAYLOAD");
     println!("cargo:rustc-check-cfg=cfg(has_embedded_payload)");
 
@@ -22,9 +23,15 @@ fn main() {
         std::fs::write(&dst, b"").expect("write empty placeholder payload");
     }
 
+    // Embed `requireAdministrator` only in release/bundled installer builds so `cargo test`
+    // and offscreen `--render` run cleanly without UAC elevation, while `BalamShell-Setup-x64.exe`
+    // always prompts for administrator permission to disable heavy Windows services cleanly.
+    let is_release_installer = std::env::var("PROFILE").as_deref() == Ok("release") || std::env::var_os("BALAM_SETUP_PAYLOAD").is_some();
+    let manifest = if is_release_installer { "res/setup.manifest" } else { "../shell/res/balam.manifest" };
+
     let mut r = winresource::WindowsResource::new();
     r.set_icon("../shell/res/balam.ico")
-        .set_manifest_file("../shell/res/balam.manifest")
+        .set_manifest_file(manifest)
         .set("ProductName", "Balam Shell Setup")
         .set("FileDescription", "Balam Shell — Liquid Glass Installer for Windows 11")
         .set("CompanyName", "BanBalam")

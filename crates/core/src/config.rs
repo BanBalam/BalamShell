@@ -70,6 +70,10 @@ choice!(
     /// Where a reactive activity indicator appears (100% hidden when idle).
     ReactivePlacement { Notch, BarBubble, Off }
 );
+choice!(
+    /// GitHub release update channel: Stable (`vX.Y.Z` releases) or Staging (rolling test builds from `staging` branch).
+    UpdateChannel { Stable, Staging }
+);
 
 impl Size {
     pub fn factor(self) -> f32 {
@@ -184,6 +188,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// Release channel (`stable` or `staging` for testing builds).
+    pub update_channel: UpdateChannel,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -406,6 +412,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: false,
+            update_channel: UpdateChannel::Stable,
         }
     }
 }

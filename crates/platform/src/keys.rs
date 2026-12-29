@@ -284,14 +284,14 @@ impl Machine {
             if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
-                    0xBE if on.emoji && !self.shift => Some(Key::Emoji),
+                    0xBE | 0xBA if on.emoji && !self.shift => Some(Key::Emoji),
                     0x45 if on.files && !self.shift => Some(Key::Files),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
                     0x4E if on.notes && !self.shift => Some(Key::Notifications),
-                    // Win+Shift+S is a screenshot and stays with Windows.
+                    // Win+Shift+S is a screenshot and stays with Windows (or native() in True Shell Mode).
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
                 };
@@ -318,9 +318,9 @@ impl Machine {
 /// The shortcuts of Windows that the shell can carry out by itself.
 fn native(v: VIRTUAL_KEY, shift: bool) -> bool {
     if shift {
-        v == VK_S
+        matches!(v, VK_S | VK_M | VK_LEFT | VK_RIGHT)
     } else {
-        matches!(v, VK_D | VK_E | VK_G | VK_I | VK_L | VK_M | VK_P | VK_R | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
+        matches!(v, VK_D | VK_E | VK_G | VK_I | VK_K | VK_L | VK_M | VK_P | VK_R | VK_U | VK_X | VK_TAB | VK_HOME | VK_PAUSE | VK_SNAPSHOT | VK_OEM_COMMA | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
     }
 }
 

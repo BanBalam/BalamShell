@@ -5,7 +5,7 @@ use crate::ui::{self, ActiveEdit, ContextMenuState, UiState};
 use smooth_compose::{Gfx, Painter};
 use smooth_core::color::{rgb, Color, GlassFinish, Palette};
 use smooth_core::edit::TextBox;
-use smooth_core::files_model::{FileEntry, SortColumn, SortDir, StaticVerb, TabManager, ViewMode};
+use smooth_core::files_model::{FileEntry, SortColumn, SortDir, TabManager, ViewMode};
 use smooth_core::{rect, tokens, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
@@ -179,15 +179,13 @@ pub fn run(args: &[String]) -> Result<()> {
                     let menu = ContextMenuState {
                         x: 470.0,
                         y: 196.0,
+                        current_dir: tabs.current().path.clone(),
                         target_path: Some(entries[4].path.clone()),
                         target_is_dir: false,
                         is_pinned: false,
                         is_zip: true,
-                        verbs: vec![
-                            StaticVerb { key_name: "VSCode".into(), label: "Open with Code".into(), command: "code.exe \"%1\"".into(), icon: None },
-                            StaticVerb { key_name: "WT".into(), label: "Open in Terminal".into(), command: "wt.exe -d \"%V\"".into(), icon: None },
-                        ],
                         shell_new: vec![],
+                        new_icons: HashMap::new(),
                     };
                     let (mw, mh, _) = ui::menu_layout(&menu);
                     let mr = rect(menu.x, menu.y, mw, mh);

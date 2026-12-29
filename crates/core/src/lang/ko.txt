@@ -752,3 +752,7 @@ Stops PC Manager background service (~120 MB, requires admin) = PC Manager 백�
 Stops WorkloadsSessionHost background AI processes (saves up to 3.5 GB, requires admin) = WorkloadsSessionHost 백그라운드 AI 프로세스를 중지합니다 (최대 3.5 GB 절약, 관리자 권한 필요)
 Tiles = 타일
 Windows AI Host updated = Windows AI Host가 업데이트됨
+Update channel = 업데이트 채널
+Stable receives official releases; Staging gets test builds before release = 안정 버전은 공식 릴리스를 받고, Staging은 출시 전 테스트 빌드를 받습니다
+Stable = 안정
+Staging (Test) = Staging (테스트)

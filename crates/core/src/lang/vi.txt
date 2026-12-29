@@ -754,3 +754,7 @@ Stops PC Manager background service (~120 MB, requires admin) = Dừng dịch v�
 Stops WorkloadsSessionHost background AI processes (saves up to 3.5 GB, requires admin) = Dừng tiến trình AI nền WorkloadsSessionHost (tiết kiệm tới 3,5 GB, cần quyền admin)
 Tiles = Ô xếp
 Windows AI Host updated = Đã cập nhật Windows AI Host
+Update channel = Kênh cập nhật
+Stable receives official releases; Staging gets test builds before release = Ổn định nhận bản phát hành chính thức; Staging nhận bản thử nghiệm trước khi phát hành
+Stable = Ổn định
+Staging (Test) = Staging (Thử nghiệm)

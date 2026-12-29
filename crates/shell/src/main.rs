@@ -90,7 +90,9 @@ fn main() {
         }
         "--install" => end(install::install()),
         "--update" => {
-            if let Err(e) = update::cli_update(arg(1) == "--force") {
+            let force = args.iter().any(|a| a == "--force");
+            let staging = args.iter().any(|a| a == "--staging");
+            if let Err(e) = update::cli_update(force, staging) {
                 eprintln!("{e}");
                 std::process::exit(1);
             }

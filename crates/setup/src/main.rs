@@ -192,6 +192,7 @@ fn run_gui(start_mode: Mode) -> Result<()> {
                             Action::ToggleBalamFiles => opts.balam_files_win_e ^= true,
                             Action::ToggleDietWidgets => opts.diet_widgets ^= true,
                             Action::ToggleDietCrossDevice => opts.diet_cross_device ^= true,
+                            Action::ToggleDietHeavyServices => opts.diet_heavy_services ^= true,
                             Action::ToggleStartup(i) => {
                                 if let Some((_, on)) = opts.startup_choices.get_mut(i) {
                                     *on ^= true;

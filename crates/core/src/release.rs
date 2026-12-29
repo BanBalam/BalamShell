@@ -52,6 +52,8 @@ pub struct Release {
     pub page: String,
     /// True when `url` points to `balam-shell-bundle-x64.zip`; false for legacy `balam-shell.exe`.
     pub is_bundle: bool,
+    /// True when fetched from the rolling `staging` pre-release channel.
+    pub is_staging: bool,
 }
 
 /// Verified binaries extracted in-memory from a `balam-shell-bundle-x64.zip` archive.
@@ -95,11 +97,23 @@ pub fn verify_bundle_zip(zip_bytes: &[u8]) -> Result<VerifiedBundle, String> {
 
 /// The answer of `/repos/…/releases/latest`. A release that lacks anything needed to check the file is none.
 pub fn read(json: &str) -> Option<Release> {
+    read_channel(json, false)
+}
+
+/// Parses a GitHub release response for either the Stable channel (`prerelease == false`, SemVer tag)
+/// or the rolling Staging channel (`tag_name == "staging"`, `prerelease == true`).
+pub fn read_channel(json: &str, staging: bool) -> Option<Release> {
     let v: Value = serde_json::from_str(json).ok()?;
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    if ["draft", "prerelease"].iter().any(|k| v.get(k).and_then(Value::as_bool).unwrap_or(false)) {
+    if v.get("draft").and_then(Value::as_bool).unwrap_or(false) {
         return None;
     }
+    let prerelease = v.get("prerelease").and_then(Value::as_bool).unwrap_or(false);
+    if !staging && prerelease {
+        return None;
+    }
+    let tag = text(&v, "tag_name");
+    let version = if staging && tag.eq_ignore_ascii_case("staging") { Version::own() } else { Version::parse(&tag)? };
     let assets = v.get("assets")?.as_array()?;
     let (file, is_bundle) = match assets.iter().find(|a| text(a, "name") == BUNDLE_FILE) {
         Some(a) => (a, true),
@@ -107,7 +121,7 @@ pub fn read(json: &str) -> Option<Release> {
     };
     let digest = text(file, "digest").to_lowercase();
     let r = Release {
-        version: Version::parse(&text(&v, "tag_name"))?,
+        version,
         notes: notes(&text(&v, "body")),
         url: text(file, "browser_download_url"),
         api: text(file, "url"),
@@ -115,6 +129,7 @@ pub fn read(json: &str) -> Option<Release> {
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
         is_bundle,
+        is_staging: staging && tag.eq_ignore_ascii_case("staging"),
     };
     let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
         && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
@@ -172,6 +187,8 @@ pub struct Memory {
     pub told: String,
     /// One that did not start and was taken back.
     pub failed: String,
+    /// Last installed rolling staging bundle SHA-256 so repeated checks do not re-offer the same build.
+    pub staging_sum: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -314,5 +331,23 @@ mod tests {
         m.failed = "0.3.1".into();
         assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
         assert_eq!(m.begin(Version(0, 2, 0)), None);
+    }
+    #[test]
+    fn staging_channel_reads_rolling_prerelease() {
+        let v = serde_json::json!({
+            "tag_name": "staging", "draft": false, "prerelease": true,
+            "html_url": "https://github.com/BanBalam/BalamShell/releases/tag/staging",
+            "body": "## Staging\n- Test fix",
+            "assets": [{
+                "name": "balam-shell-bundle-x64.zip", "size": 3_400_000,
+                "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                "url": "https://api.github.com/repos/BanBalam/BalamShell/releases/assets/9",
+                "browser_download_url": "https://github.com/BanBalam/BalamShell/releases/download/staging/balam-shell-bundle-x64.zip",
+            }],
+        });
+        assert_eq!(read(&v.to_string()), None);
+        let r = read_channel(&v.to_string(), true).unwrap();
+        assert!(r.is_staging && r.is_bundle);
+        assert_eq!(r.version, Version::own());
     }
 }

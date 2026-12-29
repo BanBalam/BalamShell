@@ -754,3 +754,7 @@ Stops PC Manager background service (~120 MB, requires admin) = Para o serviço 
 Stops WorkloadsSessionHost background AI processes (saves up to 3.5 GB, requires admin) = Para processos de IA WorkloadsSessionHost em segundo plano (economiza até 3,5 GB, requer admin)
 Tiles = Lado a lado
 Windows AI Host updated = Windows AI Host atualizado
+Update channel = Canal de atualizações
+Stable receives official releases; Staging gets test builds before release = Estável recebe versões oficiais; Staging recebe compilações de teste antes do lançamento
+Stable = Estável
+Staging (Test) = Staging (Testes)

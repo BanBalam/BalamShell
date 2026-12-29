@@ -787,7 +787,9 @@ impl App {
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::update::look(&self.link);
+                    self.st.update.installed_staging_sum = self.memory.staging_sum.clone();
+                    let staging = self.st.cfg.general.update_channel == smooth_core::config::UpdateChannel::Staging;
+                    crate::update::look(&self.link, staging);
                     self.after(Tick::Update, LOOK);
                 }
             }
@@ -2637,9 +2639,11 @@ impl App {
     }
     pub fn look_for_update(&mut self) {
         if !self.st.update.busy() {
+            self.st.update.installed_staging_sum = self.memory.staging_sum.clone();
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
-            crate::update::look(&self.link);
+            let staging = self.st.cfg.general.update_channel == smooth_core::config::UpdateChannel::Staging;
+            crate::update::look(&self.link, staging);
         }
     }
     fn newest(&mut self, a: Answer) {

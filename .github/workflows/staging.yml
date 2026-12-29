@@ -1,0 +1,138 @@
+name: Staging Build
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: staging-release
+  cancel-in-progress: true
+
+jobs:
+  security:
+    name: Secret scanning & dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  staging:
+    name: Build, bundle & update rolling staging pre-release
+    needs: security
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.90.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify formatting, tests, and lints
+        run: |
+          cargo fmt --all -- --check
+          cargo test --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build hardened staging binaries, bundle, and GUI installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sep = [char]0x1f
+          $env:CARGO_ENCODED_RUSTFLAGS = @(
+            '-C', 'control-flow-guard',
+            '-C', 'link-arg=/DEBUG:NONE',
+            "--remap-path-prefix=$env:USERPROFILE=/u",
+            "--remap-path-prefix=$pwd=/src"
+          ) -join $sep
+
+          cargo build --release --locked -p balam-boot -p balam-files -p smooth-shell
+
+          $dist = 'target\dist'
+          $stage = Join-Path $dist 'bundle'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item 'target\release\balam-shell.exe' $stage -Force
+          Copy-Item 'target\release\balam-boot.exe'  $stage -Force
+          Copy-Item 'target\release\balam-files.exe' $stage -Force
+
+          @"
+          @echo off
+          setlocal
+          echo [BalamRescue] Restoring Windows Explorer shell (HKCU only)...
+          reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f >nul 2>&1
+          reg add "HKCU\Control Panel\Desktop\WindowMetrics" /v MinAnimate /t REG_SZ /d 1 /f >nul 2>&1
+          reg delete "HKCU\Software\Classes\Directory\shell\open\command" /f >nul 2>&1
+          reg delete "HKCU\Software\Classes\Drive\shell\open\command" /f >nul 2>&1
+          start "" "%SystemRoot%\explorer.exe"
+          endlocal
+          "@ | Set-Content -Path (Join-Path $stage 'BalamRescue.cmd') -Encoding ascii
+
+          $innerSums = @()
+          foreach ($f in @('balam-shell.exe', 'balam-boot.exe', 'balam-files.exe', 'BalamRescue.cmd')) {
+            $h = (Get-FileHash (Join-Path $stage $f) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $innerSums += "$h  $f"
+          }
+          $innerSums | Set-Content -Path (Join-Path $stage 'SHA256SUMS.txt') -Encoding ascii
+
+          $bundleZip = (Resolve-Path $dist).Path + '\balam-shell-bundle-x64.zip'
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $bundleZip -Force
+
+          $env:BALAM_SETUP_PAYLOAD = $bundleZip
+          cargo build --release --locked -p balam-setup
+          Copy-Item 'target\release\balam-setup.exe' (Join-Path $dist 'BalamShell-Setup-x64.exe') -Force
+          Copy-Item 'target\release\balam-shell.exe' (Join-Path $dist 'balam-shell.exe') -Force
+
+          $master = @()
+          foreach ($a in @('BalamShell-Setup-x64.exe', 'balam-shell-bundle-x64.zip', 'balam-shell.exe')) {
+            $h = (Get-FileHash (Join-Path $dist $a) -Algorithm SHA256).Hash.ToLowerInvariant()
+            $master += "$h  $a"
+          }
+          $master | Set-Content -Path (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+
+          $sha = (git rev-parse --short HEAD).Trim()
+          $when = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm UTC')
+          $log = git log -n 12 --pretty=format:'- %s (`%h`)'
+          @"
+          ## Balam Shell — Rolling Staging Build
+
+          - **Branch:** `staging`
+          - **Commit:** ``$sha``
+          - **Built:** $when
+
+          ### Recent changes in staging
+          $log
+          "@ | Set-Content -Path (Join-Path $dist 'STAGING_NOTES.md') -Encoding utf8
+
+      - name: Update rolling staging tag
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f staging HEAD
+          git push origin refs/tags/staging --force
+
+      - name: Publish rolling staging pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: staging
+          name: Balam Shell Staging (Test Channel)
+          prerelease: true
+          make_latest: false
+          body_path: target/dist/STAGING_NOTES.md
+          files: |
+            target/dist/BalamShell-Setup-x64.exe
+            target/dist/balam-shell-bundle-x64.zip
+            target/dist/balam-shell.exe
+            target/dist/SHA256SUMS.txt

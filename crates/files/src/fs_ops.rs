@@ -25,7 +25,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::UI::Shell::{
-    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_RESIZETOFIT,
+    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
     SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
@@ -185,26 +185,44 @@ pub fn search_files(query: &str, current_entries: &[FileEntry]) -> Vec<FileEntry
 }
 
 /// Extracts a native Windows thumbnail via `IShellItemImageFactory::GetImage` (must run on STA thread):
-/// generates real Windows folder-with-contents thumbnails AND video frame thumbnails (even when VLC is default player),
-/// plus PDFs & images, fixing zero-alpha opaque DIBs so Direct2D renders them crisply.
+/// generates real Windows folder-with-contents thumbnails (clean transparent background, no white boxes)
+/// and video frame thumbnails (even when VLC is default player), properly premultiplying BGRA for Direct2D.
 pub fn load_shell_thumbnail(path: &str, px: i32, is_dir: bool) -> Option<Pixels> {
     unsafe {
         let wp = HSTRING::from(path);
         let item: IShellItem = SHCreateItemFromParsingName(&wp, None).ok()?;
         let factory: IShellItemImageFactory = item.cast().ok()?;
         let sz = SIZE { cx: px, cy: px };
-        let bmp = factory
-            .GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK)
-            .or_else(|_| if is_dir { factory.GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK) } else { factory.GetImage(sz, SIIGBF_THUMBNAILONLY) })
-            .ok()?;
+        let bmp = if is_dir {
+            factory.GetImage(sz, SIIGBF_BIGGERSIZEOK).or_else(|_| factory.GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)).ok()?
+        } else {
+            factory.GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK).or_else(|_| factory.GetImage(sz, SIIGBF_THUMBNAILONLY)).ok()?
+        };
         let mut pixels = os::image::from_hbitmap(bmp);
         let _ = DeleteObject(bmp.into());
         if let Some(p) = &mut pixels {
-            // Many Windows video & JPEG thumbnail handlers emit 32bpp DIBs with all alpha bytes zero.
             let all_zero_alpha = p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0);
-            if all_zero_alpha && p.bgra.as_chunks::<4>().0.iter().any(|q| q[0] != 0 || q[1] != 0 || q[2] != 0) {
-                for q in p.bgra.as_chunks_mut::<4>().0 {
-                    q[3] = 255;
+            if all_zero_alpha {
+                if is_dir {
+                    // Never promote an alpha-less folder DIB to opaque (causes white boxes behind folders).
+                    return None;
+                }
+                if p.bgra.as_chunks::<4>().0.iter().any(|q| q[0] != 0 || q[1] != 0 || q[2] != 0) {
+                    for q in p.bgra.as_chunks_mut::<4>().0 {
+                        q[3] = 255;
+                    }
+                }
+            } else {
+                // Direct2D requires premultiplied BGRA; straight-alpha Shell DIBs with white RGB at a=0
+                // would otherwise blend additively as white boxes around folders/icons.
+                let straight = p.bgra.as_chunks::<4>().0.iter().any(|q| q[0] > q[3] || q[1] > q[3] || q[2] > q[3]);
+                if straight {
+                    for q in p.bgra.as_chunks_mut::<4>().0 {
+                        let a = q[3] as u32;
+                        q[0] = ((q[0] as u32 * a) / 255) as u8;
+                        q[1] = ((q[1] as u32 * a) / 255) as u8;
+                        q[2] = ((q[2] as u32 * a) / 255) as u8;
+                    }
                 }
             }
         }
@@ -500,7 +518,7 @@ fn copy_recursive(src: &Path, dst: &Path, done: &mut u64, total: u64, reporter: 
     }
     let mut reader = fs::File::open(src)?;
     let mut writer = fs::File::create(dst)?;
-    let mut buf = vec![0u8; 128 * 1024];
+    let mut buf = vec![0u8; 1024 * 1024];
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
@@ -720,14 +738,6 @@ pub fn open_terminal_here(dir: &str) {
             let _ = os::util::run("powershell.exe", &format!("-NoExit -Command Set-Location -LiteralPath '{d}'"), false);
         }
     });
-}
-
-pub fn expand_and_run_verb(template: String, target: String) {
-    if let Some((exe, args)) = smooth_core::files_model::expand_verb_command(&template, &target) {
-        os::util::thread("file-verb", move || {
-            let _ = os::util::run(&exe, &args, false);
-        });
-    }
 }
 
 pub fn empty_recycle_bin(on_done: impl Fn() + Send + 'static) {

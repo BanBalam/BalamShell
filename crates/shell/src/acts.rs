@@ -477,10 +477,19 @@ impl App {
                     }
                 }
                 let shot = u.starts_with("ms-screenclip:");
+                let has_explorer = !taskbar::explorer_bars().is_empty();
                 util::thread("open", move || {
                     if shot {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
+                        if !has_explorer {
+                            let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
+                            if alias.filter(|p| p.is_file()).is_some_and(|p| util::run(&p.to_string_lossy(), "/clip", false)) {
+                                return;
+                            }
+                            let _ = util::open("ms-screensketch:");
+                            return;
+                        }
                     }
                     util::open(&u);
                 });
@@ -614,9 +623,6 @@ impl App {
                 util::thread("run-admin", move || {
                     let _ = util::run(&path, "", true);
                 });
-            }
-            Act::DesktopStaticVerb(template, path) => {
-                util::thread("verb", move || smooth_platform::shell_new::run_static_verb(&template, &path));
             }
             Act::DesktopRename(path) => {
                 self.desktop.begin_rename_path(&path);

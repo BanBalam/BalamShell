@@ -31,6 +31,8 @@ pub const USER_AVATAR: &str = "user:avatar";
 /// Official Windows Recycle Bin stock icons (empty / full).
 pub const RECYCLE_EMPTY: &str = "stock:recycle-empty";
 pub const RECYCLE_FULL: &str = "stock:recycle-full";
+/// Windows file-type small icons for `New >` (`ShellNew`) menus, e.g. `ext:.docx`, `ext:dir`.
+pub const EXT: &str = "ext:";
 
 const MAGIC: &[u8; 4] = b"BLIC";
 const VERSION: u32 = 2;
@@ -67,6 +69,7 @@ fn cache_key(key: &str, size: i32) -> Option<u64> {
         || key.starts_with("tray:")
         || key == USER_AVATAR
         || key.starts_with("stock:")
+        || key.starts_with(EXT)
     {
         return None;
     }
@@ -287,6 +290,9 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     if key == RECYCLE_FULL {
         return smooth_platform::desktop_fs::recycle_bin_icon(true);
+    }
+    if let Some(ext) = key.strip_prefix(EXT) {
+        return smooth_platform::shell_new::icon_for_ext(ext);
     }
     if key.starts_with("tray:") || key.is_empty() {
         return None;

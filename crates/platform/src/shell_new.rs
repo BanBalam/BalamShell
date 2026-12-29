@@ -308,6 +308,33 @@ pub fn show_windows_context_menu(owner_hwnd: isize, path: &str, screen_x: i32, s
     }
 }
 
+/// Extracts the official Windows small icon for a file extension (e.g. `.docx`, `.txt`, `.lnk`, `.zip`)
+/// or folder (`dir`) using `SHGFI_USEFILEATTRIBUTES` (instant, zero disk access, 100% OneDrive-safe).
+pub fn icon_for_ext(ext: &str) -> Option<crate::image::Pixels> {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES};
+    use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+    let is_dir = ext.eq_ignore_ascii_case("dir") || ext.eq_ignore_ascii_case("folder");
+    let dummy = if is_dir {
+        "folder".to_string()
+    } else if ext.starts_with('.') {
+        format!("file{ext}")
+    } else {
+        format!("file.{ext}")
+    };
+    let attrs = if is_dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    let mut info = SHFILEINFOW::default();
+    let ok = unsafe { SHGetFileInfoW(&HSTRING::from(&dummy), attrs, Some(&mut info), size_of::<SHFILEINFOW>() as u32, SHGFI_USEFILEATTRIBUTES | SHGFI_ICON | SHGFI_SMALLICON) };
+    if ok == 0 || info.hIcon.is_invalid() {
+        return None;
+    }
+    let px = crate::image::from_hicon(info.hIcon).map(crate::image::trim);
+    unsafe {
+        let _ = DestroyIcon(info.hIcon);
+    }
+    px
+}
+
 /// Executes a static Registry verb command template (replacing `%1`/`%V`/`%L` safely).
 pub fn run_static_verb(template: &str, target: &str) {
     if let Some((exe, args)) = smooth_core::files_model::expand_verb_command(template, target) {

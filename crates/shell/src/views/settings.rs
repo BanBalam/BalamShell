@@ -667,6 +667,18 @@ fn rows(l: &mut List, p: Page) {
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
             l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            l.pick(
+                tr("Update channel"),
+                tr("Stable receives official releases; Staging gets test builds before release"),
+                &[
+                    (tr("Stable"), cfg.general.update_channel == smooth_core::config::UpdateChannel::Stable, Rc::new(|c| c.general.update_channel = smooth_core::config::UpdateChannel::Stable)),
+                    (
+                        tr("Staging (Test)"),
+                        cfg.general.update_channel == smooth_core::config::UpdateChannel::Staging,
+                        Rc::new(|c| c.general.update_channel = smooth_core::config::UpdateChannel::Staging),
+                    ),
+                ],
+            );
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }

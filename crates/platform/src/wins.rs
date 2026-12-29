@@ -484,6 +484,51 @@ pub fn snap_side(h: isize, left: bool) {
         let _ = SetWindowPos(w, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
+
+/// Win+Shift+Left / Win+Shift+Right: moves the active window to the adjacent monitor.
+pub fn move_to_monitor(h: isize, left: bool) {
+    let mons = crate::util::monitors();
+    if mons.len() < 2 || h == 0 {
+        return;
+    }
+    unsafe {
+        let w = hwnd(h);
+        if is_shell(pid(w)) {
+            return;
+        }
+        let cur = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST).0 as isize;
+        let Some(idx) = mons.iter().position(|m| m.id == cur) else { return };
+        let next = if left { (idx + mons.len() - 1) % mons.len() } else { (idx + 1) % mons.len() };
+        let (src, dst) = (&mons[idx], &mons[next]);
+        let mut wr = RECT::default();
+        if GetWindowRect(w, &mut wr).is_err() {
+            return;
+        }
+        let zoomed = IsZoomed(w).as_bool();
+        if zoomed {
+            let _ = ShowWindow(w, SW_RESTORE);
+        }
+        let ww = (wr.right - wr.left).min(dst.w);
+        let wh = (wr.bottom - wr.top).min(dst.h);
+        let rx = (wr.left - src.x).clamp(0, (dst.w - ww).max(0));
+        let ry = (wr.top - src.y).clamp(0, (dst.h - wh).max(0));
+        let _ = SetWindowPos(w, None, dst.x + rx, dst.y + ry, ww, wh, SWP_NOZORDER | SWP_NOACTIVATE);
+        if zoomed {
+            let _ = ShowWindow(w, SW_MAXIMIZE);
+        }
+    }
+}
+
+/// Win+Home: minimizes all normal windows except the active foreground window.
+pub fn minimize_others(keep: isize) {
+    for w in Lister::default().list() {
+        if w.hwnd != keep && !w.minimized {
+            unsafe {
+                let _ = ShowWindowAsync(hwnd(w.hwnd), SW_MINIMIZE);
+            }
+        }
+    }
+}
 pub fn close(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));

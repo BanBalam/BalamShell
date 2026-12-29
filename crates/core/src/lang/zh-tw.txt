@@ -753,3 +753,7 @@ Stops PC Manager background service (~120 MB, requires admin) = 停止 PC Manage
 Stops WorkloadsSessionHost background AI processes (saves up to 3.5 GB, requires admin) = 停止 WorkloadsSessionHost 背景 AI 處理程序（最多可節省 3.5 GB，需要系統管理員）
 Tiles = 並排
 Windows AI Host updated = Windows AI Host 已更新
+Update channel = 更新通道
+Stable receives official releases; Staging gets test builds before release = 穩定版接收正式發行版本；Staging 接收發行前的測試組建
+Stable = 穩定版
+Staging (Test) = Staging（測試）

@@ -35,7 +35,8 @@ pub struct InstallOptions {
     pub start_menu_shortcut: bool,
     pub balam_files_win_e: bool,
     pub keep_config_on_uninstall: bool,
-    /// Optional 100% reversible System Diet toggles (off by default unless user enables them).
+    /// Optional 100% reversible System Diet toggles (enabled cleanly with admin elevation, fully restored on uninstall).
+    pub diet_heavy_services: bool,
     pub diet_widgets: bool,
     pub diet_cross_device: bool,
     /// Real Windows startup apps pre-populated from `StartupApproved`: `(name, enabled)`.
@@ -46,12 +47,13 @@ impl Default for InstallOptions {
     fn default() -> Self {
         Self {
             start_with_windows: true,
-            true_shell: false,
+            true_shell: true,
             start_menu_shortcut: true,
             balam_files_win_e: true,
             keep_config_on_uninstall: true,
-            diet_widgets: false,
-            diet_cross_device: false,
+            diet_heavy_services: true,
+            diet_widgets: true,
+            diet_cross_device: true,
             startup_choices: Vec::new(),
         }
     }
@@ -217,6 +219,23 @@ where
         if opts.diet_cross_device {
             let _ = os::diet::set_cross_device_disabled(true);
             let _ = os::diet::set_edge_autolaunch_blocked(true);
+        }
+        if opts.diet_heavy_services {
+            on_progress(0.86, "Optimizing background Windows services…");
+            let st = os::diet::current_status();
+            let _ = os::diet::set_wsearch_disabled(true);
+            if st.ai_workloads_installed {
+                let _ = os::diet::set_ai_workloads_disabled(true);
+            }
+            if st.pc_manager_installed {
+                let _ = os::diet::set_pc_manager_disabled(true);
+            }
+            if st.play_games_service.is_some() {
+                let _ = os::diet::set_play_games_disabled(true);
+            }
+            if !st.telemetry_services.is_empty() {
+                let _ = os::diet::set_telemetry_services_disabled(true);
+            }
         }
 
         let files_exe = targets.install_dir.join("balam-files.exe");

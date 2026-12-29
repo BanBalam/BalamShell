@@ -1329,10 +1329,56 @@ impl App {
         let program = match k {
             VK_L => return util::session::lock(),
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),
+            VK_LEFT | VK_RIGHT if shift => return wins::move_to_monitor(wins::foreground(), k == VK_LEFT),
             VK_LEFT | VK_RIGHT => return wins::snap_side(wins::foreground(), k == VK_LEFT),
-            VK_S if shift => "ms-screenclip:",
+            VK_HOME => return wins::minimize_others(wins::foreground()),
+            VK_X => {
+                self.open(What::Quick(Quick::Power), Some(self.here()), None);
+                return;
+            }
+            VK_TAB => {
+                self.windows();
+                self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                self.st.switch = self.switch_all.clone();
+                self.st.selected = 0;
+                self.st.drafts.remove(&Field::Filter);
+                if !self.st.switch.is_empty() {
+                    self.open(What::Switcher, Some(self.here()), None);
+                }
+                return;
+            }
+            VK_S if shift => {
+                self.close(false);
+                // In Explorer-free True Shell Mode, `ms-screenclip:` can hang invisibly waiting for
+                // ShellExperienceHost; launch `SnippingTool.exe /clip` (fallback `ms-screensketch:`) directly.
+                let has_explorer = !taskbar::explorer_bars().is_empty();
+                return util::thread("snip", move || {
+                    if has_explorer {
+                        util::run("ms-screenclip:", "", false);
+                    } else {
+                        let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
+                        let launched = alias.filter(|p| p.is_file()).is_some_and(|p| util::run(&p.to_string_lossy(), "/clip", false));
+                        if !launched {
+                            util::run("ms-screensketch:", "", false);
+                        }
+                    }
+                });
+            }
+            VK_SNAPSHOT => {
+                self.close(false);
+                return util::thread("snip-prtsc", || {
+                    let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
+                    let launched = alias.filter(|p| p.is_file()).is_some_and(|p| util::run(&p.to_string_lossy(), "/clip", false));
+                    if !launched {
+                        util::run("ms-screensketch:", "", false);
+                    }
+                });
+            }
             VK_G => "ms-gamebar:",
             VK_I => "ms-settings:",
+            VK_K => "ms-settings-connectabledevices:devicediscovery",
+            VK_U => "ms-settings:easeofaccess",
+            VK_PAUSE => "ms-settings:about",
             VK_P => "DisplaySwitch.exe",
             VK_E => {
                 if self.st.cfg.general.balam_files_key {
@@ -1363,7 +1409,7 @@ impl App {
                 self.dirty |= topic::SEARCH | topic::VIEW;
                 return;
             }
-            VK_D | VK_M => return self.show_desktop(),
+            VK_D | VK_M | VK_OEM_COMMA => return self.show_desktop(),
             _ => return,
         };
         self.close(false);

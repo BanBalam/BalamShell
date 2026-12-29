@@ -276,7 +276,6 @@ pub enum Act {
     DesktopMoreWindows(Option<String>),
     DesktopOpenWith(String),
     DesktopRunAdmin(String),
-    DesktopStaticVerb(String, String),
     DesktopRename(String),
     DesktopCompress(String),
     DesktopProperties(String),
@@ -396,6 +395,8 @@ pub struct Update {
     pub stage: Stage,
     /// When GitHub answered last, in local time.
     pub looked: Option<i64>,
+    /// Last installed staging digest (used to detect newer rolling builds).
+    pub installed_staging_sum: String,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Stage {
@@ -408,9 +409,9 @@ pub enum Stage {
     Failed(String),
 }
 impl Update {
-    /// A version newer than this one.
+    /// A version newer than this one (or a newer rolling staging build).
     pub fn newer(&self) -> Option<&Release> {
-        self.release.as_ref().filter(|r| r.version > Version::own())
+        self.release.as_ref().filter(|r| if r.is_staging { !r.sum.is_empty() && r.sum != self.installed_staging_sum } else { r.version > Version::own() })
     }
     pub fn busy(&self) -> bool {
         matches!(self.stage, Stage::Fetching(_) | Stage::Ready)

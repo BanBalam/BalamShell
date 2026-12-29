@@ -158,6 +158,10 @@ struct App {
     drag_paths: Option<(Vec<String>, f32, f32)>,
 
     thumbs: HashMap<String, Option<Rc<Bitmap>>>,
+    /// Tracks `(size, modified_utc, want_thumb, thumb_px)` per cached thumbnail so finished copies
+    /// and view-mode switches always re-decode real video/folder thumbnails instead of keeping stale icons.
+    thumb_stamps: HashMap<String, (u64, i64, bool, i32)>,
+    new_icons: HashMap<String, Rc<Bitmap>>,
     loader: ThumbLoader,
     watcher: Option<DirWatcher>,
     tx: Sender<BgMsg>,
@@ -279,6 +283,8 @@ fn run_app(initial_arg: Option<String>, select_file: Option<String>) -> Result<(
         lasso_rect: None,
         drag_paths: None,
         thumbs: HashMap::new(),
+        thumb_stamps: HashMap::new(),
+        new_icons: HashMap::new(),
         loader,
         watcher: None,
         tx,
@@ -412,6 +418,7 @@ impl App {
         // Keep RAM bounded: clear old directory thumbnails when switching folders.
         if self.thumbs.len() > 160 {
             self.thumbs.clear();
+            self.thumb_stamps.clear();
         }
         let tx = self.tx.clone();
         let raw_hwnd = self.hwnd.0 as isize;
@@ -445,8 +452,10 @@ impl App {
         let (_, row_h) = self.prefs.view.cell_size();
         let start = (self.tabs.current().scroll / row_h.max(24.0)).floor().max(0.0) as usize;
         for entry in self.entries.iter().skip(start).take(max_req) {
-            if !self.thumbs.contains_key(&entry.path) {
-                self.thumbs.insert(entry.path.clone(), None);
+            let stamp = (entry.size, entry.modified_utc, want_thumb, thumb_px);
+            if self.thumb_stamps.get(&entry.path) != Some(&stamp) {
+                self.thumb_stamps.insert(entry.path.clone(), stamp);
+                self.thumbs.entry(entry.path.clone()).or_insert(None);
                 self.loader.request(entry.path.clone(), entry.is_dir, entry.cloud_only, want_thumb, thumb_px);
             }
         }
@@ -541,6 +550,7 @@ impl App {
             BgMsg::Thumb(path, px) => {
                 if self.thumbs.len() > 220 {
                     self.thumbs.clear();
+                    self.thumb_stamps.clear();
                 }
                 self.thumbs.insert(path, px.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty = true;
@@ -550,6 +560,9 @@ impl App {
                     self.undo.push(u);
                 }
                 self.status_msg = msg;
+                // Invalidate thumbnails so newly pasted/extracted videos & folders decode fresh previews immediately.
+                self.thumbs.clear();
+                self.thumb_stamps.clear();
                 self.reload_dir();
             }
             BgMsg::RecycleRefreshed(info) => {
@@ -776,6 +789,7 @@ impl App {
                 self.prefs.view = m;
                 fs_ops::save_prefs(&self.prefs);
                 self.thumbs.clear();
+                self.thumb_stamps.clear();
                 self.request_visible_thumbs();
                 self.dirty = true;
             }
@@ -783,6 +797,7 @@ impl App {
                 self.prefs.view = self.prefs.view.next();
                 fs_ops::save_prefs(&self.prefs);
                 self.thumbs.clear();
+                self.thumb_stamps.clear();
                 self.request_visible_thumbs();
                 self.dirty = true;
             }
@@ -926,15 +941,34 @@ impl App {
 
     fn open_context_menu(&mut self, x: f32, y: f32, entry_idx: Option<usize>) {
         self.close_menu();
-        let (target_path, target_is_dir, is_pinned, is_zip, verbs) = match entry_idx.and_then(|i| self.entries.get(i)) {
+        if self.new_icons.is_empty() {
+            if let Some(px) = os::shell_new::icon_for_ext("dir") {
+                self.new_icons.insert("dir".into(), Bitmap::new(px.w, px.h, px.bgra));
+            }
+            for item in &self.shell_new {
+                if let Some(px) = os::shell_new::icon_for_ext(&item.ext) {
+                    self.new_icons.insert(item.ext.clone(), Bitmap::new(px.w, px.h, px.bgra));
+                }
+            }
+        }
+        let (target_path, target_is_dir, is_pinned, is_zip) = match entry_idx.and_then(|i| self.entries.get(i)) {
             Some(e) => {
                 let pinned = self.prefs.pinned.iter().any(|p| p.eq_ignore_ascii_case(&e.path));
-                let verbs = context_menu::static_verbs_for(Some((&e.path, e.is_dir)));
-                (Some(e.path.clone()), e.is_dir, pinned, fs_ops::is_zip_file(&e.path), verbs)
+                (Some(e.path.clone()), e.is_dir, pinned, fs_ops::is_zip_file(&e.path))
             }
-            None => (None, false, false, false, context_menu::static_verbs_for(None)),
+            None => (None, false, false, false),
         };
-        let state = ContextMenuState { x, y, target_path, target_is_dir, is_pinned, is_zip, verbs, shell_new: self.shell_new.clone() };
+        let state = ContextMenuState {
+            x,
+            y,
+            current_dir: self.tabs.current().path.clone(),
+            target_path,
+            target_is_dir,
+            is_pinned,
+            is_zip,
+            shell_new: self.shell_new.clone(),
+            new_icons: self.new_icons.clone(),
+        };
         let (mw, mh, _) = ui::menu_layout(&state);
         let mx = x.min((self.w_dip() - mw - 10.0).max(8.0)).max(8.0);
         let my = y.min((self.h_dip() - mh - 10.0).max(8.0)).max(8.0);
@@ -1112,10 +1146,6 @@ impl App {
                 self.dirty = true;
             }
             MenuAct::Properties(p) => fs_ops::open_properties(p),
-            MenuAct::StaticVerb { template, target } => {
-                let actual = if target.is_empty() { dir } else { target };
-                fs_ops::expand_and_run_verb(template, actual);
-            }
             MenuAct::MoreWindows(path) => {
                 let mut pt = POINT { x: (x * self.scale) as i32, y: (y * self.scale) as i32 };
                 unsafe {

@@ -6,7 +6,7 @@ use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
 use smooth_core::date::{clock, Date};
 use smooth_core::edit::TextBox;
-use smooth_core::files_model::{parse_breadcrumbs, visible_grid_range, visible_list_range, FileEntry, SortColumn, SortDir, StaticVerb, TabManager, ViewMode, RECYCLE_BIN, THIS_PC};
+use smooth_core::files_model::{parse_breadcrumbs, visible_grid_range, visible_list_range, FileEntry, SortColumn, SortDir, TabManager, ViewMode, RECYCLE_BIN, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, tokens, Rect};
 use std::collections::HashMap;
@@ -124,20 +124,20 @@ pub enum MenuAct {
     TerminalHere,
     CopyPath(String),
     Properties(String),
-    StaticVerb { template: String, target: String },
     MoreWindows(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ContextMenuState {
     pub x: f32,
     pub y: f32,
+    pub current_dir: String,
     pub target_path: Option<String>,
     pub target_is_dir: bool,
     pub is_pinned: bool,
     pub is_zip: bool,
-    pub verbs: Vec<StaticVerb>,
     pub shell_new: Vec<smooth_platform::shell_new::ShellNewItem>,
+    pub new_icons: HashMap<String, Rc<Bitmap>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -960,7 +960,14 @@ fn paint_entry_icon(p: &mut Painter, st: &UiState<'_>, entry: &FileEntry, r: Rec
         let aspect = bmp.w as f32 / bmp.h.max(1) as f32;
         let (dw, dh) = if r.w / r.h.max(1.0) > aspect { (r.h * aspect, r.h) } else { (r.w, r.w / aspect.max(0.01)) };
         let dst = r.center(dw.min(r.w), dh.min(r.h));
-        p.image(bmp, dst, if glyph_size > 24.0 { 6.0 } else { 3.0 }, opacity);
+        let radius = if entry.is_dir {
+            0.0
+        } else if glyph_size > 24.0 {
+            6.0
+        } else {
+            3.0
+        };
+        p.image(bmp, dst, radius, opacity);
     } else {
         let (gl, col) = if entry.is_dir {
             (g::FOLDER, c.accent)
@@ -1002,60 +1009,56 @@ fn paint_status(p: &mut Painter, st: &UiState<'_>, r: Rect) {
     p.text(right_msg, rect(r.x + r.w * 0.65, r.y, r.w * 0.35 - 14.0, r.h), TextStyle { size: 11.5, weight: 500, align: Align::Right, color: c.accent, wrap: false });
 }
 
-/// Computes the size and item list of the Iris Reveal context menu (`right click.mp4` 4-button top row + static verbs + Windows fallback).
+/// Computes the size and item list of the Iris Reveal context menu (`right click.mp4` 4-button top row + real Windows `New` icons + Windows fallback).
 pub fn menu_layout(menu: &ContextMenuState) -> (f32, f32, Vec<MenuItem>) {
     let mut items = Vec::new();
     if let Some(path) = &menu.target_path {
         let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        items.push(MenuItem::Action(g::EYE, tr("QuickView").into(), MenuAct::QuickView, false));
-        items.push(MenuItem::Action(g::FOLDER, tr("Open").into(), MenuAct::Open, false));
+        items.push(MenuItem::Action(g::EYE, None, tr("QuickView").into(), MenuAct::QuickView, false));
+        items.push(MenuItem::Action(g::FOLDER, None, tr("Open").into(), MenuAct::Open, false));
         if !menu.target_is_dir && matches!(ext.as_str(), "exe" | "lnk" | "bat" | "cmd" | "msi") {
-            items.push(MenuItem::Action(g::SHIELD, tr("Run as administrator").into(), MenuAct::RunAdmin(path.clone()), false));
+            items.push(MenuItem::Action(g::SHIELD, None, tr("Run as administrator").into(), MenuAct::RunAdmin(path.clone()), false));
         }
         if !menu.target_is_dir {
-            items.push(MenuItem::Action(g::MORE, tr("Open with…").into(), MenuAct::OpenWith(path.clone()), false));
+            items.push(MenuItem::Action(g::MORE, None, tr("Open with…").into(), MenuAct::OpenWith(path.clone()), false));
         }
         if menu.target_is_dir {
-            items.push(MenuItem::Action(g::ADD, tr("Open in new tab").into(), MenuAct::OpenNewTab, false));
+            items.push(MenuItem::Action(g::ADD, None, tr("Open in new tab").into(), MenuAct::OpenNewTab, false));
             items.push(MenuItem::Action(
                 if menu.is_pinned { g::UNPIN } else { g::PIN },
+                None,
                 if menu.is_pinned { tr("Unpin from Quick access") } else { tr("Pin to Quick access") }.into(),
                 MenuAct::PinToggle(path.clone()),
                 false,
             ));
         }
         items.push(MenuItem::Sep);
-        items.push(MenuItem::Action(g::ZIP, tr("Compress to ZIP").into(), MenuAct::CompressZip, false));
+        items.push(MenuItem::Action(g::ZIP, None, tr("Compress to ZIP").into(), MenuAct::CompressZip, false));
         if menu.is_zip {
-            items.push(MenuItem::Action(g::ZIP, tr("Extract here").into(), MenuAct::ExtractZip(path.clone()), false));
+            items.push(MenuItem::Action(g::ZIP, None, tr("Extract here").into(), MenuAct::ExtractZip(path.clone()), false));
         }
-        items.push(MenuItem::Action(g::COPY, tr("Copy the path").into(), MenuAct::CopyPath(path.clone()), false));
-        items.push(MenuItem::Action(g::INFO, tr("Properties").into(), MenuAct::Properties(path.clone()), false));
+        items.push(MenuItem::Action(g::COPY, None, tr("Copy the path").into(), MenuAct::CopyPath(path.clone()), false));
+        items.push(MenuItem::Action(g::INFO, None, tr("Properties").into(), MenuAct::Properties(path.clone()), false));
     } else {
-        items.push(MenuItem::Action(g::PASTE, tr("Paste").into(), MenuAct::Paste, false));
-        items.push(MenuItem::Action(g::ADD, tr("New folder").into(), MenuAct::NewFolder, false));
+        items.push(MenuItem::Action(g::PASTE, None, tr("Paste").into(), MenuAct::Paste, false));
+        items.push(MenuItem::Action(g::FOLDER, Some("dir".into()), tr("New folder").into(), MenuAct::NewFolder, false));
         for (idx, sn) in menu.shell_new.iter().take(6).enumerate() {
-            items.push(MenuItem::Action(g::FILE, format!("{}: {}", tr("New"), sn.label), MenuAct::NewShell(idx), false));
+            items.push(MenuItem::Action(g::FILE, Some(sn.ext.clone()), format!("{}: {}", tr("New"), sn.label), MenuAct::NewShell(idx), false));
         }
         items.push(MenuItem::Sep);
-        items.push(MenuItem::Action(g::TERMINAL, tr("Open in Terminal").into(), MenuAct::TerminalHere, false));
+        items.push(MenuItem::Action(g::TERMINAL, None, tr("Open in Terminal").into(), MenuAct::TerminalHere, false));
     }
 
-    if !menu.verbs.is_empty() {
+    // Legacy third-party shell extensions (Git, VLC, AnyCode, etc.) stay cleanly under "More options (Windows)"
+    // just like native Windows 11 Explorer.
+    let more_target = menu.target_path.as_deref().unwrap_or(&menu.current_dir);
+    if !more_target.is_empty() && !more_target.starts_with("balam://") {
         items.push(MenuItem::Sep);
-        let target = menu.target_path.clone().unwrap_or_default();
-        for v in &menu.verbs {
-            items.push(MenuItem::Action(g::MORE, v.label.clone(), MenuAct::StaticVerb { template: v.command.clone(), target: target.clone() }, false));
-        }
-    }
-
-    if let Some(path) = &menu.target_path {
-        items.push(MenuItem::Sep);
-        items.push(MenuItem::Action(g::MORE, tr("More options (Windows)").into(), MenuAct::MoreWindows(path.clone()), false));
+        items.push(MenuItem::Action(g::MORE, None, tr("More options (Windows)").into(), MenuAct::MoreWindows(more_target.to_string()), false));
     }
 
     let has_quick = menu.target_path.is_some();
-    let w = if has_quick { 268.0 } else { 244.0 };
+    let w = if has_quick { 268.0 } else { 256.0 };
     let mut h = 16.0;
     if has_quick {
         h += 60.0 + 9.0;
@@ -1071,7 +1074,7 @@ pub fn menu_layout(menu: &ContextMenuState) -> (f32, f32, Vec<MenuItem>) {
 
 pub enum MenuItem {
     Sep,
-    Action(char, String, MenuAct, bool),
+    Action(char, Option<String>, String, MenuAct, bool),
 }
 
 pub fn paint_context_menu(p: &mut Painter, pal: Palette, menu: &ContextMenuState, hover: Option<&MenuAct>) -> Vec<(Rect, MenuAct)> {
@@ -1103,13 +1106,17 @@ pub fn paint_context_menu(p: &mut Painter, pal: Palette, menu: &ContextMenuState
                 let sep = a.cut_top(9.0);
                 p.fill(rect(sep.x + 6.0, sep.cy(), sep.w - 12.0, 1.0), 0.0, pal.line);
             }
-            MenuItem::Action(gl, label, act, bad) => {
+            MenuItem::Action(gl, icon_ext, label, act, bad) => {
                 let rr = a.cut_top(34.0);
                 if hover == Some(&act) {
                     p.fill(rr, tokens::RADIUS_XS, pal.accent.alpha(if pal.dark { 0.22 } else { 0.16 }));
                 }
                 let col = if bad { pal.bad } else { pal.text };
-                p.icon(gl, rect(rr.x + 10.0, rr.y, 18.0, rr.h), 13.5, if bad { pal.bad } else { pal.dim });
+                if let Some(bmp) = icon_ext.as_deref().and_then(|k| menu.new_icons.get(k)) {
+                    p.image(bmp, rect(rr.x + 11.0, rr.cy() - 8.0, 16.0, 16.0), 2.0, 1.0);
+                } else {
+                    p.icon(gl, rect(rr.x + 10.0, rr.y, 18.0, rr.h), 13.5, if bad { pal.bad } else { pal.dim });
+                }
                 p.text(&label, rect(rr.x + 36.0, rr.y, rr.w - 44.0, rr.h), TextStyle { size: 12.5, weight: 400, align: Align::Left, color: col, wrap: false });
                 spots.push((rr, act));
             }

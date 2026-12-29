@@ -10,6 +10,7 @@ use smooth_core::{rect, tokens};
 
 struct Item {
     glyph: char,
+    icon_key: Option<String>,
     label: String,
     act: Act,
     bad: bool,
@@ -59,9 +60,10 @@ fn quick_actions(m: &Menu) -> Vec<QuickAction> {
 }
 
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, submenu: false });
-    let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, submenu: true });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, submenu: false });
+    let i = |glyph, label: &str, act| Some(Item { glyph, icon_key: None, label: label.into(), act, bad: false, submenu: false });
+    let ipic = |glyph, icon_key: String, label: &str, act| Some(Item { glyph, icon_key: Some(icon_key), label: label.into(), act, bad: false, submenu: false });
+    let sub = |glyph, label: &str, act| Some(Item { glyph, icon_key: None, label: label.into(), act, bad: false, submenu: true });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, icon_key: None, label: label.into(), act, bad: true, submenu: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -110,7 +112,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, submenu: false };
+            let first = Item { glyph: QUESTION, icon_key: None, label: question(st, id), act: Act::None, bad: false, submenu: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
@@ -152,9 +154,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]
         }
         Menu::DesktopNew => {
-            let mut v = vec![i(g::FOLDER, tr("Folder"), Act::DesktopNewFolder), None];
+            let mut v = vec![ipic(g::FOLDER, format!("{}dir", crate::icons::EXT), tr("Folder"), Act::DesktopNewFolder), None];
             if st.shell_new_items.is_empty() {
-                v.push(i(g::FILE, tr("Text Document"), Act::DesktopNewText));
+                v.push(ipic(g::FILE, format!("{}.txt", crate::icons::EXT), tr("Text Document"), Act::DesktopNewText));
             } else {
                 for (idx, item) in st.shell_new_items.iter().enumerate() {
                     let gl = match item.ext.as_str() {
@@ -163,7 +165,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                         ".bmp" => g::PICTURE,
                         _ => g::FILE,
                     };
-                    v.push(i(gl, &item.label, Act::DesktopNewShell(idx)));
+                    v.push(ipic(gl, format!("{}{}", crate::icons::EXT, item.ext), &item.label, Act::DesktopNewShell(idx)));
                 }
             }
             v
@@ -185,13 +187,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::PIN, tr("Pin to the bar"), Act::Pin(path.clone())));
             }
             v.push(i(g::DOWNLOAD, tr("Compress to ZIP"), Act::DesktopCompress(path.clone())));
-            let verbs = smooth_platform::shell_new::static_verbs_for(Some((path.as_str(), is_dir)));
-            if !verbs.is_empty() {
-                v.push(None);
-                for verb in verbs.into_iter().take(4) {
-                    v.push(i(g::CODE, &verb.label, Act::DesktopStaticVerb(verb.command, path.clone())));
-                }
-            }
+            // Keep the primary menu clean like Windows 11; legacy third-party verbs live under "More options (Windows)".
             v.push(None);
             v.push(i(g::INFO, tr("Properties"), Act::DesktopProperties(path.clone())));
             v.push(i(g::MORE, tr("More options (Windows)"), Act::DesktopMoreWindows(Some(path.clone()))));
@@ -348,7 +344,9 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
-        if i.glyph != NONE {
+        if let Some(bmp) = i.icon_key.as_deref().and_then(|k| ui.st.icon(k)) {
+            ui.p.image(&bmp, place.center(16.0, 16.0), 2.0, 1.0);
+        } else if i.glyph != NONE {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);

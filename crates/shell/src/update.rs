@@ -46,29 +46,35 @@ pub fn clean_beside(exe: &Path) {
     }
 }
 
-pub fn look(link: &Link) {
+pub fn look(link: &Link, staging: bool) {
     let link = link.clone();
     thread("update", move || {
-        let path = format!("repos/{REPO}/releases/latest");
+        let path = if staging { format!("repos/{REPO}/releases/tags/staging") } else { format!("repos/{REPO}/releases/latest") };
         let text = web::get(&format!("https://api.github.com/{path}"));
         link.send(Msg::Release(match text {
-            Ok(t) => release::read(&t).map_or(Answer::Nothing, Answer::Newest),
+            Ok(t) => release::read_channel(&t, staging).map_or(Answer::Nothing, Answer::Newest),
             Err(_) => Answer::Silence,
         }));
     });
 }
 
-/// CLI self-update (`--update` / `--update --force`): fetches the latest GitHub release,
-/// verifies its SHA-256 digest and `--version`, cleanly replaces the binary, and relaunches.
-pub fn cli_update(force: bool) -> Result<(), String> {
-    let text = web::get(&format!("https://api.github.com/repos/{REPO}/releases/latest")).map_err(|e| e.message())?;
-    let r = release::read(&text).ok_or_else(|| "No valid release found on GitHub".to_string())?;
+/// CLI self-update (`--update [--force] [--staging]`): fetches the latest GitHub release (or rolling `staging`),
+/// verifies its SHA-256 digest and `--version`, cleanly replaces the binaries, and relaunches.
+pub fn cli_update(force: bool, staging: bool) -> Result<(), String> {
+    let endpoint = if staging { format!("https://api.github.com/repos/{REPO}/releases/tags/staging") } else { format!("https://api.github.com/repos/{REPO}/releases/latest") };
+    let text = web::get(&endpoint).map_err(|e| e.message())?;
+    let r = release::read_channel(&text, staging).ok_or_else(|| "No valid release found on GitHub".to_string())?;
     let own = Version::own();
-    if !force && r.version <= own {
+    let mem: Memory = store::load(&memory_file());
+    if !force && !r.is_staging && r.version <= own {
         println!("{} {} is already up to date (latest: {}).", smooth_core::APP, own, r.version);
         return Ok(());
     }
-    println!("Downloading {} {}...", smooth_core::APP, r.version);
+    if !force && r.is_staging && !r.sum.is_empty() && r.sum == mem.staging_sum {
+        println!("{} staging build is already up to date ({}).", smooth_core::APP, &r.sum[..12.min(r.sum.len())]);
+        return Ok(());
+    }
+    println!("Downloading {} {}...", smooth_core::APP, if r.is_staging { "staging".to_string() } else { r.version.to_string() });
     let b = web::fetch(&r.url, LARGEST as usize, |_| {}).map_err(|e| e.message())?;
     if b.len() as u64 != r.size || sha256(&b) != r.sum {
         return Err(tr("What arrived is not what was published").into());
@@ -78,7 +84,7 @@ pub fn cli_update(force: bool) -> Result<(), String> {
         guard::ended(pid, Duration::from_secs(10));
     }
     replace(&exe(), &b, &r, false)?;
-    println!("Updated to {} {}. Starting...", smooth_core::APP, r.version);
+    println!("Updated to {} {}. Starting...", smooth_core::APP, if r.is_staging { "staging".to_string() } else { r.version.to_string() });
     Ok(())
 }
 
@@ -132,9 +138,15 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
     };
     // A folder that belongs to administrators, for example.
     write().map_err(|e| format!("{} {e}", tr("Balam Shell cannot change its own file:")))?;
-    if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
+    let valid_ver = says(&new).is_some_and(|s| if r.is_staging { s.starts_with(&format!("{} ", smooth_core::APP)) } else { s == format!("{} {}", smooth_core::APP, r.version) });
+    if !valid_ver {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
+    }
+    if r.is_staging && !r.sum.is_empty() {
+        let mut m: Memory = store::load(&memory_file());
+        m.staging_sum = r.sum.clone();
+        let _ = store::save(&memory_file(), &m);
     }
     // Atomically update sibling binaries (balam-boot.exe, balam-files.exe, BalamRescue.cmd) alongside balam-shell.exe.
     if let Some(dir) = exe.parent() {
@@ -254,7 +266,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("balam-shell.exe");
         std::fs::write(&exe, "the old one").unwrap();
-        let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new(), is_bundle: false };
+        let r = Release {
+            version: release::Version(9, 9, 9),
+            notes: vec![],
+            url: String::new(),
+            api: String::new(),
+            size: 0,
+            sum: String::new(),
+            page: String::new(),
+            is_bundle: false,
+            is_staging: false,
+        };
         assert!(replace(&exe, b"not a program", &r, false).is_err());
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);

@@ -753,3 +753,7 @@ Stops PC Manager background service (~120 MB, requires admin) = PC Manager の�
 Stops WorkloadsSessionHost background AI processes (saves up to 3.5 GB, requires admin) = WorkloadsSessionHost の AI バックグラウンドプロセスを停止します（最大3.5 GB節約、管理者権限が必要）
 Tiles = 並べて表示
 Windows AI Host updated = Windows AI Host を更新しました
+Update channel = 更新チャネル
+Stable receives official releases; Staging gets test builds before release = 安定版は公式リリースを受け取り、Staging はリリース前のテストビルドを受け取ります
+Stable = 安定版
+Staging (Test) = Staging（テスト）
