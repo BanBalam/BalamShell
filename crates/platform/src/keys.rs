@@ -320,7 +320,7 @@ fn native(v: VIRTUAL_KEY, shift: bool) -> bool {
     if shift {
         matches!(v, VK_S | VK_M | VK_LEFT | VK_RIGHT)
     } else {
-        matches!(v, VK_D | VK_E | VK_G | VK_I | VK_K | VK_L | VK_M | VK_P | VK_R | VK_U | VK_X | VK_TAB | VK_HOME | VK_PAUSE | VK_SNAPSHOT | VK_OEM_COMMA | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
+        matches!(v, VK_D | VK_E | VK_G | VK_I | VK_K | VK_L | VK_M | VK_P | VK_R | VK_U | VK_X | VK_HOME | VK_PAUSE | VK_SNAPSHOT | VK_OEM_COMMA | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
     }
 }
 

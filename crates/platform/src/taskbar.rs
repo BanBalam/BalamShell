@@ -110,35 +110,51 @@ pub fn toggle_desktop() -> bool {
         DesktopToggleAction::None => true,
     }
 }
-/// Open the window that runs a command, and bring it to the front. Waits for it, so not for the interface.
+/// Open the native Windows Run dialog (`Win+R`), and bring it to the front.
+/// Uses Explorer's Run command when Explorer is present, or `rundll32.exe shell32.dll,#61` (`RunFileDlg`)
+/// directly in Explorer-free True Shell Mode so `%appdata%`, `cmd`, `wt`, `services.msc`, `control`,
+/// `appwiz.cpl`, and UNC/folder paths work identically to native Windows.
 pub fn run_dialog() -> bool {
-    let Some(bar) = explorer_bars().first().copied() else { return false };
-    let mut explorer = 0;
-    unsafe { GetWindowThreadProcessId(bar, Some(&mut explorer)) };
-    let dialogs = || {
+    let dialogs = |owner_pid: Option<u32>| {
         let (mut out, mut after) = (vec![], None);
         while let Ok(h) = unsafe { FindWindowExW(None, after, w!("#32770"), None) } {
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-            if pid == explorer && unsafe { IsWindowVisible(h) }.as_bool() {
+            if owner_pid.is_none_or(|p| p == pid) && unsafe { IsWindowVisible(h) }.as_bool() {
                 out.push(h);
             }
             after = Some(h);
         }
         out
     };
-    let before = dialogs();
-    if !command(bar, RUN) {
+    if let Some(bar) = explorer_bars().first().copied() {
+        let mut explorer = 0;
+        unsafe { GetWindowThreadProcessId(bar, Some(&mut explorer)) };
+        let before = dialogs(Some(explorer));
+        if !command(bar, RUN) {
+            return false;
+        }
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(20));
+            if let Some(h) = dialogs(Some(explorer)).into_iter().find(|h| !before.contains(h)) {
+                crate::util::foreground(h);
+                return true;
+            }
+        }
         return false;
     }
-    for _ in 0..50 {
-        std::thread::sleep(Duration::from_millis(20));
-        if let Some(h) = dialogs().into_iter().find(|h| !before.contains(h)) {
+    let before = dialogs(None);
+    if !crate::util::run("rundll32.exe", "shell32.dll,#61", false) {
+        return false;
+    }
+    for _ in 0..60 {
+        std::thread::sleep(Duration::from_millis(25));
+        if let Some(h) = dialogs(None).into_iter().find(|h| !before.contains(h)) {
             crate::util::foreground(h);
             return true;
         }
     }
-    false
+    true
 }
 
 fn data(h: HWND) -> APPBARDATA {

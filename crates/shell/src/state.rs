@@ -89,6 +89,7 @@ pub enum Menu {
 pub enum Page {
     General,
     Look,
+    Notch,
     Bar,
     Home,
     Search,
@@ -102,8 +103,8 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 13] =
-        [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::Performance, Page::System, Page::About];
+    pub const ALL: [Page; 14] =
+        [Page::General, Page::Look, Page::Notch, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::Performance, Page::System, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -243,6 +244,8 @@ pub enum Act {
     CallHangUp,
     DiscordConnect,
     DiscordDisconnect,
+    /// Minimizes active downloads out of the notch so the user can keep using the notch normally.
+    MinimizeDownloads,
     Mixer,
     Mute,
     MuteApp(String, bool),
@@ -273,11 +276,14 @@ pub enum Act {
     DesktopPaste,
     DesktopAutoArrange,
     DesktopTerminal,
+    DesktopTerminalAt(String),
+    DesktopOpenEditor(String, String),
     DesktopMoreWindows(Option<String>),
     DesktopOpenWith(String),
     DesktopRunAdmin(String),
     DesktopRename(String),
     DesktopCompress(String),
+    DesktopExtract(String),
     DesktopProperties(String),
     RecycleOpen,
     RecycleEmpty,
@@ -531,6 +537,8 @@ pub struct State {
     pub volume_until: Option<Instant>,
     pub app_volume: Option<AppVolume>,
     pub downloads: Vec<smooth_core::activity::Transfer>,
+    /// True when the user minimized active downloads out of the notch to keep using it normally.
+    pub downloads_minimized: bool,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -637,6 +645,7 @@ impl State {
             volume_until: None,
             app_volume: None,
             downloads: vec![],
+            downloads_minimized: false,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -780,7 +789,7 @@ impl State {
             Pill::Code
         } else if self.cfg.bar.call_island == smooth_core::config::ReactivePlacement::Notch && self.sound.call.is_some() {
             Pill::Call
-        } else if self.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Notch && !self.downloads.is_empty() {
+        } else if self.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::Notch && !self.downloads.is_empty() && !self.downloads_minimized {
             Pill::Downloads
         } else if self.timer.is_some() {
             Pill::Timer

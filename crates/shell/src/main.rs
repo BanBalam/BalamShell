@@ -81,6 +81,7 @@ fn main() {
             smooth_platform::backup::disable_default_file_manager();
             taskbar::restore();
             wins::restore_min_animate();
+            wins::restore_minimized_windows();
         }
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
@@ -151,6 +152,7 @@ fn run(trial: bool, shell_mode: bool, desktop_preview: bool) {
                 taskbar::give_back(PATIENCE);
             }
             wins::restore_min_animate();
+            wins::restore_minimized_windows();
             if !shell_mode {
                 install::failed(&e);
             }
@@ -162,6 +164,7 @@ fn run(trial: bool, shell_mode: bool, desktop_preview: bool) {
                 taskbar::give_back(PATIENCE);
             }
             wins::restore_min_animate();
+            wins::restore_minimized_windows();
             std::process::exit(guard::PANIC as i32);
         }
     }

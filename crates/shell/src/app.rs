@@ -259,15 +259,13 @@ pub fn file(name: &str) -> PathBuf {
 
 /// Choose the actual glass backdrop. When Windows disables transparency or turns on Energy Saver,
 /// DWM renders `HostBackdropBrush` as opaque black, so `Live` falls back to blurred wallpaper glass
-/// instead of locking the shell solid black.
-fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool, shell_mode: bool) -> BackdropMode {
+/// instead of locking the shell solid black. In True Shell Mode, `Live` stays live once DWM is active
+/// so dark/light windows behind the taskbar are genuinely reflected in real time.
+fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool, _shell_mode: bool) -> BackdropMode {
     if glass == Glass::Solid || finish == smooth_core::color::GlassFinish::Obsidian {
         return BackdropMode::Solid;
     }
-    // In Explorer-free True Shell Mode, Windows 11 DWM HostBackdropBrush renders opaque black on
-    // cold boot because Explorer's desktop backdrop host is absent. Blurred wallpaper glass stays
-    // crystal clear from frame 1 and uses less GPU/RAM.
-    if glass == Glass::Wallpaper || shell_mode || !win11 || !transparency || battery_saver {
+    if glass == Glass::Wallpaper || !win11 || !transparency || battery_saver {
         BackdropMode::Wallpaper
     } else {
         BackdropMode::Live
@@ -468,7 +466,13 @@ impl App {
                 ready_signaled = true;
                 let mons: Vec<_> = self.screens.iter().map(|s| s.m.clone()).collect();
                 taskbar::init_work_areas(&mons);
+                wins::hide_minimized_windows();
                 os::backup::signal_shell_ready();
+                // Warm up Windows 11's lightweight ShellAppRuntime in background so Win+I,
+                // Win+Shift+S direct region snip, and Win+Tab Virtual Desktops work instantly.
+                util::thread("shell-app-runtime", || {
+                    let _ = util::ensure_shell_app_runtime();
+                });
             }
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
             // other way, however similar, leaves its changes lying around until something else happens.
@@ -1138,8 +1142,11 @@ impl App {
                 if st.downloads != list {
                     let empty = list.is_empty();
                     st.downloads = list;
-                    if empty && self.panel() == Some(&What::Widget(Island::Downloads)) {
-                        self.close(false);
+                    if empty {
+                        st.downloads_minimized = false;
+                        if self.panel() == Some(&What::Widget(Island::Downloads)) {
+                            self.close(false);
+                        }
                     }
                     self.dirty |= topic::PILL | topic::VIEW;
                 }
@@ -1683,6 +1690,7 @@ impl App {
             wins::suppress_min_animate();
         } else {
             wins::restore_min_animate();
+            wins::restore_minimized_windows();
         }
         self.reserve();
         self.sync_banners();
@@ -2853,6 +2861,7 @@ impl App {
         tray::stop();
         self.screens.clear();
         wins::restore_min_animate();
+        wins::restore_minimized_windows();
         if !self.run.trial {
             notify::restore_banners();
             taskbar::give_back(Duration::from_secs(2));
@@ -2962,10 +2971,9 @@ mod tests {
     #[test]
     fn resolve_backdrop_falls_back_to_wallpaper_and_respects_obsidian() {
         use smooth_core::color::GlassFinish;
-        // Normal Windows 11 with transparency on -> live DWM blur.
+        // Normal Windows 11 with transparency on -> live DWM blur (including True Shell Mode once DWM is ready).
         assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, false, false), BackdropMode::Live);
-        // True Shell Mode (no explorer.exe) -> blurred wallpaper glass so cold boot never shows a black bar.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, true, false, true), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, true, false, true), BackdropMode::Live);
         // Battery Saver on a laptop -> blurred wallpaper glass instead of opaque black HostBackdropBrush.
         assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, true, false), BackdropMode::Wallpaper);
         // Windows transparency disabled -> blurred wallpaper glass instead of locked solid black.

@@ -190,18 +190,65 @@ fn sanitize_text(s: &str, max_chars: usize) -> String {
 /// Parses an active Steam download/update from `appmanifest_*.acf`.
 /// Returns `None` when the game is already installed (`StateFlags == 4`) or has no active bytes remaining.
 pub fn parse_steam_manifest(text: &str) -> Option<TransferUpdate> {
+    parse_steam_manifest_with_hints(text, 0, None)
+}
+
+/// Parses an active Steam download/update from `appmanifest_*.acf`, enriched with real-time bytes
+/// accumulated inside `steamapps/downloading/<appid>` and the latest transfer rate from `logs/content_log.txt`.
+/// Fixes the classic Steam quirk where `BytesDownloaded` stays `0` inside the `.acf` while downloading live.
+pub fn parse_steam_manifest_with_hints(text: &str, downloading_dir_bytes: u64, log_speed_bps: Option<f64>) -> Option<TransferUpdate> {
     let first = |k| crate::feeds::vdf(text, k).into_iter().next();
     let appid = first("appid")?;
     let name = first("name")?;
     let flags: u32 = first("StateFlags")?.parse().ok()?;
     // Steam active transfer/install flags: Staging (256), Committing (512), UpdateRunning (1024), Preallocating (2048).
     const ACTIVE_MASK: u32 = 256 | 512 | 1024 | 2048;
-    let total: u64 = first("BytesToDownload").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let done: u64 = first("BytesDownloaded").and_then(|s| s.parse().ok()).unwrap_or(0);
-    if (flags & ACTIVE_MASK) == 0 || total == 0 || done >= total {
+    if (flags & ACTIVE_MASK) == 0 {
         return None;
     }
-    Some(TransferUpdate { id: format!("steam:{appid}"), title: name.to_string(), source: Source::Steam, done, total: Some(total), speed_bps: None, progress: None, finished: false })
+    let dl_total: u64 = first("BytesToDownload").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let dl_done_acf: u64 = first("BytesDownloaded").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let stage_total: u64 = first("BytesToStage").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let stage_done: u64 = first("BytesStaged").and_then(|s| s.parse().ok()).unwrap_or(0);
+
+    let (done, total) = if dl_total > 0 && dl_done_acf < dl_total {
+        // Combine manifest progress with live bytes written into `steamapps/downloading/<appid>`.
+        // Cap at `dl_total - 1` when inferred from disk so the indicator never prematurely self-completes.
+        let inferred = downloading_dir_bytes.min(dl_total.saturating_sub(1));
+        (dl_done_acf.max(inferred), dl_total)
+    } else if stage_total > 0 && stage_done < stage_total {
+        (stage_done, stage_total)
+    } else {
+        return None;
+    };
+    if total == 0 || done >= total {
+        return None;
+    }
+    Some(TransferUpdate {
+        id: format!("steam:{appid}"),
+        title: name.to_string(),
+        source: Source::Steam,
+        done,
+        total: Some(total),
+        speed_bps: log_speed_bps.filter(|s| s.is_finite() && *s > 0.0),
+        progress: None,
+        finished: false,
+    })
+}
+
+/// Extracts the latest live download rate (`Current download rate: XX.XXX Mbps`) from Steam's
+/// `logs/content_log.txt` tail and converts it to bytes/sec (`Mbps * 125_000.0`).
+pub fn parse_steam_content_log_rate(tail: &str) -> Option<f64> {
+    for line in tail.lines().rev() {
+        if let Some(rest) = line.split("Current download rate:").nth(1) {
+            let num_str = rest.split_whitespace().next()?;
+            let mbps: f64 = num_str.parse().ok()?;
+            if mbps.is_finite() && mbps >= 0.0 {
+                return Some(mbps * 125_000.0);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -405,6 +452,38 @@ mod tests {
         assert!(!tr.is_empty());
         tr.upsert(TransferUpdate { id: "pipe:copy-1".into(), title: "Videos".into(), source: Source::BalamFiles, done: 100, total: Some(100), speed_bps: None, progress: None, finished: false }, 200);
         assert!(tr.is_empty());
+    }
+
+    #[test]
+    fn steam_real_progress_combines_downloading_dir_staging_and_log_rate() {
+        let rl_acf = r#"
+        "AppState"
+        {
+            "appid" "252950"
+            "name" "Rocket League"
+            "StateFlags" "1026"
+            "BytesToDownload" "3992947056"
+            "BytesDownloaded" "0"
+            "BytesToStage" "31265143893"
+            "BytesStaged" "0"
+        }
+        "#;
+        let log = "[2026-12-28 23:38:48] Current download rate: 39.785 Mbps\n[2026-12-28 23:39:49] Current download rate: 46.385 Mbps\n";
+        let rate = parse_steam_content_log_rate(log).unwrap();
+        assert!((rate - 46.385 * 125_000.0).abs() < 1.0);
+        // Simulate 88% downloaded on disk inside steamapps/downloading/252950 while .acf still reads BytesDownloaded = 0.
+        let disk_bytes = (3_992_947_056_f64 * 0.88) as u64;
+        let upd = parse_steam_manifest_with_hints(rl_acf, disk_bytes, Some(rate)).unwrap();
+        assert_eq!(upd.title, "Rocket League");
+        assert_eq!(upd.done, disk_bytes);
+        assert_eq!(upd.total, Some(3_992_947_056));
+        assert!(upd.speed_bps.unwrap() > 5_000_000.0);
+
+        // Once BytesDownloaded == BytesToDownload, track staging/patching progress via BytesStaged / BytesToStage.
+        let staging_acf = rl_acf.replace("\"BytesDownloaded\" \"0\"", "\"BytesDownloaded\" \"3992947056\"").replace("\"BytesStaged\" \"0\"", "\"BytesStaged\" \"15632571946\"");
+        let st_upd = parse_steam_manifest_with_hints(&staging_acf, 0, None).unwrap();
+        assert_eq!(st_upd.done, 15_632_571_946);
+        assert_eq!(st_upd.total, Some(31_265_143_893));
     }
 
     #[test]

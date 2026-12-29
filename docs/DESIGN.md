@@ -326,3 +326,17 @@ BalamShell-Setup-x64    Native Liquid Glass installer/updater/uninstaller with e
 - **Autonomous Explorer-free operation (`shell/desktop.rs`, `platform/tray.rs`, `platform/taskbar.rs`):** When `explorer.exe` is not running, `balam-shell.exe` renders per-monitor Desktop wallpaper and icons (OneDrive-safe attribute checks, CPU wallpaper buffers freed immediately after upload + `SetProcessWorkingSetSize` trim), directly handles `Shell_TrayWnd` / `SHAppBarMessage`, broadcasts `TaskbarCreated`, and services `Win+D` and `Win+R` natively.
 - **Inter-process transfer stream (`\\.\pipe\balam-transfers`):** Restricted with a current-user SID DACL and bounded JSON messages so `balam-files.exe` reports live copy/move/ZIP progress directly into Balam Shell's Downloads Island alongside browser, Steam, and `ITaskbarList3` progress.
 - **Multi-binary verified updates (`core/sha256.rs`, `core/zip.rs`, `core/release.rs`, `shell/update.rs`, `crates/setup`):** Both the in-place updater and `BalamShell-Setup-x64.exe` share a pure-Rust FIPS 180-4 SHA-256 verifier and anti-Zip-Slip / zip-bomb-capped ZIP reader to verify `balam-shell-bundle-x64.zip` and swap `balam-shell.exe`, `balam-boot.exe`, `balam-files.exe`, and `BalamRescue.cmd` atomically while preserving the 20 s `--handover` rollback.
+
+
+## Global Open / Save File Dialogs (`IFileDialog` / `GetOpenFileName`) Safety Policy
+
+External Windows applications (Visual Studio, Brave, DaVinci Resolve, Office, games) instantiate
+`CLSID_FileOpenDialog` / `CLSID_FileSaveDialog` (`comdlg32.dll` / `windows.storage.dll`) **in-process**.
+Intercepting those dialogs globally requires either cross-process DLL injection (`SetWindowsHookEx` / IAT hooks)
+or an `HKCU` COM hijack of `CLSID_FileOpenDialog`, both of which violate Balam Shell's zero-DLL-injection
+security boundary, break custom `IFileDialogCustomize` UI controls in Visual Studio / Brave / DaVinci Resolve,
+and risk triggering game anti-cheat detections (EasyAntiCheat / Vanguard / BattlEye).
+
+Therefore, **Balam Files** replaces all folder/drive browsing (`Win+E`, `HKCU\Software\Classes\Directory\shell`,
+`Drive\shell`, "Show in folder", and Recycle Bin), while external apps' in-process Open/Save/Import/Export
+dialogs intentionally remain on the safe native Windows Common Item Dialog fallback.

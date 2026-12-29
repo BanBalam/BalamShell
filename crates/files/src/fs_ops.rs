@@ -26,7 +26,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::UI::Shell::{
     IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
-    SIIGBF_THUMBNAILONLY,
+    SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
@@ -196,7 +196,13 @@ pub fn load_shell_thumbnail(path: &str, px: i32, is_dir: bool) -> Option<Pixels>
         let bmp = if is_dir {
             factory.GetImage(sz, SIIGBF_BIGGERSIZEOK).or_else(|_| factory.GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)).ok()?
         } else {
-            factory.GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK).or_else(|_| factory.GetImage(sz, SIIGBF_THUMBNAILONLY)).ok()?
+            // Fast path: check Windows' persistent thumbnail cache first (< 1 ms for previously viewed
+            // iPhone MOV/HEVC clips and photos), then fall back to full provider extraction.
+            factory
+                .GetImage(sz, SIIGBF_INCACHEONLY | SIIGBF_THUMBNAILONLY)
+                .or_else(|_| factory.GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK))
+                .or_else(|_| factory.GetImage(sz, SIIGBF_THUMBNAILONLY))
+                .ok()?
         };
         let mut pixels = os::image::from_hbitmap(bmp);
         let _ = DeleteObject(bmp.into());
@@ -273,7 +279,7 @@ pub fn is_rich_thumb_ext(path: &str) -> bool {
 
 type ThumbJob = (String, bool, bool, bool, i32);
 
-/// LIFO bounded STA thumbnail/icon worker thread (STA required by Windows video & folder thumbnail providers).
+/// LIFO bounded 4-worker STA thumbnail/icon pool (parallel video/photo decoding with STA COM).
 pub struct ThumbLoader {
     queue: Arc<(Mutex<VecDeque<ThumbJob>>, Condvar)>,
 }
@@ -281,25 +287,29 @@ pub struct ThumbLoader {
 impl ThumbLoader {
     pub fn new(on_loaded: impl Fn(String, Option<Pixels>) + Send + Sync + 'static) -> Self {
         let queue = Arc::new((Mutex::new(VecDeque::<ThumbJob>::new()), Condvar::new()));
-        let q2 = queue.clone();
-        let _ = std::thread::Builder::new().name("files-thumbs".into()).stack_size(512 * 1024).spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            }
-            loop {
-                let next = {
-                    let mut g = q2.0.lock().unwrap();
-                    while g.is_empty() {
-                        g = q2.1.wait(g).unwrap();
-                    }
-                    g.pop_front()
-                };
-                if let Some((path, is_dir, cloud_only, want_thumb, thumb_px)) = next {
-                    let px = load_thumbnail_or_icon(&path, is_dir, cloud_only, want_thumb, thumb_px);
-                    on_loaded(path, px);
+        let cb = Arc::new(on_loaded);
+        for worker_idx in 0..4 {
+            let q2 = queue.clone();
+            let cb2 = cb.clone();
+            let _ = std::thread::Builder::new().name(format!("files-thumbs-{worker_idx}")).stack_size(512 * 1024).spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 }
-            }
-        });
+                loop {
+                    let next = {
+                        let mut g = q2.0.lock().unwrap();
+                        while g.is_empty() {
+                            g = q2.1.wait(g).unwrap();
+                        }
+                        g.pop_front()
+                    };
+                    if let Some((path, is_dir, cloud_only, want_thumb, thumb_px)) = next {
+                        let px = load_thumbnail_or_icon(&path, is_dir, cloud_only, want_thumb, thumb_px);
+                        cb2(path, px);
+                    }
+                }
+            });
+        }
         Self { queue }
     }
 
@@ -736,6 +746,26 @@ pub fn open_terminal_here(dir: &str) {
     os::util::thread("file-term", move || {
         if !os::util::run("wt.exe", &format!("-d \"{d}\""), false) {
             let _ = os::util::run("powershell.exe", &format!("-NoExit -Command Set-Location -LiteralPath '{d}'"), false);
+        }
+    });
+}
+
+/// Launches `cmd`, `wt`, `powershell`, or `pwsh` typed directly into the address bar (Windows Explorer parity).
+pub fn open_shell_in_dir(dir: &str, shell_cmd: &str) {
+    let d = dir.to_string();
+    let cmd = shell_cmd.to_ascii_lowercase();
+    os::util::thread("addr-shell", move || match cmd.as_str() {
+        "wt" | "wt.exe" => {
+            let _ = os::util::run("wt.exe", &format!("-d \"{d}\""), false);
+        }
+        "powershell" | "powershell.exe" => {
+            let _ = os::util::run("powershell.exe", &format!("-NoExit -Command Set-Location -LiteralPath '{d}'"), false);
+        }
+        "pwsh" | "pwsh.exe" => {
+            let _ = os::util::run("pwsh.exe", &format!("-NoExit -Command Set-Location -LiteralPath '{d}'"), false);
+        }
+        _ => {
+            let _ = os::util::run("cmd.exe", &format!("/K cd /d \"{d}\""), false);
         }
     });
 }

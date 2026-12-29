@@ -363,6 +363,20 @@ pub fn compress_to_zip(path: &str) -> Option<PathBuf> {
     status.success().then_some(dest)
 }
 
+/// Extracts a `.zip` archive into a sibling folder using the pure-Rust Zip-Slip-safe extractor.
+pub fn extract_zip_here(path: &str) -> Option<PathBuf> {
+    let src = Path::new(path);
+    if !src.exists() {
+        return None;
+    }
+    let parent = src.parent()?;
+    let stem = src.file_stem()?.to_string_lossy();
+    let dest = unique_path(parent, &stem, "");
+    std::fs::create_dir_all(&dest).ok()?;
+    smooth_core::zip::extract_zip(src, &dest, |_, _| {}).ok()?;
+    Some(dest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

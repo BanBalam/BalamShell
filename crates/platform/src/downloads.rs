@@ -6,7 +6,9 @@
 //!
 //! Uses 0% CPU when no downloads or transfers are active.
 use crate::Post;
-use smooth_core::activity::{clean_download_name, parse_pipe_message, parse_steam_manifest, Source, Tracker, Transfer, TransferUpdate, MAX_PIPE_MESSAGE_BYTES, STALE_TIMEOUT_MS};
+use smooth_core::activity::{
+    clean_download_name, parse_pipe_message, parse_steam_content_log_rate, parse_steam_manifest_with_hints, Source, Tracker, Transfer, TransferUpdate, MAX_PIPE_MESSAGE_BYTES, STALE_TIMEOUT_MS,
+};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
@@ -272,8 +274,53 @@ fn scan_downloads_folder(dir: &Path, tracker: &mut Tracker, now_ms: u64) {
     tracker.retain_prefix("dl:", &live_ids);
 }
 
+fn dir_size_bounded(dir: &Path, max_files: &mut usize, depth: usize) -> u64 {
+    if depth > 6 || *max_files == 0 || !dir.is_dir() {
+        return 0;
+    }
+    let mut sum = 0u64;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if *max_files == 0 {
+            break;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() {
+            *max_files = max_files.saturating_sub(1);
+            sum = sum.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            sum = sum.saturating_add(dir_size_bounded(&entry.path(), max_files, depth + 1));
+        }
+    }
+    sum
+}
+
+fn read_steam_log_rate(libs: &[PathBuf]) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    for lib in libs {
+        let log = lib.join("logs").join("content_log.txt");
+        let Ok(mut f) = std::fs::File::open(&log) else { continue };
+        let Ok(meta) = f.metadata() else { continue };
+        let fresh = meta.modified().ok().and_then(|m| SystemTime::now().duration_since(m).ok()).is_none_or(|d| d.as_secs() <= 120);
+        if !fresh {
+            continue;
+        }
+        let len = meta.len();
+        let start = len.saturating_sub(8192);
+        if f.seek(SeekFrom::Start(start)).is_ok() {
+            let mut buf = Vec::with_capacity((len - start) as usize);
+            if f.read_to_end(&mut buf).is_ok() {
+                if let Some(rate) = parse_steam_content_log_rate(&String::from_utf8_lossy(&buf)) {
+                    return Some(rate);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn scan_steam_libs(libs: &[PathBuf], tracker: &mut Tracker, now_ms: u64) {
     let mut live_ids = vec![];
+    let mut cached_rate: Option<Option<f64>> = None;
     for lib in libs {
         let dir = lib.join("steamapps");
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -282,7 +329,13 @@ fn scan_steam_libs(libs: &[PathBuf], tracker: &mut Tracker, now_ms: u64) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
-            if let Some(upd) = parse_steam_manifest(&text) {
+            let appid = name.strip_prefix("appmanifest_").and_then(|s| s.strip_suffix(".acf")).unwrap_or("");
+            let dl_dir = dir.join("downloading").join(appid);
+            let mut budget = 1500usize;
+            let disk_bytes = if !appid.is_empty() && dl_dir.is_dir() { dir_size_bounded(&dl_dir, &mut budget, 0) } else { 0 };
+            // Only read Steam's content_log.txt when a manifest actually looks active (0% idle I/O).
+            let rate = if parse_steam_manifest_with_hints(&text, disk_bytes, None).is_some() { *cached_rate.get_or_insert_with(|| read_steam_log_rate(libs)) } else { None };
+            if let Some(upd) = parse_steam_manifest_with_hints(&text, disk_bytes, rate) {
                 live_ids.push(upd.id.clone());
                 tracker.upsert(upd, now_ms);
             }

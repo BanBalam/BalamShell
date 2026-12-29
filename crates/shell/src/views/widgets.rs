@@ -37,7 +37,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Downloads => {
                 let extra = st.downloads.len().saturating_sub(1).min(4) as f32;
                 let extra_h = if extra > 0.0 { 14.0 + extra * 48.0 } else { 0.0 };
-                (344.0, (PAD * 2.0 + 74.0 + extra_h).min(max))
+                (344.0, (PAD * 2.0 + 74.0 + extra_h + 44.0).min(max))
             }
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -89,6 +89,14 @@ fn downloads_panel(ui: &mut Ui, mut a: Rect) {
             ui.text(&sub, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
         }
     }
+    a.cut_top(10.0);
+    let actions = a.cut_top(32.0).columns(2, 8.0);
+    ui.p.fill(actions[0], 10.0, c.card);
+    ui.center(tr("Open notch"), actions[0], 12.0, 500, c.text);
+    ui.spot(actions[0], tr("Open notch"), 10.0, Act::Open(What::Home));
+    ui.p.fill(actions[1], 10.0, c.card);
+    ui.center(tr("Minimize"), actions[1], 12.0, 500, c.dim);
+    ui.spot(actions[1], tr("Minimize"), 10.0, Act::MinimizeDownloads);
 }
 
 fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {

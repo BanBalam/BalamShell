@@ -1336,37 +1336,27 @@ impl App {
                 self.open(What::Quick(Quick::Power), Some(self.here()), None);
                 return;
             }
-            VK_TAB => {
-                self.windows();
-                self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
-                self.st.switch = self.switch_all.clone();
-                self.st.selected = 0;
-                self.st.drafts.remove(&Field::Filter);
-                if !self.st.switch.is_empty() {
-                    self.open(What::Switcher, Some(self.here()), None);
-                }
-                return;
-            }
             VK_S if shift => {
                 self.close(false);
-                // In Explorer-free True Shell Mode, `ms-screenclip:` can hang invisibly waiting for
-                // ShellExperienceHost; launch `SnippingTool.exe /clip` (fallback `ms-screensketch:`) directly.
-                let has_explorer = !taskbar::explorer_bars().is_empty();
-                return util::thread("snip", move || {
-                    if has_explorer {
-                        util::run("ms-screenclip:", "", false);
-                    } else {
-                        let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
-                        let launched = alias.filter(|p| p.is_file()).is_some_and(|p| util::run(&p.to_string_lossy(), "/clip", false));
-                        if !launched {
-                            util::run("ms-screensketch:", "", false);
-                        }
+                // Ensure ShellAppRuntime is live in True Shell Mode so `ms-screenclip:` opens the direct
+                // immediate region-snipping overlay (not the full Snipping Tool window).
+                return util::thread("snip", || {
+                    if util::ensure_shell_app_runtime() && util::run("ms-screenclip:", "", false) {
+                        return;
+                    }
+                    let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
+                    let launched = alias.filter(|p| p.is_file()).is_some_and(|p| util::run(&p.to_string_lossy(), "/clip", false));
+                    if !launched {
+                        util::run("ms-screensketch:", "", false);
                     }
                 });
             }
             VK_SNAPSHOT => {
                 self.close(false);
                 return util::thread("snip-prtsc", || {
+                    if util::ensure_shell_app_runtime() && util::run("ms-screenclip:", "", false) {
+                        return;
+                    }
                     let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
                     let launched = alias.filter(|p| p.is_file()).is_some_and(|p| util::run(&p.to_string_lossy(), "/clip", false));
                     if !launched {
@@ -1375,7 +1365,13 @@ impl App {
                 });
             }
             VK_G => "ms-gamebar:",
-            VK_I => "ms-settings:",
+            VK_I => {
+                self.close(false);
+                return util::thread("win-settings", || {
+                    util::ensure_shell_app_runtime();
+                    util::run("ms-settings:", "", false);
+                });
+            }
             VK_K => "ms-settings-connectabledevices:devicediscovery",
             VK_U => "ms-settings:easeofaccess",
             VK_PAUSE => "ms-settings:about",
@@ -1393,21 +1389,10 @@ impl App {
                 "explorer.exe"
             }
             VK_R => {
-                if !taskbar::explorer_bars().is_empty() {
-                    self.close(false);
-                    return util::thread("run", || {
-                        taskbar::run_dialog();
-                    });
-                }
-                // Explorer-free Win+R: open Balam Start directly in `run:` command mode.
-                let here = self.here();
-                self.open(What::Start, Some(here), None);
-                self.st.drafts.insert(Field::Search, TextBox::new("run: "));
-                self.set_field(Some(Field::Search));
-                self.st.results = crate::search::results(&self.st, "run: ");
-                self.st.selected = 0;
-                self.dirty |= topic::SEARCH | topic::VIEW;
-                return;
+                self.close(false);
+                return util::thread("run", || {
+                    taskbar::run_dialog();
+                });
             }
             VK_D | VK_M | VK_OEM_COMMA => return self.show_desktop(),
             _ => return,

@@ -389,6 +389,13 @@ impl App {
             Act::DiscordDisconnect => {
                 let _ = self.to.discord.send(smooth_platform::discord_rpc::Cmd::Disconnect);
             }
+            Act::MinimizeDownloads => {
+                self.st.downloads_minimized = true;
+                if self.panel() == Some(&What::Widget(smooth_core::config::Island::Downloads)) {
+                    self.close(false);
+                }
+                self.dirty |= topic::PILL | topic::VIEW;
+            }
             Act::Mixer => {
                 self.st.mixer ^= true;
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
@@ -477,29 +484,40 @@ impl App {
                     }
                 }
                 let shot = u.starts_with("ms-screenclip:");
-                let has_explorer = !taskbar::explorer_bars().is_empty();
+                let is_settings = u.starts_with("ms-settings:");
                 util::thread("open", move || {
                     if shot {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
-                        if !has_explorer {
-                            let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
-                            if alias.filter(|p| p.is_file()).is_some_and(|p| util::run(&p.to_string_lossy(), "/clip", false)) {
-                                return;
-                            }
-                            let _ = util::open("ms-screensketch:");
+                        if util::ensure_shell_app_runtime() && util::open(&u) {
                             return;
                         }
+                        let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
+                        if alias.filter(|p| p.is_file()).is_some_and(|p| util::run(&p.to_string_lossy(), "/clip", false)) {
+                            return;
+                        }
+                        let _ = util::open("ms-screensketch:");
+                        return;
+                    }
+                    if is_settings {
+                        let _ = util::ensure_shell_app_runtime();
                     }
                     util::open(&u);
                 });
             }
             Act::RunCommand(raw, admin) => {
-                let cmd = raw.trim().to_string();
+                let cmd = util::expand_env_vars(raw.trim());
                 if !cmd.is_empty() {
                     self.expect();
                     self.close(false);
+                    let balam_files = self.st.cfg.general.balam_files_key;
                     util::thread("run-cmd", move || {
+                        if balam_files && std::path::Path::new(&cmd).is_dir() {
+                            if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                                let _ = util::run(&exe.to_string_lossy(), &format!("\"{cmd}\""), false);
+                                return;
+                            }
+                        }
                         let (prog, args) = split_command_line(&cmd);
                         if !util::run(&prog, &args, admin) {
                             util::open(&cmd);
@@ -607,6 +625,14 @@ impl App {
                     util::thread("terminal", move || smooth_platform::shell_new::open_terminal_at(&d));
                 }
             }
+            Act::DesktopTerminalAt(path) => {
+                util::thread("terminal", move || smooth_platform::shell_new::open_terminal_at(&path));
+            }
+            Act::DesktopOpenEditor(exe, path) => {
+                util::thread("editor", move || {
+                    let _ = util::run(&exe, &format!("\"{path}\""), false);
+                });
+            }
             Act::DesktopMoreWindows(target) => {
                 let path = target.or_else(|| smooth_platform::desktop_fs::user_desktop_dir().map(|p| p.to_string_lossy().into_owned()));
                 if let Some(p) = path {
@@ -631,6 +657,13 @@ impl App {
                 let link = self.link.clone();
                 util::thread("zip", move || {
                     let _ = smooth_platform::desktop_fs::compress_to_zip(&path);
+                    link.send(jobs::Msg::DesktopChanged);
+                });
+            }
+            Act::DesktopExtract(path) => {
+                let link = self.link.clone();
+                util::thread("unzip", move || {
+                    let _ = smooth_platform::desktop_fs::extract_zip_here(&path);
                     link.send(jobs::Msg::DesktopChanged);
                 });
             }

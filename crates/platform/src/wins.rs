@@ -529,6 +529,41 @@ pub fn minimize_others(keep: isize) {
         }
     }
 }
+
+/// Sets `MINIMIZEDMETRICS.iArrange = ARW_HIDE (8)` in Explorer-free True Shell Mode so minimized
+/// windows hide cleanly off-screen instead of stacking as mini titlebars behind the taskbar.
+/// Persists the prior value to `%LOCALAPPDATA%\BalamShell\minmetrics.txt` for clean restoration.
+pub fn hide_minimized_windows() {
+    let mut mm = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, ..Default::default() };
+    unsafe {
+        if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, mm.cbSize, Some((&mut mm as *mut MINIMIZEDMETRICS).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_err() {
+            return;
+        }
+        let backup = crate::util::data_dir().join("minmetrics.txt");
+        if !backup.is_file() {
+            let _ = std::fs::write(&backup, mm.iArrange.0.to_string());
+        }
+        if (mm.iArrange.0 & ARW_HIDE) == 0 {
+            mm.iArrange = MINIMIZEDMETRICS_ARRANGE(mm.iArrange.0 | ARW_HIDE);
+            let _ = SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, Some((&mut mm as *mut MINIMIZEDMETRICS).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        }
+    }
+}
+
+/// Restores the original `MINIMIZEDMETRICS.iArrange` value saved before True Shell Mode.
+pub fn restore_minimized_windows() {
+    let backup = crate::util::data_dir().join("minmetrics.txt");
+    let Ok(raw) = std::fs::read_to_string(&backup) else { return };
+    let Ok(orig) = raw.trim().parse::<i32>() else { return };
+    let mut mm = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, ..Default::default() };
+    unsafe {
+        if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, mm.cbSize, Some((&mut mm as *mut MINIMIZEDMETRICS).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() {
+            mm.iArrange = MINIMIZEDMETRICS_ARRANGE(orig);
+            let _ = SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, Some((&mut mm as *mut MINIMIZEDMETRICS).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        }
+    }
+    let _ = std::fs::remove_file(&backup);
+}
 pub fn close(h: isize) {
     unsafe {
         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));

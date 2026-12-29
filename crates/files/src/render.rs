@@ -154,6 +154,7 @@ pub fn run(args: &[String]) -> Result<()> {
             show_preview_pane: true,
             cut_paths: &[],
             lasso: None,
+            drag_ghost: None,
             recycle_info: (14, 128 << 20),
             recycle_items: &[],
             hover: Some(ui::Hit::Entry(4)),
@@ -186,6 +187,7 @@ pub fn run(args: &[String]) -> Result<()> {
                         is_zip: true,
                         shell_new: vec![],
                         new_icons: HashMap::new(),
+                        editors: vec![],
                     };
                     let (mw, mh, _) = ui::menu_layout(&menu);
                     let mr = rect(menu.x, menu.y, mw, mh);

@@ -114,14 +114,16 @@ pub enum MenuAct {
     Open,
     RunAdmin(String),
     OpenWith(String),
+    OpenInEditor { exe: String, target: String },
     OpenNewTab,
+    OpenNewWindow(String),
     QuickView,
     NewFolder,
     NewShell(usize),
     PinToggle(String),
     CompressZip,
     ExtractZip(String),
-    TerminalHere,
+    TerminalHere(String),
     CopyPath(String),
     Properties(String),
     MoreWindows(String),
@@ -138,6 +140,7 @@ pub struct ContextMenuState {
     pub is_zip: bool,
     pub shell_new: Vec<smooth_platform::shell_new::ShellNewItem>,
     pub new_icons: HashMap<String, Rc<Bitmap>>,
+    pub editors: Vec<(&'static str, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +168,8 @@ pub struct UiState<'a> {
     pub show_preview_pane: bool,
     pub cut_paths: &'a [String],
     pub lasso: Option<Rect>,
+    /// Visual floating drag preview `(paths, cursor_x_dip, cursor_y_dip)`.
+    pub drag_ghost: Option<(&'a [String], f32, f32)>,
     pub recycle_info: (u64, u64),
     pub recycle_items: &'a [RecycleItem],
     pub hover: Option<Hit>,
@@ -236,6 +241,33 @@ pub fn paint_window(p: &mut Painter, st: &UiState<'_>) -> FrameOut {
     let status_r = rect(0.0, st.h - STATUS_H, st.w, STATUS_H);
     p.fill(rect(0.0, status_r.y, st.w, 1.0), 0.0, c.line);
     paint_status(p, st, status_r);
+
+    // 5. Real-time Visual Drag Ghost card following cursor while dragging files.
+    if let Some((paths, gx, gy)) = st.drag_ghost {
+        if let Some(first) = paths.first() {
+            let name = std::path::Path::new(first).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| first.clone());
+            let card_w = (p.measure(&name, 12.5, 600) + 74.0).clamp(150.0, 290.0);
+            let card_h = 44.0;
+            let cx = (gx + 14.0).clamp(6.0, (st.w - card_w - 6.0).max(6.0));
+            let cy = (gy + 12.0).clamp(6.0, (st.h - card_h - 6.0).max(6.0));
+            let gr = rect(cx, cy, card_w, card_h);
+            p.fill(gr.offset(0.0, 3.0), tokens::RADIUS_MD, Color::BLACK.alpha(0.28));
+            p.fill(gr, tokens::RADIUS_MD, c.solid.alpha(if c.dark { 0.88 } else { 0.92 }));
+            p.stroke(gr, tokens::RADIUS_MD, 1.4, c.accent.alpha(0.85));
+            let icon_r = rect(gr.x + 8.0, gr.cy() - 14.0, 28.0, 28.0);
+            if let Some(Some(bmp)) = st.thumbs.get(first) {
+                p.image(bmp, icon_r, 4.0, 0.95);
+            } else {
+                p.icon(if std::path::Path::new(first).is_dir() { g::FOLDER } else { g::FILE }, icon_r, 18.0, c.accent);
+            }
+            p.text(&name, rect(icon_r.right() + 8.0, gr.y, gr.w - 48.0, gr.h), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: c.text, wrap: false });
+            if paths.len() > 1 {
+                let badge = rect(gr.right() - 28.0, gr.y - 8.0, 24.0, 20.0);
+                p.fill(badge, 10.0, c.accent);
+                p.text(&format!("{}", paths.len()), badge, TextStyle { size: 11.0, weight: 700, align: Align::Center, color: c.on_accent, wrap: false });
+            }
+        }
+    }
 
     out
 }
@@ -1024,6 +1056,7 @@ pub fn menu_layout(menu: &ContextMenuState) -> (f32, f32, Vec<MenuItem>) {
         }
         if menu.target_is_dir {
             items.push(MenuItem::Action(g::ADD, None, tr("Open in new tab").into(), MenuAct::OpenNewTab, false));
+            items.push(MenuItem::Action(g::FOLDER, None, tr("Open in new window").into(), MenuAct::OpenNewWindow(path.clone()), false));
             items.push(MenuItem::Action(
                 if menu.is_pinned { g::UNPIN } else { g::PIN },
                 None,
@@ -1031,6 +1064,12 @@ pub fn menu_layout(menu: &ContextMenuState) -> (f32, f32, Vec<MenuItem>) {
                 MenuAct::PinToggle(path.clone()),
                 false,
             ));
+            items.push(MenuItem::Action(g::TERMINAL, None, tr("Open in Terminal").into(), MenuAct::TerminalHere(path.clone()), false));
+        }
+        if !menu.editors.is_empty() {
+            for (lbl, exe) in &menu.editors {
+                items.push(MenuItem::Action(g::TERMINAL, None, tr(lbl).into(), MenuAct::OpenInEditor { exe: exe.clone(), target: path.clone() }, false));
+            }
         }
         items.push(MenuItem::Sep);
         items.push(MenuItem::Action(g::ZIP, None, tr("Compress to ZIP").into(), MenuAct::CompressZip, false));
@@ -1046,7 +1085,13 @@ pub fn menu_layout(menu: &ContextMenuState) -> (f32, f32, Vec<MenuItem>) {
             items.push(MenuItem::Action(g::FILE, Some(sn.ext.clone()), format!("{}: {}", tr("New"), sn.label), MenuAct::NewShell(idx), false));
         }
         items.push(MenuItem::Sep);
-        items.push(MenuItem::Action(g::TERMINAL, None, tr("Open in Terminal").into(), MenuAct::TerminalHere, false));
+        items.push(MenuItem::Action(g::TERMINAL, None, tr("Open in Terminal").into(), MenuAct::TerminalHere(menu.current_dir.clone()), false));
+        for (lbl, exe) in &menu.editors {
+            items.push(MenuItem::Action(g::TERMINAL, None, tr(lbl).into(), MenuAct::OpenInEditor { exe: exe.clone(), target: menu.current_dir.clone() }, false));
+        }
+        if !menu.current_dir.is_empty() && !menu.current_dir.starts_with("balam://") {
+            items.push(MenuItem::Action(g::INFO, None, tr("Properties").into(), MenuAct::Properties(menu.current_dir.clone()), false));
+        }
     }
 
     // Legacy third-party shell extensions (Git, VLC, AnyCode, etc.) stay cleanly under "More options (Windows)"

@@ -178,15 +178,24 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             if can_admin {
                 v.push(i(g::SHIELD, tr("Run as administrator"), Act::DesktopRunAdmin(path.clone())));
             }
-            if !is_dir {
+            if is_dir {
+                v.push(i(g::CODE, tr("Open in Terminal"), Act::DesktopTerminalAt(path.clone())));
+            } else {
                 v.push(i(g::APPS, tr("Open with…"), Act::DesktopOpenWith(path.clone())));
+            }
+            for (ed_label, ed_exe) in smooth_platform::shell_new::dev_editors() {
+                v.push(i(g::CODE, tr(ed_label), Act::DesktopOpenEditor(ed_exe, path.clone())));
             }
             v.push(i(g::FOLDER, tr("Open file location"), Act::Reveal(path.clone())));
             v.push(i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())));
             if matches!(ext.as_str(), "exe" | "lnk") {
                 v.push(i(g::PIN, tr("Pin to the bar"), Act::Pin(path.clone())));
             }
-            v.push(i(g::DOWNLOAD, tr("Compress to ZIP"), Act::DesktopCompress(path.clone())));
+            if ext == "zip" {
+                v.push(i(g::DOWNLOAD, tr("Extract here"), Act::DesktopExtract(path.clone())));
+            } else {
+                v.push(i(g::DOWNLOAD, tr("Compress to ZIP"), Act::DesktopCompress(path.clone())));
+            }
             // Keep the primary menu clean like Windows 11; legacy third-party verbs live under "More options (Windows)".
             v.push(None);
             v.push(i(g::INFO, tr("Properties"), Act::DesktopProperties(path.clone())));

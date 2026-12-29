@@ -156,6 +156,8 @@ struct App {
     lasso_start: Option<(f32, f32)>,
     lasso_rect: Option<smooth_core::Rect>,
     drag_paths: Option<(Vec<String>, f32, f32)>,
+    drag_pos: Option<(f32, f32)>,
+    editors: Vec<(&'static str, String)>,
 
     thumbs: HashMap<String, Option<Rc<Bitmap>>>,
     /// Tracks `(size, modified_utc, want_thumb, thumb_px)` per cached thumbnail so finished copies
@@ -282,6 +284,8 @@ fn run_app(initial_arg: Option<String>, select_file: Option<String>) -> Result<(
         lasso_start: None,
         lasso_rect: None,
         drag_paths: None,
+        drag_pos: None,
+        editors: os::shell_new::dev_editors(),
         thumbs: HashMap::new(),
         thumb_stamps: HashMap::new(),
         new_icons: HashMap::new(),
@@ -377,9 +381,7 @@ fn apply_config(gfx: &Gfx, cfg: &Config) -> (Palette, Motion) {
 
 fn resolve_backdrop(cfg: &Config) -> Backdrop {
     let look = os::util::system_look();
-    // In Explorer-free True Shell Mode, HostBackdropBrush can render solid black; use clean Solid/scrim backdrop.
-    let no_explorer = os::taskbar::explorer_bars().is_empty();
-    if no_explorer || cfg.look.glass == CfgGlass::Solid || cfg.look.finish == GlassFinish::Obsidian || !os::util::win11() || !look.transparency {
+    if cfg.look.glass == CfgGlass::Solid || cfg.look.finish == GlassFinish::Obsidian || !os::util::win11() || !look.transparency {
         Backdrop::Solid
     } else {
         Backdrop::Live
@@ -499,6 +501,7 @@ impl App {
             show_preview_pane: self.prefs.show_preview_pane,
             cut_paths: &self.cut_paths,
             lasso: self.lasso_rect,
+            drag_ghost: self.drag_paths.as_ref().zip(self.drag_pos).map(|((p, _, _), (gx, gy))| (p.as_slice(), gx, gy)),
             recycle_info: self.recycle_info,
             recycle_items: &self.recycle_items,
             hover: self.hover.clone(),
@@ -622,6 +625,24 @@ impl App {
                     }
                     return;
                 }
+                if let Some((paths, sx, sy)) = &self.drag_paths {
+                    if (x - sx).hypot(y - sy) > 8.0 {
+                        // When dragged outside the window edge, launch native Windows OLE DoDragDrop so
+                        // files drop seamlessly into Discord, WhatsApp, Brave, or video editors.
+                        if x <= 4.0 || y <= 4.0 || x >= self.w_dip() - 4.0 || y >= self.h_dip() - 4.0 {
+                            let drag_out = paths.clone();
+                            self.drag_paths = None;
+                            self.drag_pos = None;
+                            self.dirty = true;
+                            os::shell_new::start_shell_file_drag(self.hwnd.0 as isize, &drag_out);
+                            return;
+                        }
+                        self.drag_pos = Some((x, y));
+                        self.hover = self.frame.hit_at(x, y);
+                        self.dirty = true;
+                        return;
+                    }
+                }
                 let nh = self.frame.hit_at(x, y);
                 if nh != self.hover {
                     self.hover = nh;
@@ -634,7 +655,9 @@ impl App {
                     self.lasso_rect = None;
                     self.dirty = true;
                 }
+                self.drag_pos = None;
                 if let Some((paths, sx, sy)) = self.drag_paths.take() {
+                    self.dirty = true;
                     if (x - sx).hypot(y - sy) > 10.0 {
                         let target_dir = match self.frame.hit_at(x, y) {
                             Some(Hit::Entry(idx)) => self.entries.get(idx).filter(|e| e.is_dir).map(|e| e.path.clone()),
@@ -968,6 +991,7 @@ impl App {
             is_zip,
             shell_new: self.shell_new.clone(),
             new_icons: self.new_icons.clone(),
+            editors: self.editors.clone(),
         };
         let (mw, mh, _) = ui::menu_layout(&state);
         let mx = x.min((self.w_dip() - mw - 10.0).max(8.0)).max(8.0);
@@ -1079,12 +1103,25 @@ impl App {
             }
             MenuAct::RunAdmin(p) => fs_ops::run_as_admin(p),
             MenuAct::OpenWith(p) => fs_ops::open_with(p),
+            MenuAct::OpenInEditor { exe, target } => {
+                os::util::thread("open-editor", move || {
+                    let _ = os::util::run(&exe, &format!("\"{target}\""), false);
+                });
+            }
             MenuAct::OpenNewTab => {
                 if let Some(e) = self.tabs.current().selected.first().and_then(|&i| self.entries.get(i)) {
                     if e.is_dir {
                         self.tabs.open_tab(e.path.clone());
                         self.reload_dir();
                     }
+                }
+            }
+            MenuAct::OpenNewWindow(p) => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let exe = exe.to_string_lossy().into_owned();
+                    os::util::thread("new-files-win", move || {
+                        let _ = os::util::run(&exe, &format!("\"{p}\""), false);
+                    });
                 }
             }
             MenuAct::QuickView => self.toggle_quickview(),
@@ -1135,9 +1172,9 @@ impl App {
                     wake_window(raw_hwnd);
                 });
             }
-            MenuAct::TerminalHere => {
-                if !dir.starts_with("balam://") {
-                    fs_ops::open_terminal_here(&dir);
+            MenuAct::TerminalHere(target_dir) => {
+                if !target_dir.starts_with("balam://") && !target_dir.is_empty() {
+                    fs_ops::open_terminal_here(&target_dir);
                 }
             }
             MenuAct::CopyPath(p) => {
@@ -1278,9 +1315,18 @@ impl App {
         let text = self.edit_box.text.trim().to_string();
         match mode {
             ActiveEdit::Path => {
-                if !text.is_empty() && (Path::new(&text).is_dir() || text.eq_ignore_ascii_case(THIS_PC) || text.eq_ignore_ascii_case(RECYCLE_BIN)) {
-                    self.tabs.current_mut().navigate(text);
-                    self.reload_dir();
+                let low = text.to_ascii_lowercase();
+                if matches!(low.as_str(), "cmd" | "cmd.exe" | "wt" | "wt.exe" | "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe") {
+                    let cur = self.tabs.current().path.clone();
+                    if !cur.starts_with("balam://") {
+                        fs_ops::open_shell_in_dir(&cur, &low);
+                    }
+                } else {
+                    let expanded = os::util::expand_env_vars(&text);
+                    if !expanded.is_empty() && (Path::new(&expanded).is_dir() || expanded.starts_with(r"\\") || expanded.eq_ignore_ascii_case(THIS_PC) || expanded.eq_ignore_ascii_case(RECYCLE_BIN)) {
+                        self.tabs.current_mut().navigate(expanded);
+                        self.reload_dir();
+                    }
                 }
             }
             ActiveEdit::Search => {

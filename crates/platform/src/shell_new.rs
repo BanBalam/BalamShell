@@ -335,6 +335,70 @@ pub fn icon_for_ext(ext: &str) -> Option<crate::image::Pixels> {
     px
 }
 
+/// Detects clean, well-known developer editors installed on the system for Windows 11-style primary context menus
+/// without exposing noisy legacy Registry verbs (`AnyCode`, `git_gui`, `pintohomefile`, etc.).
+pub fn dev_editors() -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let code_candidates =
+        [std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Programs\Microsoft VS Code\Code.exe")), Some(PathBuf::from(r"C:\Program Files\Microsoft VS Code\Code.exe"))];
+    if let Some(p) = code_candidates.into_iter().flatten().find(|p| p.is_file()) {
+        out.push(("Open with Code", p.to_string_lossy().into_owned()));
+    }
+    let vs_roots = [
+        r"C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\devenv.exe",
+        r"C:\Program Files\Microsoft Visual Studio\2022\Professional\Common7\IDE\devenv.exe",
+        r"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\devenv.exe",
+        r"C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\devenv.exe",
+    ];
+    if let Some(p) = vs_roots.into_iter().map(PathBuf::from).find(|p| p.is_file()) {
+        out.push(("Open with Visual Studio", p.to_string_lossy().into_owned()));
+    }
+    out
+}
+
+/// Starts native Windows Shell OLE Drag & Drop (`SHDoDragDrop`) for one or more file paths so
+/// users can drag files out of Balam Files directly into Discord, WhatsApp, Brave, or video editors.
+pub fn start_shell_file_drag(owner_hwnd: isize, paths: &[String]) {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
+    use windows::Win32::UI::Shell::SHDoDragDrop;
+    let Some(first) = paths.first() else { return };
+    unsafe {
+        let _ = OleInitialize(None);
+        let hwnd = HWND(owner_hwnd as *mut _);
+        let mut full_pidls = Vec::new();
+        let mut child_ptrs = Vec::new();
+        let mut parent_folder: Option<IShellFolder> = None;
+        for p in paths {
+            let mut pidl = std::ptr::null_mut();
+            if SHParseDisplayName(&HSTRING::from(p), None, &mut pidl, 0, None).is_ok() && !pidl.is_null() {
+                let mut child = std::ptr::null_mut();
+                if let Ok(folder) = SHBindToParent::<IShellFolder>(pidl, Some(&mut child)) {
+                    if parent_folder.is_none() {
+                        parent_folder = Some(folder);
+                    }
+                    child_ptrs.push(child as *const _);
+                    full_pidls.push(pidl);
+                } else {
+                    CoTaskMemFree(Some(pidl.cast()));
+                }
+            }
+        }
+        if let Some(folder) = parent_folder {
+            if !child_ptrs.is_empty() {
+                if let Ok(data_obj) = folder.GetUIObjectOf::<IDataObject>(hwnd, &child_ptrs, None) {
+                    let _ = SHDoDragDrop(Some(hwnd), &data_obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+                }
+            }
+        } else {
+            let _ = first;
+        }
+        for pidl in full_pidls {
+            CoTaskMemFree(Some(pidl.cast()));
+        }
+    }
+}
+
 /// Executes a static Registry verb command template (replacing `%1`/`%V`/`%L` safely).
 pub fn run_static_verb(template: &str, target: &str) {
     if let Some((exe, args)) = smooth_core::files_model::expand_verb_command(template, target) {

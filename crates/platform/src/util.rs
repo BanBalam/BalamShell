@@ -897,6 +897,70 @@ pub fn toggle_accessibility(tool: AccessTool) {
     }
 }
 
+/// Expands Windows environment variables such as `%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`.
+pub fn expand_env_vars(input: &str) -> String {
+    use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let src = HSTRING::from(input);
+    let needed = unsafe { ExpandEnvironmentStringsW(&src, None) };
+    if needed == 0 || needed > 32_768 {
+        return input.to_string();
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let written = unsafe { ExpandEnvironmentStringsW(&src, Some(&mut buf)) };
+    if written == 0 {
+        return input.to_string();
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+/// Ensures Windows 11's lightweight `ShellAppRuntime.exe` immersive broker is running when
+/// `explorer.exe` is absent (True Shell Mode), enabling native `ms-settings:` (`Win+I`),
+/// instant `ms-screenclip:` (`Win+Shift+S`), and `Win+Tab` Virtual Desktops without launching Explorer.
+pub fn ensure_shell_app_runtime() -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    if !crate::taskbar::explorer_bars().is_empty() {
+        return true;
+    }
+    let exe = std::path::Path::new(r"C:\Windows\System32\ShellAppRuntime.exe");
+    if !exe.is_file() {
+        return false;
+    }
+    let running = unsafe {
+        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let mut pe = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut found = false;
+            if Process32FirstW(snap, &mut pe).is_ok() {
+                loop {
+                    let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                    if String::from_utf16_lossy(&pe.szExeFile[..len]).eq_ignore_ascii_case("ShellAppRuntime.exe") {
+                        found = true;
+                        break;
+                    }
+                    if Process32NextW(snap, &mut pe).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+            found
+        } else {
+            false
+        }
+    };
+    if running {
+        return true;
+    }
+    let ok = run_command_line(r#""C:\Windows\System32\ShellAppRuntime.exe""#);
+    if ok {
+        std::thread::sleep(std::time::Duration::from_millis(900));
+    }
+    ok
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

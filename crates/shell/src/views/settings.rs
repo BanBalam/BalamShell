@@ -21,6 +21,7 @@ fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
+        Page::Notch => (g::BOLT, tr("Notch / Dynamic Island")),
         Page::Bar => (g::APPS, tr("Bar")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
@@ -50,7 +51,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
-        let r = nav.cut_top(36.0).inset(0.0, 1.5);
+        let r = nav.cut_top(34.0).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
         if on {
@@ -262,6 +263,40 @@ fn rows(l: &mut List, p: Page) {
             if !st.look.animations {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
+        }
+        Page::Notch => {
+            l.section(tr("Notch & Dynamic Island"));
+            l.toggle(tr("Top notch"), tr("Attach the pill to the top edge"), cfg.bar.notch, |c| c.bar.notch ^= true);
+            l.toggle(tr("Combine with taskbar"), tr("Place the pill next to your apps on the taskbar"), cfg.bar.pill_in_bar, |c| {
+                c.bar.pill_in_bar ^= true;
+                c.bar.places.remove(&Island::Pill);
+            });
+            if let Some(q) = l.row(tr("Dynamic Island size"), "", 250.0) {
+                let scale = cfg.bar.pill_scale;
+                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                let range = Bar::PILL_SCALE_MAX - Bar::PILL_SCALE_MIN;
+                l.ui.slider(slider, (scale - Bar::PILL_SCALE_MIN) / range, None, tr("Dynamic Island size"), Slide::PillScale);
+                let color = l.ui.c.text;
+                l.ui.right(&format!("{}%", (scale * 100.0).round() as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+            }
+            l.section(tr("Downloads & Calls"));
+            l.pick(
+                tr("Show downloads in"),
+                tr("Choose between the Notch / Dynamic Island or the app icon on the taskbar"),
+                picks!(cfg.bar.downloads_island, bar.downloads_island; tr("Notch") => ReactivePlacement::Notch, tr("Taskbar") => ReactivePlacement::BarBubble, tr("Off") => ReactivePlacement::Off),
+            );
+            l.pick(
+                tr("Active call bubble"),
+                "",
+                picks!(cfg.bar.call_island, bar.call_island; tr("Notch") => ReactivePlacement::Notch, tr("Taskbar") => ReactivePlacement::BarBubble, tr("Off") => ReactivePlacement::Off),
+            );
+            l.section(tr("Content & Behavior"));
+            l.toggle(tr("Show in the pill"), tr("Show notifications in the Notch / Dynamic Island"), cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
+            l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.toggle(tr("Scroll long titles"), "", cfg.look.marquee, |c| c.look.marquee ^= true);
+            l.toggle(tr("Colour from the album cover"), "", cfg.look.album_colour, |c| c.look.album_colour ^= true);
+            l.toggle(tr("Scroll dock icons for app volume"), tr("Use the mouse wheel over an open app icon to adjust its volume"), cfg.bar.dock_scroll_volume, |c| c.bar.dock_scroll_volume ^= true);
         }
         Page::Bar => {
             l.section(tr("Position"));

@@ -605,6 +605,25 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 };
                 ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
             }
+            // Show download progress bar directly on the matching app's taskbar icon when configured for Taskbar (or minimized from Notch).
+            if (st.cfg.bar.downloads_island == smooth_core::config::ReactivePlacement::BarBubble || st.downloads_minimized) && !st.downloads.is_empty() {
+                let low = format!("{} {}", t.id, st.app_name(&t.id)).to_ascii_lowercase();
+                let dl = st.downloads.iter().find(|d| match d.source {
+                    smooth_core::activity::Source::Steam => low.contains("steam"),
+                    smooth_core::activity::Source::Brave => low.contains("brave"),
+                    smooth_core::activity::Source::Edge => low.contains("edge"),
+                    smooth_core::activity::Source::Chrome => low.contains("chrome"),
+                    smooth_core::activity::Source::Firefox => low.contains("firefox"),
+                    smooth_core::activity::Source::BalamFiles => low.contains("balam-files") || low.contains("explorer"),
+                    _ => false,
+                });
+                if let Some(d) = dl {
+                    let frac = d.fraction().unwrap_or(0.20).clamp(0.05, 1.0);
+                    let track = rect(r.cx() - 14.0, r.bottom() - 6.5, 28.0, 4.0);
+                    ui.p.fill(track, 2.0, c.track);
+                    ui.p.fill(rect(track.x, track.y, (track.w * frac).max(4.0), track.h), 2.0, c.good);
+                }
+            }
         });
     }
     if n < tasks.len() {
