@@ -1650,6 +1650,21 @@ impl App {
         }
         self.reserve();
         self.sync_banners();
+        self.sync_file_manager();
+    }
+
+    /// Keep `balam-files.exe` registered as the per-user default folder & drive handler when enabled.
+    fn sync_file_manager(&self) {
+        if self.run.trial {
+            return;
+        }
+        if self.st.cfg.general.balam_files_key {
+            if let Some(exe) = os::backup::files_exe_path() {
+                let _ = os::backup::enable_default_file_manager(&exe);
+            }
+        } else {
+            os::backup::disable_default_file_manager();
+        }
     }
 
     /// Suppress native Windows 11 toast banners on every monitor while Dynamic Island alerts are active.
@@ -2717,6 +2732,9 @@ impl App {
         }
         if was.alerts.in_pill != now.alerts.in_pill || was.reads_notifications() != now.reads_notifications() {
             self.sync_banners();
+        }
+        if was.general.balam_files_key != now.general.balam_files_key {
+            self.sync_file_manager();
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);

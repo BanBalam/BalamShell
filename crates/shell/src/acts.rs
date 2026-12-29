@@ -503,10 +503,9 @@ impl App {
                 self.close(false);
                 if self.st.cfg.general.balam_files_key {
                     if let Some(exe) = smooth_platform::backup::files_exe_path() {
-                        let dir = std::path::Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or(p);
                         let exe = exe.to_string_lossy().into_owned();
                         util::thread("balam-files", move || {
-                            let _ = util::run(&exe, &format!("\"{dir}\""), false);
+                            let _ = util::run(&exe, &format!("/select,\"{p}\""), false);
                         });
                         return;
                     }
@@ -787,7 +786,17 @@ impl App {
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
     fn app(&mut self, id: &str, monitor: isize) {
-        let w = self.windows_of(id, monitor);
+        let mut w = self.windows_of(id, monitor);
+        if w.is_empty() && self.st.cfg.general.balam_files_key && is_explorer_app(id) && smooth_platform::backup::files_exe_path().is_some() {
+            // Treat open `balam-files.exe` windows as the target of a pinned File Explorer dock icon.
+            w = self
+                .st
+                .wins
+                .iter()
+                .filter(|x| x.exe.to_ascii_lowercase().ends_with("\\balam-files.exe") && (self.st.cfg.bar.apps_on == smooth_core::config::AppsOn::Everywhere || x.monitor == monitor))
+                .map(|x| x.hwnd)
+                .collect();
+        }
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
         let Some(first) = w.first().copied() else {
@@ -833,6 +842,15 @@ impl App {
         self.expect();
         self.close(false);
         self.starts(&id);
+        if !admin && self.st.cfg.general.balam_files_key && is_explorer_app(&id) {
+            if let Some(exe) = smooth_platform::backup::files_exe_path() {
+                let exe = exe.to_string_lossy().into_owned();
+                util::thread("balam-files", move || {
+                    let _ = util::run(&exe, "", false);
+                });
+                return;
+            }
+        }
         util::thread("launch", move || {
             apps::launch(&id, admin);
         });
@@ -1023,5 +1041,24 @@ fn split_command_line(raw: &str) -> (String, String) {
     match s.split_once(char::is_whitespace) {
         Some((prog, args)) => (prog.to_string(), args.trim().to_string()),
         None => (s.to_string(), String::new()),
+    }
+}
+
+/// Returns `true` when `id` refers to Windows File Explorer (pinned dock item, Start menu entry, or executable path).
+fn is_explorer_app(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    lower == smooth_core::tasks::EXPLORER.to_ascii_lowercase() || lower == "explorer.exe" || lower.ends_with("\\explorer.exe")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_windows_explorer_ids() {
+        assert!(is_explorer_app("Microsoft.Windows.Explorer"));
+        assert!(is_explorer_app(r"C:\Windows\explorer.exe"));
+        assert!(is_explorer_app("explorer.exe"));
+        assert!(!is_explorer_app(r"C:\Users\Ada\Programs\BalamShell\balam-files.exe"));
     }
 }

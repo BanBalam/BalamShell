@@ -157,6 +157,13 @@ where
             }
         }
 
+        let files_exe = targets.install_dir.join("balam-files.exe");
+        if opts.balam_files_win_e && files_exe.is_file() {
+            let _ = os::backup::enable_default_file_manager(&files_exe);
+        } else {
+            os::backup::disable_default_file_manager();
+        }
+
         if opts.start_menu_shortcut {
             create_shortcut(&targets.start_menu_shortcut, &shell_dst);
         }
@@ -178,6 +185,7 @@ where
     on_progress(0.15, "Restoring Windows shell and defaults…");
     if targets.touch_system {
         os::notify::restore_banners();
+        os::backup::disable_default_file_manager();
         let boot = targets.install_dir.join("balam-boot.exe");
         if boot.is_file() {
             let _ = Command::new(&boot).arg("--restore-all").creation_flags(CREATE_NO_WINDOW.0).status();
