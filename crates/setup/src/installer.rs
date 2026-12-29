@@ -35,11 +35,41 @@ pub struct InstallOptions {
     pub start_menu_shortcut: bool,
     pub balam_files_win_e: bool,
     pub keep_config_on_uninstall: bool,
+    /// Optional 100% reversible System Diet toggles (off by default unless user enables them).
+    pub diet_widgets: bool,
+    pub diet_cross_device: bool,
+    /// Real Windows startup apps pre-populated from `StartupApproved`: `(name, enabled)`.
+    pub startup_choices: Vec<(String, bool)>,
 }
 
 impl Default for InstallOptions {
     fn default() -> Self {
-        Self { start_with_windows: true, true_shell: false, start_menu_shortcut: true, balam_files_win_e: true, keep_config_on_uninstall: true }
+        Self {
+            start_with_windows: true,
+            true_shell: false,
+            start_menu_shortcut: true,
+            balam_files_win_e: true,
+            keep_config_on_uninstall: true,
+            diet_widgets: false,
+            diet_cross_device: false,
+            startup_choices: Vec::new(),
+        }
+    }
+}
+
+impl InstallOptions {
+    /// Loads default options seeded with the user's real Windows `StartupApproved` startup list.
+    pub fn detect_system() -> Self {
+        let mut opts = Self::default();
+        let existing_cfg = os::backup::load_startup_config();
+        let entries = os::backup::list_startup_entries();
+        for e in entries {
+            let enabled = existing_cfg.effective_rule_with_windows(&e.name, &e.command, e.windows_enabled) != smooth_core::boot::StartupRule::Block;
+            if !opts.startup_choices.iter().any(|(n, _)| n.eq_ignore_ascii_case(&e.name)) {
+                opts.startup_choices.push((e.name, enabled));
+            }
+        }
+        opts
     }
 }
 
@@ -142,11 +172,21 @@ where
     cfg.general.balam_files_key = opts.balam_files_win_e;
     cfg.save(&cfg_path).map_err(|e| format!("save config.toml: {e}"))?;
 
+    // Persist startup.toml mirroring Windows StartupApproved + user's selections in the wizard.
+    if !opts.startup_choices.is_empty() {
+        let mut scfg = smooth_core::boot::StartupConfig::default();
+        for (name, enabled) in &opts.startup_choices {
+            scfg.set_rule(name, if *enabled { smooth_core::boot::StartupRule::Allow } else { smooth_core::boot::StartupRule::Block });
+        }
+        let startup_path = targets.data_dir.join("startup.toml");
+        let _ = write_atomic(&startup_path, smooth_core::boot::render_startup_toml(&scfg).as_bytes());
+    }
+
     if targets.touch_system {
         if opts.start_with_windows && !opts.true_shell {
             let cmd = format!("\"{}\"", shell_dst.display());
             let _ = os::util::reg_set_text(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, &cmd);
-        } else if !opts.start_with_windows {
+        } else {
             os::util::reg_delete(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
         }
 
@@ -155,6 +195,14 @@ where
             if boot.is_file() {
                 let _ = os::backup::enable_true_shell(&boot);
             }
+        }
+
+        if opts.diet_widgets {
+            let _ = os::diet::set_widgets_disabled(true);
+        }
+        if opts.diet_cross_device {
+            let _ = os::diet::set_cross_device_disabled(true);
+            let _ = os::diet::set_edge_autolaunch_blocked(true);
         }
 
         let files_exe = targets.install_dir.join("balam-files.exe");

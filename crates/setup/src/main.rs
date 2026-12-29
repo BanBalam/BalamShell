@@ -107,7 +107,8 @@ fn run_gui(start_mode: Mode) -> Result<()> {
         Mode::Uninstall => Screen::Uninstall,
         _ => Screen::Welcome,
     };
-    let mut opts = InstallOptions::default();
+    let mut opts = InstallOptions::detect_system();
+    let mut startup_page = 0usize;
     let mut progress = 0.0f32;
     let mut status = String::new();
     let mut error: Option<String> = None;
@@ -140,7 +141,7 @@ fn run_gui(start_mode: Mode) -> Result<()> {
     let mut quit = false;
     while !quit {
         if dirty {
-            let st = ViewState { pal, es, screen, existing, opts: &opts, progress, status: &status, error: error.as_deref(), uninstalled, hover };
+            let st = ViewState { pal, es, screen, existing, opts: &opts, startup_page, progress, status: &status, error: error.as_deref(), uninstalled, hover };
             layer.paint(W, H, scale, |p| {
                 spots = ui::paint(p, &st);
             })?;
@@ -181,12 +182,23 @@ fn run_gui(start_mode: Mode) -> Result<()> {
                                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
                             },
                             Action::GoOptions => screen = Screen::Options,
+                            Action::GoStartupDiet => screen = Screen::StartupDiet,
                             Action::BackWelcome => screen = Screen::Welcome,
+                            Action::BackOptions => screen = Screen::Options,
                             Action::GoUninstall => screen = Screen::Uninstall,
                             Action::ToggleStartWindows => opts.start_with_windows ^= true,
                             Action::ToggleTrueShell => opts.true_shell ^= true,
                             Action::ToggleShortcut => opts.start_menu_shortcut ^= true,
                             Action::ToggleBalamFiles => opts.balam_files_win_e ^= true,
+                            Action::ToggleDietWidgets => opts.diet_widgets ^= true,
+                            Action::ToggleDietCrossDevice => opts.diet_cross_device ^= true,
+                            Action::ToggleStartup(i) => {
+                                if let Some((_, on)) = opts.startup_choices.get_mut(i) {
+                                    *on ^= true;
+                                }
+                            }
+                            Action::StartupPagePrev => startup_page = startup_page.saturating_sub(1),
+                            Action::StartupPageNext => startup_page += 1,
                             Action::ToggleKeepConfig => opts.keep_config_on_uninstall ^= true,
                             Action::StartUpdate | Action::StartRepair | Action::ConfirmInstall => {
                                 screen = Screen::Progress;

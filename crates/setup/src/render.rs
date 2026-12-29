@@ -21,6 +21,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let (screen, existing) = match view {
         "setup-options" => (Screen::Options, false),
+        "setup-startup" => (Screen::StartupDiet, false),
         "setup-progress" => (Screen::Progress, false),
         "setup-done" => (Screen::Done, false),
         "setup-uninstall" => (Screen::Uninstall, true),
@@ -30,8 +31,11 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let gfx = Gfx::new()?;
     let pal = Palette::with_finish(!light, rgb(0x7aa2f7), 0.24, GlassFinish::Prism);
-    let opts = InstallOptions::default();
-    let st = ViewState { pal, es, screen, existing, opts: &opts, progress: 0.65, status: "Verifying SHA-256 checksums…", error: None, uninstalled: false, hover: None };
+    let opts = InstallOptions {
+        startup_choices: vec![("Bitwarden".into(), true), ("Steam".into(), false), ("Discord".into(), false), ("EpicGamesLauncher".into(), false), ("Proton VPN".into(), false)],
+        ..Default::default()
+    };
+    let st = ViewState { pal, es, screen, existing, opts: &opts, startup_page: 0, progress: 0.65, status: "Verifying SHA-256 checksums…", error: None, uninstalled: false, hover: None };
 
     let pad = 40.0;
     let (cw, ch) = ((W + pad * 2.0) as u32, (H + pad * 2.0) as u32);

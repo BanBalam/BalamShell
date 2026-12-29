@@ -12,6 +12,7 @@ pub const H: f32 = 508.0;
 pub enum Screen {
     Welcome,
     Options,
+    StartupDiet,
     Progress,
     Done,
     Uninstall,
@@ -22,14 +23,21 @@ pub enum Action {
     Close,
     Minimize,
     GoOptions,
+    GoStartupDiet,
     StartUpdate,
     StartRepair,
     GoUninstall,
     BackWelcome,
+    BackOptions,
     ToggleStartWindows,
     ToggleTrueShell,
     ToggleShortcut,
     ToggleBalamFiles,
+    ToggleDietWidgets,
+    ToggleDietCrossDevice,
+    ToggleStartup(usize),
+    StartupPagePrev,
+    StartupPageNext,
     ToggleKeepConfig,
     ConfirmInstall,
     ConfirmUninstall,
@@ -42,6 +50,7 @@ pub struct ViewState<'a> {
     pub screen: Screen,
     pub existing: bool,
     pub opts: &'a InstallOptions,
+    pub startup_page: usize,
     pub progress: f32,
     pub status: &'a str,
     pub error: Option<&'a str>,
@@ -85,6 +94,7 @@ pub fn paint(p: &mut Painter, st: &ViewState<'_>) -> Vec<(Rect, Action)> {
     match st.screen {
         Screen::Welcome => paint_welcome(p, st, &mut body, &mut spots),
         Screen::Options => paint_options(p, st, &mut body, &mut spots),
+        Screen::StartupDiet => paint_startup_diet(p, st, &mut body, &mut spots),
         Screen::Progress => paint_progress(p, st, &mut body),
         Screen::Done => paint_done(p, st, &mut body, &mut spots),
         Screen::Uninstall => paint_uninstall(p, st, &mut body, &mut spots),
@@ -193,8 +203,111 @@ fn paint_options(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
 
     let footer = rect(a.x, a.bottom() - 40.0, a.w, 40.0);
     let back_r = rect(footer.x, footer.y, 120.0, 40.0);
-    let inst_r = rect(footer.right() - 180.0, footer.y, 180.0, 40.0);
+    let next_r = rect(footer.right() - 180.0, footer.y, 180.0, 40.0);
     button(p, c, back_r, t(es, "Back", "Atrás"), false, false, st.hover == Some(Action::BackWelcome), Action::BackWelcome, spots);
+    button(p, c, next_r, t(es, "Next", "Siguiente"), true, false, st.hover == Some(Action::GoStartupDiet), Action::GoStartupDiet, spots);
+}
+
+fn paint_startup_diet(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut Vec<(Rect, Action)>) {
+    let (c, es) = (st.pal, st.es);
+    p.text(t(es, "Startup & Performance", "Inicio y rendimiento"), a.cut_top(28.0), TextStyle { size: 20.0, weight: 600, align: Align::Left, color: c.text, wrap: false });
+    a.cut_top(4.0);
+    p.text(
+        t(es, "Mirrors your Windows Startup apps by default. Toggle what to keep or trim:", "Copia exactamente tus apps de inicio de Windows por defecto. Elige qué dejar o quitar:"),
+        a.cut_top(20.0),
+        TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: false },
+    );
+    a.cut_top(8.0);
+
+    // Windows startup apps (paginated 4 per page so window stays clean and crisp).
+    const PER_PAGE: usize = 4;
+    let total = st.opts.startup_choices.len();
+    let pages = total.div_ceil(PER_PAGE).max(1);
+    let page = st.startup_page.min(pages - 1);
+    let start = page * PER_PAGE;
+    let end = (start + PER_PAGE).min(total);
+
+    let list_card = a.cut_top(134.0);
+    p.fill(list_card, tokens::RADIUS_SM, c.card);
+    p.stroke(list_card, tokens::RADIUS_SM, 1.0, c.line);
+    let mut inner = list_card.inset(10.0, 5.0);
+    if total == 0 {
+        p.text(
+            t(es, "No Windows startup apps detected.", "No se detectaron apps de inicio en Windows."),
+            inner,
+            TextStyle { size: 12.5, weight: 400, align: Align::Center, color: c.dim, wrap: false },
+        );
+    } else {
+        for (i, (name, on)) in st.opts.startup_choices[start..end].iter().enumerate() {
+            let idx = start + i;
+            let row = inner.cut_top(26.0);
+            let act = Action::ToggleStartup(idx);
+            if st.hover == Some(act) {
+                p.fill(row, tokens::RADIUS_XS, c.track);
+            }
+            let cb = rect(row.x + 4.0, row.cy() - 8.0, 16.0, 16.0);
+            p.fill(cb, 4.0, if *on { c.accent } else { c.track });
+            if *on {
+                p.icon('\u{E73E}', cb, 10.0, Color::WHITE);
+            }
+            p.text(name, rect(cb.right() + 10.0, row.y, row.w - 110.0, row.h), TextStyle { size: 12.5, weight: 500, align: Align::Left, color: c.text, wrap: false });
+            let tag = if *on { t(es, "Start", "Iniciar") } else { t(es, "Off", "Desactivado") };
+            p.text(tag, rect(row.right() - 84.0, row.y, 80.0, row.h), TextStyle { size: 11.0, weight: 600, align: Align::Right, color: if *on { c.good } else { c.dim }, wrap: false });
+            spots.push((row, act));
+        }
+        if pages > 1 {
+            let pager = rect(list_card.x + 10.0, list_card.bottom() - 22.0, list_card.w - 20.0, 18.0);
+            let prev = rect(pager.x, pager.y, 70.0, 18.0);
+            let next = rect(pager.right() - 70.0, pager.y, 70.0, 18.0);
+            p.text(t(es, "‹ Prev", "‹ Ant"), prev, TextStyle { size: 11.0, weight: 600, align: Align::Left, color: if page > 0 { c.accent } else { c.dim }, wrap: false });
+            p.text(&format!("{}/{} ({} apps)", page + 1, pages, total), pager, TextStyle { size: 11.0, weight: 400, align: Align::Center, color: c.dim, wrap: false });
+            p.text(t(es, "Next ›", "Sig ›"), next, TextStyle { size: 11.0, weight: 600, align: Align::Right, color: if page + 1 < pages { c.accent } else { c.dim }, wrap: false });
+            if page > 0 {
+                spots.push((prev, Action::StartupPagePrev));
+            }
+            if page + 1 < pages {
+                spots.push((next, Action::StartupPageNext));
+            }
+        }
+    }
+
+    a.cut_top(8.0);
+    // Optional System Diet toggles (100% reversible).
+    for (title, sub, on, act) in [
+        (
+            t(es, "Disable Windows Widgets (optional)", "Desactivar Widgets de Windows (opcional)"),
+            t(es, "Frees ~275 MB of WebView2 RAM · 100% reversible", "Libera ~275 MB de RAM de WebView2 · 100% reversible"),
+            st.opts.diet_widgets,
+            Action::ToggleDietWidgets,
+        ),
+        (
+            t(es, "Disable CrossDevice & Edge AutoLaunch (optional)", "Desactivar CrossDevice y Edge AutoLaunch (opcional)"),
+            t(es, "Stops background phone-link & Edge preload · 100% reversible", "Detiene precarga de Edge y CrossDevice · 100% reversible"),
+            st.opts.diet_cross_device,
+            Action::ToggleDietCrossDevice,
+        ),
+    ] {
+        let r = a.cut_top(48.0).inset(0.0, 2.0);
+        p.fill(r, tokens::RADIUS_SM, if st.hover == Some(act) { c.track } else { c.card });
+        p.stroke(r, tokens::RADIUS_SM, 1.0, c.line);
+        let q = r.inset(12.0, 0.0);
+        p.text(title, rect(q.x, q.y + 4.0, q.w - 56.0, 18.0), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: c.text, wrap: false });
+        p.text(sub, rect(q.x, q.y + 22.0, q.w - 56.0, 16.0), TextStyle { size: 11.0, weight: 400, align: Align::Left, color: c.dim, wrap: false });
+        let sw = rect(q.right() - 38.0, q.cy() - 10.0, 38.0, 20.0);
+        p.fill(sw, 10.0, if on { c.accent } else { c.track });
+        let kx = if on { sw.right() - 10.0 } else { sw.x + 10.0 };
+        p.circle(kx, sw.cy(), 7.5, Color::WHITE);
+        spots.push((r, act));
+    }
+
+    a.cut_top(6.0);
+    let rescue_r = a.cut_top(74.0);
+    paint_rescue_banner(p, c, es, rescue_r, st.opts.true_shell);
+
+    let footer = rect(a.x, a.bottom() - 40.0, a.w, 40.0);
+    let back_r = rect(footer.x, footer.y, 120.0, 40.0);
+    let inst_r = rect(footer.right() - 180.0, footer.y, 180.0, 40.0);
+    button(p, c, back_r, t(es, "Back", "Atrás"), false, false, st.hover == Some(Action::BackOptions), Action::BackOptions, spots);
     button(p, c, inst_r, t(es, "Install now", "Instalar ahora"), true, false, st.hover == Some(Action::ConfirmInstall), Action::ConfirmInstall, spots);
 }
 
@@ -312,10 +425,11 @@ fn paint_rescue_banner(p: &mut Painter, c: Palette, es: bool, r: Rect, emphasize
     };
     p.fill(r, tokens::RADIUS_MD, warn.alpha(bg_alpha));
     p.stroke(r, tokens::RADIUS_MD, if emphasize { 1.8 } else { 1.3 }, warn.alpha(if emphasize { 0.80 } else { 0.55 }));
-    // Bold vertical warning accent bar on left edge.
-    p.fill(rect(r.x + 8.0, r.y + 12.0, 4.0, r.h - 24.0), 2.0, warn);
+    let compact = r.h < 82.0;
+    let pad_y = if compact { 8.0 } else { 11.0 };
+    p.fill(rect(r.x + 8.0, r.y + pad_y, 4.0, r.h - pad_y * 2.0), 2.0, warn);
     // Prominent warning shield icon.
-    p.icon('\u{E7BA}', rect(r.x + 18.0, r.y + 12.0, 32.0, 32.0), 22.0, warn);
+    p.icon('\u{E7BA}', rect(r.x + 18.0, r.y + pad_y, 32.0, 32.0), if compact { 20.0 } else { 22.0 }, warn);
 
     let text_x = r.x + 56.0;
     let text_w = r.w - 68.0;
@@ -325,8 +439,8 @@ fn paint_rescue_banner(p: &mut Painter, c: Palette, es: bool, r: Rect, emphasize
         "Hold SHIFT at sign-in to launch Windows Explorer directly, or run BalamRescue.cmd (Ctrl+Shift+Esc → Run new task).",
         "Mantén SHIFT al iniciar sesión para abrir Explorer directo, o ejecuta BalamRescue.cmd (Ctrl+Shift+Esc → Nueva tarea).",
     );
-    p.text(heading, rect(text_x, r.y + 11.0, text_w, 20.0), TextStyle { size: 13.5, weight: 700, align: Align::Left, color: warn, wrap: false });
-    p.text(body, rect(text_x, r.y + 34.0, text_w, r.h - 42.0), TextStyle { size: 13.0, weight: 600, align: Align::Left, color: c.text, wrap: true });
+    p.text(heading, rect(text_x, r.y + pad_y, text_w, 19.0), TextStyle { size: if compact { 12.5 } else { 13.5 }, weight: 700, align: Align::Left, color: warn, wrap: false });
+    p.text(body, rect(text_x, r.y + pad_y + 20.0, text_w, r.h - pad_y * 2.0 - 20.0), TextStyle { size: if compact { 12.0 } else { 13.0 }, weight: 600, align: Align::Left, color: c.text, wrap: true });
 }
 
 #[allow(clippy::too_many_arguments)]
