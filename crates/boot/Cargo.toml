@@ -12,3 +12,6 @@ name = "balam-boot"
 path = "src/main.rs"
 
 [dependencies]
+
+[build-dependencies]
+winresource = "0.1"

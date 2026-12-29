@@ -2,7 +2,7 @@
 //! reactive `ReadDirectoryChangesW` folder/config watchers, `fileindex.bin` search,
 //! and async file operations (copy/move/ZIP) wired to `\\.\pipe\balam-transfers`.
 use smooth_core::file_index::FileIndex;
-use smooth_core::files_model::{is_cloud_placeholder, FileEntry, RECYCLE_BIN, THIS_PC};
+use smooth_core::files_model::{is_cloud_placeholder, matches_search_query, ConflictChoice, FileEntry, RECYCLE_BIN, THIS_PC};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use smooth_platform::transfers::TransferReporter;
@@ -14,14 +14,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
-use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows::core::{Interface, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, SIZE};
+use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, ReadDirectoryChangesW, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED, FILE_ACTION_REMOVED,
     FILE_ACTION_RENAMED_NEW_NAME, FILE_ACTION_RENAMED_OLD_NAME, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME,
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::UI::Shell::{
+    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_RESIZETOFIT,
+    SIIGBF_THUMBNAILONLY,
+};
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 
 const DRIVE_REMOVABLE: u32 = 2;
@@ -145,15 +151,16 @@ pub fn list_directory(path: &str, show_hidden: bool) -> Result<Vec<FileEntry>, S
     Ok(out)
 }
 
-/// Searches `%LOCALAPPDATA%\BalamShell\fileindex.bin` (falling back to current folder filter if absent/empty).
+/// Searches `%LOCALAPPDATA%\BalamShell\fileindex.bin` (supporting `kind:` / `ext:` filters and falling back to current folder).
 pub fn search_files(query: &str, current_entries: &[FileEntry]) -> Vec<FileEntry> {
     let q = query.trim();
     if q.is_empty() {
         return current_entries.to_vec();
     }
-    let q_low = q.to_ascii_lowercase();
-    let mut local: Vec<FileEntry> = current_entries.iter().filter(|e| e.name.to_ascii_lowercase().contains(&q_low)).cloned().collect();
-    if local.len() >= 20 {
+    let mut local: Vec<FileEntry> = current_entries.iter().filter(|e| matches_search_query(e, q)).cloned().collect();
+    // When using structured filters (kind:/ext:) stay focused on current folder if we already matched items.
+    let has_filter = q.split_whitespace().any(|t| t.to_ascii_lowercase().starts_with("kind:") || t.to_ascii_lowercase().starts_with("ext:"));
+    if local.len() >= 20 || has_filter {
         return local;
     }
     let idx_path = os::util::data_dir().join("fileindex.bin");
@@ -177,11 +184,46 @@ pub fn search_files(query: &str, current_entries: &[FileEntry]) -> Vec<FileEntry
     local
 }
 
-/// Extracts an image thumbnail (only for local non-cloud images) or OneDrive-safe file icon (`SHGFI_USEFILEATTRIBUTES`).
-pub fn load_thumbnail_or_icon(path: &str, is_dir: bool, cloud_only: bool, want_thumb: bool) -> Option<Pixels> {
-    if want_thumb && !is_dir && !cloud_only && is_image_ext(path) {
-        if let Ok(px) = os::image::load(path, 160) {
-            return Some(px);
+/// Extracts a native Windows thumbnail via `IShellItemImageFactory::GetImage` (must run on STA thread):
+/// generates real Windows folder-with-contents thumbnails AND video frame thumbnails (even when VLC is default player),
+/// plus PDFs & images, fixing zero-alpha opaque DIBs so Direct2D renders them crisply.
+pub fn load_shell_thumbnail(path: &str, px: i32, is_dir: bool) -> Option<Pixels> {
+    unsafe {
+        let wp = HSTRING::from(path);
+        let item: IShellItem = SHCreateItemFromParsingName(&wp, None).ok()?;
+        let factory: IShellItemImageFactory = item.cast().ok()?;
+        let sz = SIZE { cx: px, cy: px };
+        let bmp = factory
+            .GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK)
+            .or_else(|_| if is_dir { factory.GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK) } else { factory.GetImage(sz, SIIGBF_THUMBNAILONLY) })
+            .ok()?;
+        let mut pixels = os::image::from_hbitmap(bmp);
+        let _ = DeleteObject(bmp.into());
+        if let Some(p) = &mut pixels {
+            // Many Windows video & JPEG thumbnail handlers emit 32bpp DIBs with all alpha bytes zero.
+            let all_zero_alpha = p.bgra.as_chunks::<4>().0.iter().all(|q| q[3] == 0);
+            if all_zero_alpha && p.bgra.as_chunks::<4>().0.iter().any(|q| q[0] != 0 || q[1] != 0 || q[2] != 0) {
+                for q in p.bgra.as_chunks_mut::<4>().0 {
+                    q[3] = 255;
+                }
+            }
+        }
+        pixels
+    }
+}
+
+/// Extracts a native thumbnail (images, videos even with VLC, folders with content, PDFs) or OneDrive-safe icon.
+pub fn load_thumbnail_or_icon(path: &str, is_dir: bool, cloud_only: bool, want_thumb: bool, thumb_px: i32) -> Option<Pixels> {
+    if want_thumb && !cloud_only {
+        if !is_dir && is_image_ext(path) {
+            if let Ok(px) = os::image::load(path, thumb_px.max(128) as u32) {
+                return Some(px);
+            }
+        }
+        if is_dir || is_video_ext(path) || is_rich_thumb_ext(path) {
+            if let Some(px) = load_shell_thumbnail(path, thumb_px.max(144), is_dir) {
+                return Some(px);
+            }
         }
     }
     let attrs = if is_dir { 0x10 } else { 0x80 };
@@ -200,42 +242,55 @@ pub fn load_thumbnail_or_icon(path: &str, is_dir: bool, cloud_only: bool, want_t
 }
 
 pub fn is_image_ext(path: &str) -> bool {
-    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "ico"))
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "ico" | "heic" | "avif"))
 }
 
-type ThumbJob = (String, bool, bool, bool);
+pub fn is_video_ext(path: &str) -> bool {
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "wmv" | "flv" | "3gp" | "ts"))
+}
 
-/// LIFO bounded thumbnail/icon worker thread (prioritizes currently visible items).
+pub fn is_rich_thumb_ext(path: &str) -> bool {
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "pdf" | "docx" | "pptx" | "xlsx" | "svg" | "psd"))
+}
+
+type ThumbJob = (String, bool, bool, bool, i32);
+
+/// LIFO bounded STA thumbnail/icon worker thread (STA required by Windows video & folder thumbnail providers).
 pub struct ThumbLoader {
     queue: Arc<(Mutex<VecDeque<ThumbJob>>, Condvar)>,
 }
 
 impl ThumbLoader {
     pub fn new(on_loaded: impl Fn(String, Option<Pixels>) + Send + Sync + 'static) -> Self {
-        let queue = Arc::new((Mutex::new(VecDeque::<(String, bool, bool, bool)>::new()), Condvar::new()));
+        let queue = Arc::new((Mutex::new(VecDeque::<ThumbJob>::new()), Condvar::new()));
         let q2 = queue.clone();
-        os::util::thread("files-thumbs", move || loop {
-            let next = {
-                let mut g = q2.0.lock().unwrap();
-                while g.is_empty() {
-                    g = q2.1.wait(g).unwrap();
+        let _ = std::thread::Builder::new().name("files-thumbs".into()).stack_size(512 * 1024).spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            }
+            loop {
+                let next = {
+                    let mut g = q2.0.lock().unwrap();
+                    while g.is_empty() {
+                        g = q2.1.wait(g).unwrap();
+                    }
+                    g.pop_front()
+                };
+                if let Some((path, is_dir, cloud_only, want_thumb, thumb_px)) = next {
+                    let px = load_thumbnail_or_icon(&path, is_dir, cloud_only, want_thumb, thumb_px);
+                    on_loaded(path, px);
                 }
-                g.pop_front()
-            };
-            if let Some((path, is_dir, cloud_only, want_thumb)) = next {
-                let px = load_thumbnail_or_icon(&path, is_dir, cloud_only, want_thumb);
-                on_loaded(path, px);
             }
         });
         Self { queue }
     }
 
-    pub fn request(&self, path: String, is_dir: bool, cloud_only: bool, want_thumb: bool) {
+    pub fn request(&self, path: String, is_dir: bool, cloud_only: bool, want_thumb: bool, thumb_px: i32) {
         let mut g = self.queue.0.lock().unwrap();
         if let Some(pos) = g.iter().position(|x| x.0 == path) {
             g.remove(pos);
         }
-        g.push_front((path, is_dir, cloud_only, want_thumb));
+        g.push_front((path, is_dir, cloud_only, want_thumb, thumb_px));
         if g.len() > 256 {
             g.truncate(256);
         }
@@ -346,7 +401,7 @@ pub fn spawn_paste(sources: Vec<String>, dest_dir: String, is_move: bool, on_don
         for src_str in &sources {
             let src = Path::new(src_str);
             let Some(fname) = src.file_name() else { continue };
-            let target = unique_target(Path::new(&dest_dir), &fname.to_string_lossy());
+            let Some(target) = resolve_paste_target(Path::new(&dest_dir), &fname.to_string_lossy(), ConflictChoice::KeepBoth) else { continue };
             if is_move && fs::rename(src, &target).is_ok() {
                 moved_pairs.push((src_str.clone(), target.to_string_lossy().into_owned()));
                 done = done.saturating_add(compute_total_bytes(std::slice::from_ref(src_str)));
@@ -513,6 +568,59 @@ pub fn open_default(path: String) {
     });
 }
 
+/// Launches an executable/shortcut elevated via UAC (`runas`).
+pub fn run_as_admin(path: String) {
+    os::util::thread("file-admin", move || {
+        let _ = os::util::run(&path, "", true);
+    });
+}
+
+/// Safely ejects a removable USB volume via `IOCTL_STORAGE_EJECT_MEDIA`.
+pub fn eject_removable_drive(letter: char) -> Result<(), String> {
+    const IOCTL_STORAGE_EJECT_MEDIA: u32 = 0x002D_4808;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    let vol = HSTRING::from(format!(r"\\.\{letter}:"));
+    let h = unsafe { CreateFileW(&vol, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None) }.map_err(|e| format!("Cannot open {letter}: ({e})"))?;
+    let mut returned = 0u32;
+    let res = unsafe { DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, None, 0, None, 0, Some(&mut returned), None) };
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    res.map_err(|e| format!("Eject {letter}: failed ({e})"))
+}
+
+/// Autocompletes the next matching directory prefix for address-bar `Tab` completion.
+pub fn autocomplete_path(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.len() < 3 {
+        return None;
+    }
+    let p = Path::new(trimmed);
+    let (parent, prefix) = if trimmed.ends_with('\\') || trimmed.ends_with('/') { (p, String::new()) } else { (p.parent()?, p.file_name()?.to_string_lossy().to_ascii_lowercase()) };
+    let rd = fs::read_dir(parent).ok()?;
+    let mut matches: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| m.is_dir()))
+        .filter(|e| prefix.is_empty() || e.file_name().to_string_lossy().to_ascii_lowercase().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect();
+    matches.sort();
+    matches.first().map(|m| m.to_string_lossy().into_owned())
+}
+
+/// Resolves destination path according to a paste `ConflictChoice`.
+pub fn resolve_paste_target(dest_dir: &Path, name: &str, choice: ConflictChoice) -> Option<PathBuf> {
+    let direct = dest_dir.join(name);
+    if !direct.exists() {
+        return Some(direct);
+    }
+    match choice {
+        ConflictChoice::Replace => Some(direct),
+        ConflictChoice::Skip => None,
+        ConflictChoice::KeepBoth => Some(unique_target(dest_dir, name)),
+    }
+}
+
 /// Opens the native Windows "Open with…" app chooser dialog for any file extension.
 pub fn open_with(path: String) {
     os::util::thread("file-open-with", move || {
@@ -636,5 +744,24 @@ pub fn recycle_bin_info() -> (u64, u64) {
         (info.i64NumItems.max(0) as u64, info.i64Size.max(0) as u64)
     } else {
         (0, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_conflict_resolution_handles_replace_skip_and_keep_both() {
+        let dir = std::env::temp_dir().join(format!("balam-conflict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("clip.mp4");
+        fs::write(&existing, b"v1").unwrap();
+        assert_eq!(resolve_paste_target(&dir, "clip.mp4", ConflictChoice::Replace), Some(existing.clone()));
+        assert_eq!(resolve_paste_target(&dir, "clip.mp4", ConflictChoice::Skip), None);
+        let kept = resolve_paste_target(&dir, "clip.mp4", ConflictChoice::KeepBoth).unwrap();
+        assert_ne!(kept, existing);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

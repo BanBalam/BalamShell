@@ -37,8 +37,6 @@
 
 No Electron. No WebView2. No DLL injection. No system file patching. Every process sleeps in `GetMessageW` at **0% idle CPU**.
 
-> Built on and inspired by the Rust compositor architecture of [**fursonek/smooth**](https://github.com/fursonek/smooth), expanded into a 4-binary Windows 11 desktop ecosystem with Windows Update resilience, reactive islands, and native file management.
-
 ---
 
 ## Gallery
@@ -285,7 +283,6 @@ To embed a release bundle inside `BalamShell-Setup-x64.exe`, set `BALAM_SETUP_PA
 - Architecture invariants and tokens: [docs/DESIGN.md](docs/DESIGN.md)
 - Hardening (`ASLR`, `High-Entropy VA`, `DEP/NX`, `CFG`), DPAPI, and provenance policy: [SECURITY.md](SECURITY.md)
 
-## License & Attribution
+## License
 
 Licensed under **GNU General Public License v3.0** ([LICENSE](LICENSE)), with `crates/motion`, `crates/shapes`, and `crates/compose` dual-licensed under MIT / Apache-2.0.
-Original shell architecture created by [fursonek](https://github.com/fursonek) and the [Smooth contributors](https://github.com/fursonek/smooth).

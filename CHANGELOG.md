@@ -3,6 +3,33 @@
 All notable changes to **Balam Shell** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/) with **batched SemVer releases** audited on `dev` before merging to `main`.
 
+## [v1.2.0] - 2026-12-28
+
+Full True Shell Windows shortcuts & Start account profile photo, exact Windows Task Manager startup & boot DPI/work-area fidelity, classic BalamDesktop parity (`ShellNew` + real Recycle Bin icon + shadowed Segoe UI labels), low-opacity Liquid Glass WCAG readability, `BalamFiles` v3 native video/folder thumbnails & Explorer parity, and advanced 100% reversible System Diet.
+
+### Added
+- **True Shell Native Shortcuts, Reliable `Win` Key & Real Windows Profile Avatar (`keys.rs`, `wins.rs`, `util.rs`, `views/start.rs`):**
+  - Added `keys::SHELL_MODE` so `Win+D`, `Win+R`, `Win+I`, `Win+Shift+S`, `Win+P`, `Win+L`, `Win+M`, `Win+Up/Down`, and new side-snap **`Win+Left/Right`** (with DWM frame compensation) work natively without `explorer.exe`.
+  - Hardened `Win` / `Start` focus (`AttachThreadInput` fallback) and `Alt+Tab` activation when `BalamDesktop` holds focus.
+  - Renders the user's real Windows account profile picture (`AccountPicture\Users\<SID>` / `SHGetUserPicturePathEx` / `%LOCALAPPDATA%\Temp\<USER>.bmp`) in the circular Start footer avatar with the real user name and initial fallback.
+- **Exact Task Manager Startup Mirror (`Run32` + MSIX `StartupTask`) & Boot DPI/Work-Area Fix (`balam-boot`, `backup.rs`, `setup`):**
+  - Enumerates `HKCU\Run`, `HKLM\Run`, `WOW6432Node\Run` (`Run32`), Startup folders, and MSIX/UWP `AppModel\SystemAppData\*\StartupTask` (`State == 2 || State == 4`), checking both hive and `HKCU` `StartupApproved` overrides so Setup mirrors Windows Task Manager defaults exactly (enabled apps first, disabled unchecked).
+  - Embedded `PerMonitorV2` + `longPathAware` manifest in `balam-boot.exe`, initialized `SPI_SETWORKAREA` before signaling `Local\BalamShellReady`, added 600 ms settle + 200 ms staggered launches with `SW_SHOWNORMAL`, and trimmed working set after startup completion.
+- **`BalamDesktop` Windows Parity (`views/desktop.rs`, `desktop.rs`, `shell_new.rs`, `desktop_fs.rs`, `views/menu.rs`):**
+  - Classic Windows white `Segoe UI` icon labels with multi-pass dark shadow for high contrast on any wallpaper, and official Windows Recycle Bin `HICON` (`SHGetStockIconInfo`).
+  - Opens Recycle Bin in `balam-files.exe shell:RecycleBinFolder` when `balam_files_key` is active instead of reviving `explorer.exe`.
+  - Shared dynamic **`New >`** (`ShellNew` direct & ProgID discovery including Office `.docx`/`.xlsx`/`.pptx`, `.lnk`, `.txt`, `.zip`, `.rar`), full Desktop background & file context menus (static verbs, `Run as administrator`, `Open with…`, `Open in Terminal`, `Copy as path`, `Pin`, `Auto arrange`, `More options (Windows)`), full keyboard shortcuts (`Ctrl+C/X/V/A`, `F5`, `Shift+Delete`, arrows), and external `WM_DROPFILES`.
+- **`BalamFiles` v3 — Native Video & Folder Thumbnails + Explorer Parity (`crates/files`, `files_model.rs`):**
+  - STA `IShellItemImageFactory::GetImage` thumbnailer with zero-alpha DIB fixup for **folders with contents** and **videos** (`.mp4`/`.mkv`/`.mov`/`.avi`/`.webm` even when VLC is default), strictly skipping OneDrive `cloud_only` placeholders.
+  - Added 6 view modes (`Details`, `List`, `Tiles`, `Grid`, `Large`, `ExtraLarge`), toggleable **Preview/Details side pane (`Alt+P`)**, rubber-band lasso selection, internal drag & drop, dimmed cut items (`Ctrl+X`), `ext:`/`kind:` search filters, `Run as administrator`, USB **Eject**, `Tab` address-bar autocomplete, drive free space in status bar, and dynamic `ShellNew` in menus.
+- **Advanced 100% Reversible System Diet (`diet.rs`, `boot.rs`, `views/settings.rs`):**
+  - Added installed-only, guardrail-protected, reversible switches for `Windows AI Components Host` (`WSAIFabricSvc`), `Microsoft PC Manager Service`, `Google Play Games Services`, and optional third-party telemetry (`DSAService`, `IntelTelemetryAgent`, `PresentMonSharedService`) — backed up in `balam-backup.json` and restored by `--restore-all` and `BalamRescue.cmd` (strictly refusing Defender, Firewall, Update, and critical OS services).
+
+### Changed
+- **Low-Opacity Liquid Glass Readability (`crates/shapes/src/color.rs`):**
+  - Added `Palette::panel_scrim()` with exact alpha-compositing floor (`0.66` dark / `0.70` light) and boosted low-tint card/dim/faint contrast so `Settings`, `Start`, `Emoji`, `Clips`, `Menu`, and `BalamFiles` maintain WCAG ≥ 4.5:1 even at `tint = 0.05`.
+  - Completed all new strings across all 16 language catalogs and removed all legacy Smooth branding references.
+
 ## [v1.1.0] - 2026-12-28
 
 Major True Shell cold-boot stability release, Windows Known Folder & StartupApproved fidelity, interactive Setup wizard upgrade, and BalamFiles v2 File Explorer parity.

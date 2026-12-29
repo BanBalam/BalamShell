@@ -186,7 +186,7 @@ pub enum GlassFinish {
     Obsidian,
     /// 15 — Neo-Brutalist Glass & Ink (2px solid ink outline, hard offset shadow, Acid Lime + Cobalt).
     Brutalist,
-    /// Classic Smooth glass finish.
+    /// Classic glass finish.
     Classic,
 }
 impl GlassFinish {
@@ -325,8 +325,8 @@ impl Palette {
         if dark {
             let base = Color::from_hsl(h, if finish == GlassFinish::Prism { 0.18 } else { 0.22 }, 0.085);
             let deep = Color::from_hsl(h, if finish == GlassFinish::Prism { 0.22 } else { 0.26 }, 0.055);
-            // Boost subtitle and card contrast gently when the user sets ultra-clear opacity (< 24%).
-            let clarity = ((0.24 - strength) / 0.19).clamp(0.0, 1.0);
+            // Boost subtitle and card contrast cleanly when the user sets ultra-clear opacity (< 30%).
+            let clarity = ((0.30 - strength) / 0.25).clamp(0.0, 1.0);
             let rim_a = match finish {
                 GlassFinish::Prism => 0.72,
                 GlassFinish::Liquid => 0.50,
@@ -344,14 +344,14 @@ impl Palette {
                 dark,
                 finish,
                 text: rgb(0xf8f9fc),
-                dim: Color::WHITE.alpha(0.76 + 0.10 * clarity),
-                faint: Color::WHITE.alpha(0.56 + 0.12 * clarity),
-                card: Color::WHITE.alpha(0.075 + 0.065 * clarity),
-                track: Color::WHITE.alpha(0.14 + 0.06 * clarity),
-                well: Color::WHITE.alpha(0.075 + 0.05 * clarity),
-                raised: Color::WHITE.alpha(0.19 + 0.06 * clarity),
-                glow: Color::WHITE.alpha(0.085),
-                line: Color::WHITE.alpha(0.11 + 0.04 * clarity),
+                dim: Color::WHITE.alpha(0.78 + 0.12 * clarity),
+                faint: Color::WHITE.alpha(0.60 + 0.16 * clarity),
+                card: Color::WHITE.alpha(0.08 + 0.05 * clarity),
+                track: Color::WHITE.alpha(0.15 + 0.07 * clarity),
+                well: Color::WHITE.alpha(0.08 + 0.05 * clarity),
+                raised: Color::WHITE.alpha(0.20 + 0.08 * clarity),
+                glow: Color::WHITE.alpha(0.095),
+                line: Color::WHITE.alpha(0.12 + 0.08 * clarity),
                 accent,
                 on_accent,
                 tint: (base.alpha(strength), deep.alpha((strength + 0.09).min(0.97))),
@@ -392,19 +392,19 @@ impl Palette {
                 GlassFinish::Obsidian => 0.08,
                 GlassFinish::Classic | GlassFinish::Brutalist => 0.0,
             };
-            let clarity = ((0.24 - strength) / 0.19).clamp(0.0, 1.0);
+            let clarity = ((0.30 - strength) / 0.25).clamp(0.0, 1.0);
             Self {
                 dark,
                 finish,
                 text: rgb(0x12141a),
-                dim: Color::BLACK.alpha(0.74 + 0.08 * clarity),
-                faint: Color::BLACK.alpha(0.54 + 0.10 * clarity),
-                card: Color::WHITE.alpha(0.50 + 0.16 * clarity),
-                track: Color::BLACK.alpha(0.09 + 0.04 * clarity),
-                well: Color::BLACK.alpha(0.065 + 0.03 * clarity),
-                raised: Color::WHITE.alpha(0.88),
-                glow: Color::BLACK.alpha(0.055),
-                line: Color::BLACK.alpha(0.10 + 0.04 * clarity),
+                dim: Color::BLACK.alpha(0.76 + 0.10 * clarity),
+                faint: Color::BLACK.alpha(0.58 + 0.14 * clarity),
+                card: Color::WHITE.alpha(0.52 + 0.20 * clarity),
+                track: Color::BLACK.alpha(0.10 + 0.05 * clarity),
+                well: Color::BLACK.alpha(0.07 + 0.04 * clarity),
+                raised: Color::WHITE.alpha(0.90),
+                glow: Color::BLACK.alpha(0.06),
+                line: Color::BLACK.alpha(0.11 + 0.07 * clarity),
                 accent,
                 on_accent: Color::WHITE,
                 tint: (base.alpha(body), base.mix(Color::from_hsl(h, 0.18, 0.91), 0.45).alpha((body + 0.07).min(0.97))),
@@ -419,6 +419,16 @@ impl Palette {
                 bad: rgb(0xdc2626),
             }
         }
+    }
+
+    /// Adaptive readability scrim for text-heavy modal surfaces (Settings, Start, Clips, Emoji, Menus, BalamFiles)
+    /// when the user dials Liquid Glass opacity very low (`< 52%`). Keeps text crisp over bright or busy wallpapers
+    /// without removing translucent glass depth on the dock/notch.
+    pub fn panel_scrim(&self) -> Color {
+        let floor = if self.dark { 0.66 } else { 0.70 };
+        let a_t = self.tint.0.a.clamp(0.0, 0.99);
+        let extra = ((floor - a_t) / (1.0 - a_t)).clamp(0.0, floor);
+        self.solid.alpha(extra)
     }
 }
 
@@ -469,6 +479,22 @@ mod tests {
                     assert!(p.text.contrast(p.solid) >= 7.0, "{finish:?} dark={dark} s={strength}");
                     let dim_on_solid = p.solid.mix(p.dim.alpha(1.0), p.dim.a);
                     assert!(dim_on_solid.contrast(p.solid) >= 4.5, "{finish:?} dim dark={dark} s={strength}: {}", dim_on_solid.contrast(p.solid));
+                }
+            }
+        }
+    }
+    #[test]
+    fn low_opacity_panel_scrim_maintains_wcag_over_worst_case_backdrop() {
+        for dark in [true, false] {
+            for &finish in &[GlassFinish::Liquid, GlassFinish::Prism, GlassFinish::Classic] {
+                for strength in [0.05, 0.15, 0.25] {
+                    let p = Palette::with_finish(dark, rgb(0x7aa2f7), strength, finish);
+                    let scrim = p.panel_scrim();
+                    // Worst-case wallpaper behind the glass: pure white behind dark glass, pure black behind light glass.
+                    let worst_bg = if dark { Color::WHITE } else { Color::BLACK };
+                    let after_tint = worst_bg.mix(p.tint.0.alpha(1.0), p.tint.0.a);
+                    let effective_bg = after_tint.mix(scrim.alpha(1.0), scrim.a);
+                    assert!(p.text.contrast(effective_bg) >= 4.5, "low-opacity text contrast failed ({finish:?} dark={dark} s={strength}): {}", p.text.contrast(effective_bg));
                 }
             }
         }

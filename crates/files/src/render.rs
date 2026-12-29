@@ -151,6 +151,9 @@ pub fn run(args: &[String]) -> Result<()> {
             folders: &folders,
             pinned: &pinned,
             show_hidden: false,
+            show_preview_pane: true,
+            cut_paths: &[],
+            lasso: None,
             recycle_info: (14, 128 << 20),
             recycle_items: &[],
             hover: Some(ui::Hit::Entry(4)),
@@ -184,6 +187,7 @@ pub fn run(args: &[String]) -> Result<()> {
                             StaticVerb { key_name: "VSCode".into(), label: "Open with Code".into(), command: "code.exe \"%1\"".into(), icon: None },
                             StaticVerb { key_name: "WT".into(), label: "Open in Terminal".into(), command: "wt.exe -d \"%V\"".into(), icon: None },
                         ],
+                        shell_new: vec![],
                     };
                     let (mw, mh, _) = ui::menu_layout(&menu);
                     let mr = rect(menu.x, menu.y, mw, mh);

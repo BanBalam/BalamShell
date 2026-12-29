@@ -118,7 +118,8 @@ impl App {
                 });
             }
             DesktopOutcome::OpenRecycleBin => {
-                util::thread("recycle-open", smooth_platform::desktop_fs::open_recycle_bin);
+                let use_files = self.st.cfg.general.balam_files_key;
+                util::thread("recycle-open", move || smooth_platform::desktop_fs::open_recycle_bin(use_files));
             }
             DesktopOutcome::DeletePaths(paths) => {
                 if !self.run.hands_off {
@@ -128,6 +129,36 @@ impl App {
                             util::recycle(&p);
                         }
                         link.send(crate::jobs::Msg::DesktopChanged);
+                    });
+                }
+            }
+            DesktopOutcome::DeletePermanent(paths) => {
+                if !self.run.hands_off {
+                    let link = self.link.clone();
+                    util::thread("delete-perm", move || {
+                        smooth_platform::desktop_fs::delete_permanently(&paths);
+                        link.send(crate::jobs::Msg::DesktopChanged);
+                    });
+                }
+            }
+            DesktopOutcome::CopyPaths(paths) => {
+                if !self.run.hands_off {
+                    smooth_platform::clipboard::write(self.link_host(), &smooth_platform::clipboard::Clip::Files(paths));
+                }
+            }
+            DesktopOutcome::CutPaths(paths) => {
+                if !self.run.hands_off {
+                    smooth_platform::clipboard::cut_files(self.link_host(), &paths);
+                }
+            }
+            DesktopOutcome::PasteFiles => {
+                if !self.run.hands_off {
+                    let owner = self.link_host();
+                    let link = self.link.clone();
+                    util::thread("desktop-paste", move || {
+                        if smooth_platform::desktop_fs::paste_files_to_desktop(owner) > 0 {
+                            link.send(crate::jobs::Msg::DesktopChanged);
+                        }
                     });
                 }
             }
@@ -1298,6 +1329,7 @@ impl App {
         let program = match k {
             VK_L => return util::session::lock(),
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),
+            VK_LEFT | VK_RIGHT => return wins::snap_side(wins::foreground(), k == VK_LEFT),
             VK_S if shift => "ms-screenclip:",
             VK_G => "ms-gamebar:",
             VK_I => "ms-settings:",

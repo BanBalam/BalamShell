@@ -50,6 +50,8 @@ pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static EMOJI: AtomicBool = AtomicBool::new(false);
 pub static FILES: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
+/// True when running without `explorer.exe` (True Shell Mode): handle native Win+chords directly.
+pub static SHELL_MODE: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -122,6 +124,7 @@ struct On {
     emoji: bool,
     files: bool,
     notes: bool,
+    shell_mode: bool,
     switching: bool,
     /// Windows refuses the keys we would slip in. Some games see to that, even while they are minimised. Then the only
     /// way to keep its Start menu closed is not to tell it about Win at all.
@@ -301,12 +304,11 @@ impl Machine {
             if down {
                 self.used = true;
             }
-            if self.hidden {
+            let alone = !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize];
+            if (self.hidden || on.shell_mode) && alone && native(v, self.shift) {
                 self.win_at = now;
-                let alone = !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize];
-                if alone && native(v, self.shift) {
-                    return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Native(vk, self.shift)) };
-                }
+                self.kept = true;
+                return Verdict { swallow: true, mask: down && !was && !self.hidden, key: (down && !was).then_some(Key::Native(vk, self.shift)) };
             }
         }
         out
@@ -318,7 +320,7 @@ fn native(v: VIRTUAL_KEY, shift: bool) -> bool {
     if shift {
         v == VK_S
     } else {
-        matches!(v, VK_D | VK_E | VK_G | VK_I | VK_L | VK_M | VK_P | VK_R | VK_UP | VK_DOWN)
+        matches!(v, VK_D | VK_E | VK_G | VK_I | VK_L | VK_M | VK_P | VK_R | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
     }
 }
 
@@ -382,6 +384,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     emoji: EMOJI.load(Relaxed),
                     files: FILES.load(Relaxed),
                     notes: NOTES.load(Relaxed),
+                    shell_mode: SHELL_MODE.load(Relaxed),
                     switching: SWITCHING.load(Relaxed),
                     // Tried out before it matters: once Windows has seen Win it is too late.
                     deaf: down && matches!(VIRTUAL_KEY(k.vkCode as u16), VK_LWIN | VK_RWIN) && !mask_key(),
@@ -466,7 +469,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, emoji: true, files: false, notes: true, switching: false, deaf: false };
+    const ALL: On = On { win_only: false, win: true, alt_tab: true, volume: true, clips: true, emoji: true, files: false, notes: true, shell_mode: false, switching: false, deaf: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -497,8 +500,21 @@ mod tests {
         assert_eq!(v[3], Verdict { swallow: false, mask: true, key: None });
     }
     #[test]
+    fn shell_mode_handles_native_win_chords_and_snap() {
+        let on = On { shell_mode: true, ..ALL };
+        for vk in [VK_D.0, VK_R.0, VK_I.0, VK_L.0, VK_M.0, VK_P.0, VK_LEFT.0, VK_RIGHT.0, VK_UP.0, VK_DOWN.0] {
+            let v = run(&mut Machine::default(), &on, &[(LWIN, true), (vk, true), (vk, false), (LWIN, false)]);
+            assert_eq!(v[1].key, Some(Key::Native(vk, false)), "vk=0x{vk:X}");
+            assert!(v[1].swallow && v[2].swallow);
+            assert_eq!(v[3].key, None, "Start must not open after Win+0x{vk:X}");
+        }
+        let snip = run(&mut Machine::default(), &on, &[(LWIN, true), (VK_LSHIFT.0, true), (VK_S.0, true), (VK_S.0, false), (VK_LSHIFT.0, false), (LWIN, false)]);
+        assert_eq!(snip[2].key, Some(Key::Native(VK_S.0, true)));
+        assert_eq!(snip[5].key, None);
+    }
+    #[test]
     fn game_mode_keeps_win_combinations_native() {
-        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, emoji: false, files: false, notes: false, switching: false, deaf: false };
+        let on = On { win_only: true, win: false, alt_tab: false, volume: false, clips: false, emoji: false, files: false, notes: false, shell_mode: false, switching: false, deaf: false };
         for win in [LWIN, VK_RWIN.0] {
             let press = [(win, true), (win, false)];
             assert_eq!(run(&mut Machine::default(), &on, &press)[1], Verdict { swallow: false, mask: true, key: Some(Key::Win) });
@@ -547,7 +563,7 @@ mod tests {
     #[test]
     fn game_switcher_works_with_or_without_start() {
         for win_only in [false, true] {
-            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, emoji: false, files: false, notes: false, switching: false, deaf: false };
+            let on = On { win_only, win: false, alt_tab: true, volume: false, clips: false, emoji: false, files: false, notes: false, shell_mode: false, switching: false, deaf: false };
             let mut m = Machine::default();
             let start = run(&mut m, &on, &[(ALT, true), (TAB, true)]);
             assert_eq!(start[1], Verdict { swallow: true, mask: false, key: Some(Key::Switch(false)) });

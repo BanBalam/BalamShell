@@ -58,13 +58,19 @@ impl Default for InstallOptions {
 }
 
 impl InstallOptions {
-    /// Loads default options seeded with the user's real Windows `StartupApproved` startup list.
+    /// Loads default options seeded strictly from Windows Task Manager's real startup state
+    /// (`StartupApproved` + MSIX `StartupTask`), preserving any existing `startup.toml` choices.
     pub fn detect_system() -> Self {
         let mut opts = Self::default();
-        let existing_cfg = os::backup::load_startup_config();
+        let has_saved = os::backup::startup_config_path().is_file();
+        let existing_cfg = if has_saved { os::backup::load_startup_config() } else { smooth_core::boot::StartupConfig::default() };
         let entries = os::backup::list_startup_entries();
         for e in entries {
-            let enabled = existing_cfg.effective_rule_with_windows(&e.name, &e.command, e.windows_enabled) != smooth_core::boot::StartupRule::Block;
+            let enabled = if has_saved {
+                existing_cfg.effective_rule_with_windows(&e.name, &e.command, e.windows_enabled) != smooth_core::boot::StartupRule::Block
+            } else {
+                e.windows_enabled && !(existing_cfg.block_edge_autolaunch && smooth_core::boot::is_edge_autolaunch(&e.name, &e.command))
+            };
             if !opts.startup_choices.iter().any(|(n, _)| n.eq_ignore_ascii_case(&e.name)) {
                 opts.startup_choices.push((e.name, enabled));
             }
@@ -180,6 +186,14 @@ where
         }
         let startup_path = targets.data_dir.join("startup.toml");
         let _ = write_atomic(&startup_path, smooth_core::boot::render_startup_toml(&scfg).as_bytes());
+        if targets.touch_system {
+            let live_entries = os::backup::list_startup_entries();
+            for entry in live_entries.into_iter().filter(|e| e.source == smooth_core::boot::StartupSource::MsixTask) {
+                if let Some((_, enabled)) = opts.startup_choices.iter().find(|(n, _)| n.eq_ignore_ascii_case(&entry.name)) {
+                    let _ = os::backup::set_msix_startup_enabled(&entry.command, *enabled);
+                }
+            }
+        }
     }
 
     if targets.touch_system {

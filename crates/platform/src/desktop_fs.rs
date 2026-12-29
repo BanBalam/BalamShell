@@ -21,7 +21,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{
-    SHEmptyRecycleBinW, SHGetFileInfoW, SHQueryRecycleBinW, ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHQUERYRBINFO,
+    SHEmptyRecycleBinW, SHGetFileInfoW, SHGetStockIconInfo, SHQueryRecycleBinW, ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SHGFI_USEFILEATTRIBUTES, SHGSI_ICON, SHGSI_LARGEICON, SHQUERYRBINFO, SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, SW_SHOWNORMAL};
 
@@ -120,6 +121,20 @@ pub fn scan_desktop() -> Vec<DesktopEntry> {
     out
 }
 
+/// Extracts the official Windows Recycle Bin stock icon (empty or full) via `SHGetStockIconInfo`.
+pub fn recycle_bin_icon(full: bool) -> Option<Pixels> {
+    let mut info = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+    let id = if full { SIID_RECYCLERFULL } else { SIID_RECYCLER };
+    if unsafe { SHGetStockIconInfo(id, SHGSI_ICON | SHGSI_LARGEICON, &mut info) }.is_err() || info.hIcon.is_invalid() {
+        return None;
+    }
+    let px = image::from_hicon(info.hIcon);
+    unsafe {
+        let _ = DestroyIcon(info.hIcon);
+    }
+    px
+}
+
 /// Extracts an icon for a cloud-only OneDrive file using `SHGFI_USEFILEATTRIBUTES` so Windows
 /// resolves the file-type icon strictly from its extension without ever hydrating the file.
 pub fn safe_cloud_icon(path: &str, is_dir: bool) -> Option<Pixels> {
@@ -192,8 +207,74 @@ fn watch_dir(dir: &Path, post: Post<()>) {
     }
 }
 
-pub fn open_recycle_bin() {
+/// Opens Recycle Bin via `balam-files.exe shell:RecycleBinFolder` when Balam Files is enabled,
+/// avoiding accidentally re-launching `explorer.exe` in True Shell Mode.
+pub fn open_recycle_bin(use_balam_files: bool) {
+    if use_balam_files {
+        if let Some(exe) = crate::backup::files_exe_path() {
+            let _ = std::process::Command::new(exe).arg("shell:RecycleBinFolder").spawn();
+            return;
+        }
+    }
     crate::util::open("shell:RecycleBinFolder");
+}
+
+/// Pastes clipboard files (`CF_HDROP`) onto the user's Desktop (respecting Cut/Move vs Copy).
+pub fn paste_files_to_desktop(owner_hwnd: isize) -> usize {
+    let Some(dest_dir) = user_desktop_dir() else { return 0 };
+    let Some((paths, is_cut)) = crate::clipboard::read_file_drop(owner_hwnd) else { return 0 };
+    paste_paths_into_desktop(&paths, is_cut, &dest_dir)
+}
+
+/// Copies or moves `paths` into `dest_dir` (reused for clipboard paste and external drag & drop).
+pub fn paste_paths_into_desktop(paths: &[String], is_cut: bool, dest_dir: &Path) -> usize {
+    let mut pasted = 0usize;
+    for src_s in paths {
+        let src = Path::new(src_s);
+        let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let stem = Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
+        let ext = Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let target = if src.is_dir() { unique_path(dest_dir, &name, "") } else { crate::shell_new::unique_new_path(dest_dir, &stem, &ext) };
+        if src == target {
+            continue;
+        }
+        let ok = if is_cut { std::fs::rename(src, &target).is_ok() || (copy_path_recursive(src, &target).is_ok() && remove_path_any(src).is_ok()) } else { copy_path_recursive(src, &target).is_ok() };
+        if ok {
+            pasted += 1;
+        }
+    }
+    pasted
+}
+
+fn copy_path_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)?.flatten() {
+            copy_path_recursive(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(src, dst).map(|_| ())
+    }
+}
+
+fn remove_path_any(p: &Path) -> std::io::Result<()> {
+    if p.is_dir() {
+        std::fs::remove_dir_all(p)
+    } else {
+        std::fs::remove_file(p)
+    }
+}
+
+/// Permanently deletes paths (`Shift+Delete` on Desktop).
+pub fn delete_permanently(paths: &[String]) -> usize {
+    let mut n = 0;
+    for s in paths {
+        if remove_path_any(Path::new(s)).is_ok() {
+            n += 1;
+        }
+    }
+    n
 }
 
 pub fn empty_recycle_bin() -> bool {

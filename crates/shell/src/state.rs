@@ -269,6 +269,14 @@ pub enum Act {
     DesktopRefresh,
     DesktopNewFolder,
     DesktopNewText,
+    DesktopNewShell(usize),
+    DesktopPaste,
+    DesktopAutoArrange,
+    DesktopTerminal,
+    DesktopMoreWindows(Option<String>),
+    DesktopOpenWith(String),
+    DesktopRunAdmin(String),
+    DesktopStaticVerb(String, String),
     DesktopRename(String),
     DesktopCompress(String),
     DesktopProperties(String),
@@ -290,6 +298,10 @@ pub enum Act {
     DietWidgets(bool),
     DietCrossDevice(bool),
     DietEdge(bool),
+    DietAiWorkloads(bool),
+    DietPcManager(bool),
+    DietPlayGames(bool),
+    DietTelemetry(bool),
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -564,6 +576,8 @@ pub struct State {
     pub emoji_cat: smooth_core::emoji::Category,
     pub desktop_show_icons: bool,
     pub desktop_icon_size: smooth_core::desktop::IconSize,
+    /// Cached Windows `New >` (`ShellNew`) entries for Desktop right-click menus.
+    pub shell_new_items: Vec<os::shell_new::ShellNewItem>,
 }
 
 impl State {
@@ -662,6 +676,7 @@ impl State {
             emoji_cat: smooth_core::emoji::Category::Recent,
             desktop_show_icons: true,
             desktop_icon_size: smooth_core::desktop::IconSize::Medium,
+            shell_new_items: vec![],
         }
     }
     pub fn today(&self) -> Date {

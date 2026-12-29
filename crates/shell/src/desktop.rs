@@ -15,7 +15,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_END, VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VIRTUAL_KEY, VK_A, VK_BACK, VK_C, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_F5, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP, VK_V, VK_X,
+};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::SpriteVisual;
 
@@ -116,6 +118,10 @@ pub enum DesktopOutcome {
     OpenPath(String),
     OpenRecycleBin,
     DeletePaths(Vec<String>),
+    DeletePermanent(Vec<String>),
+    CopyPaths(Vec<String>),
+    CutPaths(Vec<String>),
+    PasteFiles,
     RefreshEntries,
 }
 
@@ -462,7 +468,32 @@ impl DesktopManager {
                 _ => return DesktopOutcome::None,
             }
         }
+        let ctrl = win::held(VK_CONTROL);
+        let shift = win::held(VK_SHIFT);
         match k {
+            VK_A if ctrl => {
+                self.selected = self.entries.iter().map(|e| e.id.clone()).collect();
+                self.dirty = true;
+                DesktopOutcome::Repaint
+            }
+            VK_C if ctrl => {
+                let paths: Vec<String> = self.entries.iter().filter(|e| self.selected.contains(&e.id) && !e.path.is_empty()).map(|e| e.path.clone()).collect();
+                if paths.is_empty() {
+                    DesktopOutcome::None
+                } else {
+                    DesktopOutcome::CopyPaths(paths)
+                }
+            }
+            VK_X if ctrl => {
+                let paths: Vec<String> = self.entries.iter().filter(|e| self.selected.contains(&e.id) && !e.path.is_empty()).map(|e| e.path.clone()).collect();
+                if paths.is_empty() {
+                    DesktopOutcome::None
+                } else {
+                    DesktopOutcome::CutPaths(paths)
+                }
+            }
+            VK_V if ctrl => DesktopOutcome::PasteFiles,
+            VK_F5 => DesktopOutcome::RefreshEntries,
             VK_F2 => {
                 if let Some(id) = self.selected.iter().next().cloned() {
                     if let Some(e) = self.entries.iter().find(|e| e.id == id && !e.path.is_empty()) {
@@ -477,6 +508,8 @@ impl DesktopManager {
                 let paths: Vec<String> = self.entries.iter().filter(|e| self.selected.contains(&e.id) && !e.path.is_empty()).map(|e| e.path.clone()).collect();
                 if paths.is_empty() {
                     DesktopOutcome::None
+                } else if shift {
+                    DesktopOutcome::DeletePermanent(paths)
                 } else {
                     DesktopOutcome::DeletePaths(paths)
                 }
@@ -489,6 +522,49 @@ impl DesktopManager {
                             _ => DesktopOutcome::OpenPath(e.path.clone()),
                         };
                     }
+                }
+                DesktopOutcome::None
+            }
+            VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT => {
+                if let Some(s) = self.surfaces.first() {
+                    let (_, placed) = self.placed_on(s);
+                    if placed.is_empty() {
+                        return DesktopOutcome::None;
+                    }
+                    let cur = self.selected.iter().next().and_then(|id| placed.iter().find(|(i, _)| self.entries[*i].id == *id).copied());
+                    let next_idx = if let Some((_, pos)) = cur {
+                        let (dc, dr) = match k {
+                            VK_LEFT => (-1i32, 0),
+                            VK_RIGHT => (1, 0),
+                            VK_UP => (0, -1),
+                            VK_DOWN => (0, 1),
+                            _ => (0, 0),
+                        };
+                        placed
+                            .iter()
+                            .filter(|(_, p)| {
+                                let x = p.col - pos.col;
+                                let y = p.row - pos.row;
+                                (dc != 0 && x.signum() == dc) || (dr != 0 && y.signum() == dr)
+                            })
+                            .min_by_key(|(_, p)| {
+                                let x = (p.col - pos.col).abs();
+                                let y = (p.row - pos.row).abs();
+                                if dc != 0 {
+                                    x * 10 + y
+                                } else {
+                                    y * 10 + x
+                                }
+                            })
+                            .map(|(i, _)| *i)
+                            .unwrap_or(placed[0].0)
+                    } else {
+                        placed[0].0
+                    };
+                    self.selected.clear();
+                    self.selected.insert(self.entries[next_idx].id.clone());
+                    self.dirty = true;
+                    return DesktopOutcome::Repaint;
                 }
                 DesktopOutcome::None
             }

@@ -1,4 +1,4 @@
-//! Draws any view into a file, without touching the screen: `smooth --render home out.png`.
+//! Draws any view into a file, without touching the screen: `balam-shell --render home out.png`.
 //! Used to look at the interface while working on it, and for the pictures in the docs.
 use crate::state::*;
 use crate::ui::*;
@@ -51,6 +51,11 @@ pub fn run(args: &[String]) -> Result<()> {
             GlassFinish::Prism
         };
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse), finish);
+        if let Some(t) = val("tint").and_then(|s| s.parse::<f32>().ok()) {
+            st.cfg.look.tint = t.clamp(0.05, 0.95);
+            let dark = st.pal.dark;
+            st.pal = Palette::with_finish(dark, st.pal.accent, st.cfg.look.tint, finish);
+        }
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "desktop" {
             let out = args.get(1).cloned().unwrap_or("desktop.png".into());
@@ -251,6 +256,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Widget(Island::Call)
         }
         "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu-desktop" => What::Menu(Menu::Desktop),
         "menu-file" => What::Menu(Menu::File(r"C:\Users\Ada\Documents\Project\report.pdf".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
@@ -443,7 +449,7 @@ fn new_version(newer: bool) -> Update {
     let item = |t: &str| Note::Item(t.into());
     let notes = vec![
         Note::Head("New".into()),
-        item("Smooth updates itself: the pill tells when there is a new version, one click brings it."),
+        item("Balam Shell updates itself: the pill tells when there is a new version, one click brings it."),
         item("Windows can be moved to another screen by dragging their preview."),
         Note::Head("Better".into()),
         item("Alt+Tab lays windows out wider than tall."),
@@ -848,7 +854,17 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>, finish: GlassFini
     .map(|p| os::stats::Process { exe: p.0.into(), cpu: p.1, memory: p.2 << 20 })
     .collect();
     st.cfg.general.emoji_recents = vec!["🔥".into(), "🚀".into(), "😂".into(), "👍".into(), "❤️".into(), "✨".into(), "🎯".into(), "✅".into()];
-    st.diet_status = os::diet::DietStatus { wsearch_disabled: false, widgets_disabled: true, cross_device_disabled: true, edge_autolaunch_blocked: true };
+    st.diet_status = os::diet::DietStatus {
+        wsearch_disabled: false,
+        widgets_disabled: true,
+        cross_device_disabled: true,
+        edge_autolaunch_blocked: true,
+        ai_workloads_installed: true,
+        ai_workloads_disabled: true,
+        pc_manager_installed: true,
+        pc_manager_disabled: true,
+        ..Default::default()
+    };
     let utc = os::util::now();
     let note = |id, app: &str, aumid: &str, title: &str, body: &str, ago| os::notify::Note {
         id,

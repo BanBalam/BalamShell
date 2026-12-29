@@ -105,15 +105,15 @@ pub fn render_rescue_cmd(backup: &BackupSnapshot) -> String {
         }
     }
     for svc in &backup.system_diet.services {
-        // Strict guardrail: never emit service commands for Defender, Firewall, or Update.
-        if svc.name.eq_ignore_ascii_case("WSearch") {
+        // Strict guardrail: allow ONLY vetted non-critical services; never touch Defender, Firewall, or Update.
+        if is_safe_diet_service(&svc.name) && batch_safe(&svc.name) {
             let mode = match svc.original_start_type {
                 2 => "auto",
                 3 => "demand",
                 4 => "disabled",
                 _ => "delayed-auto",
             };
-            diet_lines.push_str(&format!("sc config WSearch start= {mode} >nul 2>&1\r\n"));
+            diet_lines.push_str(&format!("sc config \"{}\" start= {mode} >nul 2>&1\r\n", svc.name));
         }
     }
     format!(
@@ -143,8 +143,10 @@ pub fn render_rescue_cmd(backup: &BackupSnapshot) -> String {
 pub enum StartupSource {
     HkcuRun,
     HklmRun,
+    HklmRun32,
     UserStartup,
     CommonStartup,
+    MsixTask,
 }
 
 impl StartupSource {
@@ -152,8 +154,10 @@ impl StartupSource {
         match self {
             StartupSource::HkcuRun => "HKCU\\Run",
             StartupSource::HklmRun => "HKLM\\Run",
+            StartupSource::HklmRun32 => "HKLM\\Run (32-bit)",
             StartupSource::UserStartup => "Startup (User)",
             StartupSource::CommonStartup => "Startup (All Users)",
+            StartupSource::MsixTask => "MSIX / AppX",
         }
     }
 }
@@ -163,7 +167,7 @@ pub struct StartupEntry {
     pub name: String,
     pub command: String,
     pub source: StartupSource,
-    /// Mirrors Windows Task Manager's `StartupApproved` state (`true` = enabled in Windows).
+    /// Mirrors Windows Task Manager's `StartupApproved` / MSIX `State` (`true` = enabled in Windows).
     pub windows_enabled: bool,
 }
 
@@ -171,6 +175,28 @@ pub struct StartupEntry {
 /// even first byte (`0x02`, `0x06`, …) = enabled; odd first byte (`0x01`, `0x03`, `0x07`, …) = disabled.
 pub fn is_startup_approved_disabled(bytes: &[u8]) -> bool {
     bytes.first().is_some_and(|b| (b & 1) != 0)
+}
+
+/// Interprets Windows MSIX `StartupTask` DWORD `State`:
+/// `2` = Enabled, `4` = EnabledByPolicy; `0` = Disabled, `1` = DisabledByUser, `3` = DisabledByPolicy.
+pub fn is_msix_startup_enabled(state: u32) -> bool {
+    matches!(state, 2 | 4)
+}
+
+/// Strict allowlist of non-critical services that System Diet may manage & restore.
+/// Defender, Firewall, Windows Update, DWM, audio, and core OS services are strictly forbidden.
+pub fn is_safe_diet_service(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty()
+        || matches!(
+            low.as_str(),
+            "windefend" | "msmpeng" | "mpssvc" | "wuauserv" | "trustedinstaller" | "bfe" | "securityhealthservice" | "rpcss" | "dcomlaunch" | "dwm" | "audiosrv" | "audioendpointbuilder"
+        )
+    {
+        return false;
+    }
+    matches!(low.as_str(), "wsearch" | "wsaifabricsvc" | "pcmanager service store" | "dsaservice" | "dsaupdateservice" | "inteltelemetryagent" | "presentmonsharedservice")
+        || low.starts_with("googleplaygamesservices")
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -522,5 +548,18 @@ mod tests {
         assert!(is_startup_approved_disabled(&[0x01, 0, 0, 0]));
         assert!(is_startup_approved_disabled(&[0x03, 0, 0, 0]));
         assert!(is_startup_approved_disabled(&[0x07, 0, 0, 0]));
+        assert!(is_msix_startup_enabled(2));
+        assert!(is_msix_startup_enabled(4));
+        assert!(!is_msix_startup_enabled(0));
+        assert!(!is_msix_startup_enabled(1));
+        assert!(!is_msix_startup_enabled(3));
+        assert!(is_safe_diet_service("WSearch"));
+        assert!(is_safe_diet_service("WSAIFabricSvc"));
+        assert!(is_safe_diet_service("PCManager Service Store"));
+        assert!(is_safe_diet_service("GooglePlayGamesServices-26.12.188.0"));
+        assert!(!is_safe_diet_service("WinDefend"));
+        assert!(!is_safe_diet_service("MsMpEng"));
+        assert!(!is_safe_diet_service("MpsSvc"));
+        assert!(!is_safe_diet_service("wuauserv"));
     }
 }
