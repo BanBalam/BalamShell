@@ -60,7 +60,7 @@ pub struct Release {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedBundle {
     pub shell_exe: Vec<u8>,
-    pub boot_exe: Option<Vec<u8>>,
+    pub launcher_exe: Option<Vec<u8>>,
     pub files_exe: Option<Vec<u8>>,
     pub rescue_cmd: Option<Vec<u8>>,
 }
@@ -92,7 +92,7 @@ pub fn verify_bundle_zip(zip_bytes: &[u8]) -> Result<VerifiedBundle, String> {
     if !sums.contains_key("balam-shell.exe") {
         return Err("balam-shell.exe missing from SHA256SUMS.txt".into());
     }
-    Ok(VerifiedBundle { shell_exe, boot_exe: map.remove("balam-boot.exe"), files_exe: map.remove("balam-files.exe"), rescue_cmd: map.remove("balamrescue.cmd") })
+    Ok(VerifiedBundle { shell_exe, launcher_exe: map.remove("balam-launcher.exe"), files_exe: map.remove("balam-files.exe"), rescue_cmd: map.remove("balamrescue.cmd") })
 }
 
 /// The answer of `/repos/…/releases/latest`. A release that lacks anything needed to check the file is none.
@@ -286,36 +286,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let shell_p = dir.join("balam-shell.exe");
-        let boot_p = dir.join("balam-boot.exe");
+        let launcher_p = dir.join("balam-launcher.exe");
         let files_p = dir.join("balam-files.exe");
         let rescue_p = dir.join("BalamRescue.cmd");
         let sums_p = dir.join("SHA256SUMS.txt");
         std::fs::write(&shell_p, b"MZ-shell").unwrap();
-        std::fs::write(&boot_p, b"MZ-boot").unwrap();
+        std::fs::write(&launcher_p, b"MZ-launcher").unwrap();
         std::fs::write(&files_p, b"MZ-files").unwrap();
         std::fs::write(&rescue_p, b"@echo off\r\n").unwrap();
         let manifest = format!(
-            "{}  balam-shell.exe\n{}  balam-boot.exe\n{}  balam-files.exe\n{}  BalamRescue.cmd\n",
+            "{}  balam-shell.exe\n{}  balam-launcher.exe\n{}  balam-files.exe\n{}  BalamRescue.cmd\n",
             crate::sha256::sha256_hex(b"MZ-shell"),
-            crate::sha256::sha256_hex(b"MZ-boot"),
+            crate::sha256::sha256_hex(b"MZ-launcher"),
             crate::sha256::sha256_hex(b"MZ-files"),
             crate::sha256::sha256_hex(b"@echo off\r\n")
         );
         std::fs::write(&sums_p, &manifest).unwrap();
         let zip_p = dir.join("bundle.zip");
-        crate::zip::compress_paths(&[shell_p, boot_p, files_p, rescue_p, sums_p.clone()], &zip_p, |_, _| {}).unwrap();
+        crate::zip::compress_paths(&[shell_p, launcher_p, files_p, rescue_p, sums_p.clone()], &zip_p, |_, _| {}).unwrap();
         let zip_bytes = std::fs::read(&zip_p).unwrap();
         let verified = verify_bundle_zip(&zip_bytes).unwrap();
         assert_eq!(verified.shell_exe, b"MZ-shell");
-        assert_eq!(verified.boot_exe.as_deref(), Some(&b"MZ-boot"[..]));
+        assert_eq!(verified.launcher_exe.as_deref(), Some(&b"MZ-launcher"[..]));
         assert_eq!(verified.files_exe.as_deref(), Some(&b"MZ-files"[..]));
         assert_eq!(verified.rescue_cmd.as_deref(), Some(&b"@echo off\r\n"[..]));
 
         // Tamper manifest hash -> must fail cleanly.
-        let bad_manifest = manifest.replacen(&crate::sha256::sha256_hex(b"MZ-boot"), &"0".repeat(64), 1);
+        let bad_manifest = manifest.replacen(&crate::sha256::sha256_hex(b"MZ-files"), &"0".repeat(64), 1);
         std::fs::write(&sums_p, bad_manifest).unwrap();
         let bad_zip = dir.join("bad.zip");
-        crate::zip::compress_paths(&[dir.join("balam-shell.exe"), dir.join("balam-boot.exe"), sums_p], &bad_zip, |_, _| {}).unwrap();
+        crate::zip::compress_paths(&[dir.join("balam-shell.exe"), dir.join("balam-files.exe"), sums_p], &bad_zip, |_, _| {}).unwrap();
         assert!(verify_bundle_zip(&std::fs::read(&bad_zip).unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }

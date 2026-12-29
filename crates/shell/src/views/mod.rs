@@ -2,7 +2,6 @@
 pub mod bar;
 pub mod call;
 pub mod clips;
-pub mod desktop;
 pub mod emoji;
 pub mod home;
 pub mod menu;
@@ -87,7 +86,6 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
-        What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Island(I::Downloads) | What::Widget(I::Downloads) => PILL | VIEW,
         What::Island(I::Call) | What::Widget(I::Call) => PILL | SOUND | VIEW | ICONS,
         What::Widget(_) => VIEW,

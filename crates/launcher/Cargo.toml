@@ -1,6 +1,6 @@
 [package]
-name = "balam-boot"
-description = "Minimal resilient session supervisor for Balam Shell (zero graphics/WinRT dependencies)"
+name = "balam-launcher"
+description = "Ultralight instant-start launcher, watchdog, and post-boot RAM optimizer for Balam Shell"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ authors.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "balam-boot"
+name = "balam-launcher"
 path = "src/main.rs"
 
 [dependencies]

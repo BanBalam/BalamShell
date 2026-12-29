@@ -119,7 +119,6 @@ pub enum Island {
     Ai,
     Github,
     ScreenTime,
-    Wallpaper,
     Tray,
     Downloads,
     Call,
@@ -127,21 +126,8 @@ pub enum Island {
 }
 
 impl Island {
-    pub const ALL: &'static [Island] = &[
-        Island::Status,
-        Island::Pill,
-        Island::Apps,
-        Island::Memory,
-        Island::Cpu,
-        Island::Disk,
-        Island::Network,
-        Island::Ai,
-        Island::Github,
-        Island::ScreenTime,
-        Island::Wallpaper,
-        Island::Tray,
-        Island::ShowDesktop,
-    ];
+    pub const ALL: &'static [Island] =
+        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Tray, Island::ShowDesktop];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -264,8 +250,6 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
-    /// Only while the bar never hides.
-    pub reserve_space: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -455,7 +439,6 @@ impl Default for Bar {
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Covered,
-            reserve_space: true,
             icon_size: 26.0,
             magnify: true,
             dock_scroll_volume: true,

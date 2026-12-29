@@ -55,7 +55,7 @@ $winHosts = @(
 )
 
 $balamProcs = @(
-    'balam-boot',
+    'balam-launcher',
     'balam-shell',
     'balam-files'
 )

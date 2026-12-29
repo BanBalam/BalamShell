@@ -32,15 +32,25 @@ fn wrong(m: impl std::fmt::Display) -> Error {
 }
 
 pub fn autostart() -> bool {
+    if smooth_platform::backup::is_scheduled_autostart_enabled() {
+        return true;
+    }
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
+    smooth_platform::backup::ensure_winlogon_native();
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+    util::reg_delete(HKEY_CURRENT_USER, RUN, "BalamShell");
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        if let Some(launcher) = smooth_platform::backup::launcher_exe_path() {
+            smooth_platform::backup::register_scheduled_autostart(&launcher)
+        } else {
+            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        }
     } else {
-        util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        smooth_platform::backup::unregister_scheduled_autostart();
         Ok(())
     }
 }
@@ -77,9 +87,9 @@ pub fn install() -> Done {
         crate::update::clean_beside(&to);
         std::fs::create_dir_all(home()).map_err(wrong)?;
         std::fs::copy(&from, &to).map_err(wrong)?;
-        let boot_src = from.with_file_name("balam-boot.exe");
-        if boot_src.exists() {
-            let _ = std::fs::copy(&boot_src, home().join("balam-boot.exe"));
+        let launcher_src = from.with_file_name("balam-launcher.exe");
+        if launcher_src.exists() {
+            let _ = std::fs::copy(&launcher_src, home().join("balam-launcher.exe"));
         }
     }
     let path = to.to_string_lossy();
@@ -126,8 +136,10 @@ pub fn uninstall() -> Done {
         return Ok(());
     }
     let to = home().join("balam-shell.exe");
+    smooth_platform::backup::signal_launcher_stop();
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
+    smooth_platform::backup::ensure_winlogon_native();
     smooth_platform::notify::restore_banners();
     smooth_platform::backup::disable_default_file_manager();
     taskbar::restore();
@@ -259,7 +271,7 @@ pub fn claude_undo() -> Result<(), String> {
     match std::fs::read_to_string(earlier_line()) {
         Ok(c) => m["statusLine"]["command"] = c.into(),
         Err(_) => {
-            m.shift_remove("statusLine");
+            m.remove("statusLine");
         }
     }
     write_settings(m)

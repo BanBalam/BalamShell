@@ -5,7 +5,6 @@
 mod context_menu;
 mod fs_ops;
 mod quickview;
-mod render;
 mod ui;
 mod window;
 
@@ -49,13 +48,6 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--version") {
         println!("balam-files {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    if args.first().is_some_and(|a| a == "--render") {
-        if let Err(e) = render::run(&args[1..]) {
-            eprintln!("render error: {e}");
-            std::process::exit(1);
-        }
         return;
     }
     let (start_path, select_file) = parse_launch_target(&args);
@@ -989,8 +981,6 @@ impl App {
             None => (None, false, false, false),
         };
         let state = ContextMenuState {
-            x,
-            y,
             current_dir: self.tabs.current().path.clone(),
             target_path,
             target_is_dir,

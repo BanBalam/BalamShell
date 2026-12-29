@@ -197,7 +197,6 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
-        Island::Wallpaper => tr("Wallpaper"),
         Island::Downloads => tr("Downloads"),
         Island::Call => tr("Call"),
         Island::ShowDesktop => tr("Show desktop"),
@@ -339,7 +338,7 @@ fn rows(l: &mut List, p: Page) {
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
             match cfg.bar.hide {
-                Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
+                Hide::Never => {}
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
@@ -653,25 +652,22 @@ fn rows(l: &mut List, p: Page) {
         Page::System => {
             use smooth_core::boot::StartupRule;
             let sys = &st.system_status;
-            l.section(tr("True Shell"));
-            let mode_label = if sys.true_shell { tr("True Shell (balam-boot)") } else { tr("Safe Mode (explorer.exe)") };
+            l.section(tr("System"));
             let build_sub = if sys.windows_build.is_empty() { String::new() } else { format!("Windows {}", sys.windows_build) };
-            l.row(mode_label, &build_sub, 0.0);
-            let toggle_sub =
-                if sys.boot_exe_present || sys.true_shell { tr("Uses HKCU Winlogon only; hold Shift at sign-in to boot Explorer") } else { tr("balam-boot.exe was not found next to Balam Shell") };
-            l.switch(tr("Replace Windows shell (True Shell)"), toggle_sub, sys.true_shell, Act::TrueShell(!sys.true_shell));
+            if !build_sub.is_empty() {
+                l.row(&build_sub, "", 0.0);
+            }
             let backup_sub = match (sys.backup_exists, sys.rescue_exists, sys.restore_point_status.as_deref()) {
                 (true, true, Some("created")) => tr("Backup, BalamRescue.cmd and Restore Point ready"),
                 (true, true, Some("needs_elevation")) => tr("Backup and BalamRescue.cmd ready (run as admin for Restore Point)"),
                 (true, true, Some("disabled")) => tr("Backup and BalamRescue.cmd ready (System Restore disabled)"),
                 (true, _, _) => tr("Backup snapshot saved"),
-                _ => tr("Created automatically before enabling True Shell"),
+                _ => "",
             };
             l.row(tr("Safety backup"), backup_sub, 0.0);
-            l.button(tr("Restore everything to original Windows"), tr("Reverts HKCU shell, animations, taskbar, and starts Explorer"), tr("Restore all"), Act::RestoreAll);
+            l.button(tr("Restore everything to original Windows"), "", tr("Restore all"), Act::RestoreAll);
 
             l.section(tr("Startup apps"));
-            l.note(tr("In True Shell mode, balam-boot launches approved apps after Balam Shell is ready."));
             let block_edge = st.startup_cfg.block_edge_autolaunch;
             l.switch(tr("Block Microsoft Edge auto-launch"), tr("Recommended preset in startup.toml"), block_edge, Act::StartupBlockEdge(!block_edge));
             if st.startup_entries.is_empty() {

@@ -58,29 +58,30 @@ jobs:
             "--remap-path-prefix=$pwd=/src"
           ) -join $sep
 
-          cargo build --release --locked -p balam-boot -p balam-files -p smooth-shell
+          cargo build --release --locked -p balam-launcher -p balam-files -p smooth-shell
 
           $dist = 'target\dist'
           $stage = Join-Path $dist 'bundle'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item 'target\release\balam-shell.exe' $stage -Force
-          Copy-Item 'target\release\balam-boot.exe'  $stage -Force
-          Copy-Item 'target\release\balam-files.exe' $stage -Force
+          Copy-Item 'target\release\balam-shell.exe'    $stage -Force
+          Copy-Item 'target\release\balam-launcher.exe' $stage -Force
+          Copy-Item 'target\release\balam-files.exe'    $stage -Force
 
           @"
           @echo off
           setlocal
-          echo [BalamRescue] Restoring Windows Explorer shell (HKCU only)...
+          echo [BalamRescue] Restoring native Windows defaults (HKCU only)...
+          if exist "%LOCALAPPDATA%\Programs\BalamShell\balam-launcher.exe" "%LOCALAPPDATA%\Programs\BalamShell\balam-launcher.exe" --restore-default
           reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f >nul 2>&1
           reg add "HKCU\Control Panel\Desktop\WindowMetrics" /v MinAnimate /t REG_SZ /d 1 /f >nul 2>&1
           reg delete "HKCU\Software\Classes\Directory\shell\open\command" /f >nul 2>&1
           reg delete "HKCU\Software\Classes\Drive\shell\open\command" /f >nul 2>&1
-          start "" "%SystemRoot%\explorer.exe"
+          schtasks /Delete /TN "BalamShellAutostart" /F >nul 2>&1
           endlocal
           "@ | Set-Content -Path (Join-Path $stage 'BalamRescue.cmd') -Encoding ascii
 
           $innerSums = @()
-          foreach ($f in @('balam-shell.exe', 'balam-boot.exe', 'balam-files.exe', 'BalamRescue.cmd')) {
+          foreach ($f in @('balam-shell.exe', 'balam-launcher.exe', 'balam-files.exe', 'BalamRescue.cmd')) {
             $h = (Get-FileHash (Join-Path $stage $f) -Algorithm SHA256).Hash.ToLowerInvariant()
             $innerSums += "$h  $f"
           }

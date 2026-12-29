@@ -3,7 +3,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod installer;
-mod render;
 mod ui;
 
 use crate::installer::{InstallOptions, InstallTargets, Mode};
@@ -49,13 +48,6 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
         println!("balam-setup {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    if let Some(pos) = args.iter().position(|a| a == "--render") {
-        if let Err(e) = render::run(&args[pos + 1..]) {
-            eprintln!("render error: {e}");
-            std::process::exit(1);
-        }
         return;
     }
     let mode = if args.iter().any(|a| a == "--uninstall") {
@@ -187,7 +179,6 @@ fn run_gui(start_mode: Mode) -> Result<()> {
                             Action::BackOptions => screen = Screen::Options,
                             Action::GoUninstall => screen = Screen::Uninstall,
                             Action::ToggleStartWindows => opts.start_with_windows ^= true,
-                            Action::ToggleTrueShell => opts.true_shell ^= true,
                             Action::ToggleShortcut => opts.start_menu_shortcut ^= true,
                             Action::ToggleBalamFiles => opts.balam_files_win_e ^= true,
                             Action::ToggleDietWidgets => opts.diet_widgets ^= true,

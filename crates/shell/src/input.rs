@@ -62,9 +62,6 @@ impl App {
     }
 
     pub fn input(&mut self, e: Ev) {
-        if self.desktop_active() && self.handle_desktop_input(&e) {
-            return;
-        }
         match e {
             Ev::Move(h, x, y) => self.moved(h, x, y),
             Ev::Leave(h) => {
@@ -85,100 +82,6 @@ impl App {
             Ev::Ime(ime) => self.ime(ime),
             _ => {}
         }
-    }
-
-    fn handle_desktop_input(&mut self, e: &Ev) -> bool {
-        use crate::desktop::DesktopOutcome;
-        let outcome = match *e {
-            Ev::Move(h, x, y) if self.desktop.owns(h) => self.desktop.on_move(h, x, y),
-            Ev::Press(h, b, x, y) if self.desktop.owns(h) => {
-                self.close(false);
-                self.desktop.on_press(h, b, x, y)
-            }
-            Ev::Release(h, b, ..) if self.desktop.owns(h) => self.desktop.on_release(h, b),
-            Ev::Key(k) if self.shown.panel.is_none() && self.shown.menu.is_none() && self.desktop.owns(wins::foreground()) => self.desktop.on_key(k),
-            Ev::Char(c) if self.shown.panel.is_none() && self.shown.menu.is_none() && self.desktop.renaming.is_some() => self.desktop.on_char(c),
-            _ => return false,
-        };
-        match outcome {
-            DesktopOutcome::None | DesktopOutcome::Repaint => {}
-            DesktopOutcome::OpenMenu(what, monitor, x, y) => self.open_menu(what, monitor, x, y),
-            DesktopOutcome::OpenPath(path) => {
-                if self.st.cfg.general.balam_files_key && std::path::Path::new(&path).is_dir() {
-                    if let Some(exe) = smooth_platform::backup::files_exe_path() {
-                        let exe = exe.to_string_lossy().into_owned();
-                        util::thread("balam-files", move || {
-                            let _ = util::run(&exe, &format!("\"{path}\""), false);
-                        });
-                        return true;
-                    }
-                }
-                util::thread("open", move || {
-                    util::open(&path);
-                });
-            }
-            DesktopOutcome::OpenRecycleBin => {
-                let use_files = self.st.cfg.general.balam_files_key;
-                util::thread("recycle-open", move || smooth_platform::desktop_fs::open_recycle_bin(use_files));
-            }
-            DesktopOutcome::DeletePaths(paths) => {
-                if !self.run.hands_off {
-                    let link = self.link.clone();
-                    util::thread("recycle", move || {
-                        for p in paths {
-                            util::recycle(&p);
-                        }
-                        link.send(crate::jobs::Msg::DesktopChanged);
-                    });
-                }
-            }
-            DesktopOutcome::DeletePermanent(paths) => {
-                if !self.run.hands_off {
-                    let link = self.link.clone();
-                    util::thread("delete-perm", move || {
-                        smooth_platform::desktop_fs::delete_permanently(&paths);
-                        link.send(crate::jobs::Msg::DesktopChanged);
-                    });
-                }
-            }
-            DesktopOutcome::CopyPaths(paths) => {
-                if !self.run.hands_off {
-                    smooth_platform::clipboard::write(self.link_host(), &smooth_platform::clipboard::Clip::Files(paths));
-                }
-            }
-            DesktopOutcome::CutPaths(paths) => {
-                if !self.run.hands_off {
-                    smooth_platform::clipboard::cut_files(self.link_host(), &paths);
-                }
-            }
-            DesktopOutcome::PasteFiles => {
-                if !self.run.hands_off {
-                    let owner = self.link_host();
-                    let link = self.link.clone();
-                    util::thread("desktop-paste", move || {
-                        if smooth_platform::desktop_fs::paste_files_to_desktop(owner) > 0 {
-                            link.send(crate::jobs::Msg::DesktopChanged);
-                        }
-                    });
-                }
-            }
-            DesktopOutcome::RefreshEntries => crate::jobs::desktop_scan(&self.link),
-            DesktopOutcome::Properties(path) => {
-                util::thread("props", move || {
-                    smooth_platform::desktop_fs::show_properties(&path);
-                });
-            }
-            DesktopOutcome::ShutdownDialog => self.open_shutdown_menu(),
-        }
-        true
-    }
-
-    /// Opens Balam's keyboard-driven Shut Down menu centered on the active monitor (`Alt+F4` on Desktop).
-    fn open_shutdown_menu(&mut self) {
-        let m = self.here();
-        let (cx, cy) = self.screen(m).map_or((600.0, 360.0), |s| ((s.ctx.w * 0.5 - 95.0).max(20.0), (s.ctx.h * 0.5 - 110.0).max(20.0)));
-        self.focus_power = true;
-        self.open_menu(What::Menu(Menu::Power), m, cx, cy);
     }
 
     // The mouse.
@@ -1015,9 +918,6 @@ impl App {
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
-            if k == VK_F4 && win::held(VK_MENU) {
-                self.open_shutdown_menu();
-            }
             return;
         }
         let menu = self.shown.menu.is_some();
@@ -1294,19 +1194,6 @@ impl App {
                     });
                 }
             }
-            Key::TaskView => {
-                if self.panel() == Some(&What::Switcher) && self.st.task_view {
-                    self.close(true);
-                } else {
-                    self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
-                    self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
-                    self.st.task_view = true;
-                    self.st.drafts.remove(&Field::Filter);
-                    self.open(What::Switcher, Some(self.here()), None);
-                }
-            }
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
             Key::Notifications => {
@@ -1344,7 +1231,6 @@ impl App {
                     self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
-                    self.st.task_view = false;
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
@@ -1376,10 +1262,8 @@ impl App {
             }
             VK_S if shift => {
                 self.close(false);
-                // Ensure ShellAppRuntime is live in True Shell Mode so `ms-screenclip:` opens the direct
-                // immediate region-snipping overlay (not the full Snipping Tool window).
                 return util::thread("snip", || {
-                    if util::ensure_shell_app_runtime() && util::run("ms-screenclip:", "", false) {
+                    if util::run("ms-screenclip:", "", false) {
                         return;
                     }
                     let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
@@ -1392,7 +1276,7 @@ impl App {
             VK_SNAPSHOT => {
                 self.close(false);
                 return util::thread("snip-prtsc", || {
-                    if util::ensure_shell_app_runtime() && util::run("ms-screenclip:", "", false) {
+                    if util::run("ms-screenclip:", "", false) {
                         return;
                     }
                     let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
@@ -1403,13 +1287,7 @@ impl App {
                 });
             }
             VK_G => "ms-gamebar:",
-            VK_I => {
-                self.close(false);
-                return util::thread("win-settings", || {
-                    util::ensure_shell_app_runtime();
-                    util::run("ms-settings:", "", false);
-                });
-            }
+            VK_I => "ms-settings:",
             VK_K => "ms-settings-connectabledevices:devicediscovery",
             VK_U => "ms-settings:easeofaccess",
             VK_PAUSE => "ms-settings:about",
@@ -1462,7 +1340,6 @@ impl App {
     pub fn clear_switch(&mut self) {
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
-        self.st.task_view = false;
         self.st.switch.clear();
         self.switch_all.clear();
     }

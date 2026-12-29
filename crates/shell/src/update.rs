@@ -116,8 +116,8 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
     let (shell_bytes, companions): (Vec<u8>, Vec<(&str, Vec<u8>)>) = if r.is_bundle {
         let verified = release::verify_bundle_zip(bytes)?;
         let mut extra = Vec::new();
-        if let Some(b) = verified.boot_exe {
-            extra.push(("balam-boot.exe", b));
+        if let Some(l) = verified.launcher_exe {
+            extra.push(("balam-launcher.exe", l));
         }
         if let Some(f) = verified.files_exe {
             extra.push(("balam-files.exe", f));
@@ -148,7 +148,7 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         m.staging_sum = r.sum.clone();
         let _ = store::save(&memory_file(), &m);
     }
-    // Atomically update sibling binaries (balam-boot.exe, balam-files.exe, BalamRescue.cmd) alongside balam-shell.exe.
+    // Atomically update sibling binaries (balam-launcher.exe, balam-files.exe, BalamRescue.cmd) alongside balam-shell.exe.
     if let Some(dir) = exe.parent() {
         for (name, payload) in companions {
             let _ = store::write_atomic(&dir.join(name), &payload);

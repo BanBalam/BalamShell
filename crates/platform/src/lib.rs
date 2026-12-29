@@ -7,7 +7,6 @@ pub mod apps;
 pub mod audio;
 pub mod backup;
 pub mod clipboard;
-pub mod desktop_fs;
 pub mod diet;
 pub mod discord_rpc;
 pub mod downloads;

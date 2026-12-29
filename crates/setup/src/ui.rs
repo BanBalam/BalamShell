@@ -30,7 +30,6 @@ pub enum Action {
     BackWelcome,
     BackOptions,
     ToggleStartWindows,
-    ToggleTrueShell,
     ToggleShortcut,
     ToggleBalamFiles,
     ToggleDietHeavyServices,
@@ -168,12 +167,6 @@ fn paint_options(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
             Action::ToggleStartWindows,
         ),
         (
-            t(es, "Replace the default Windows desktop (Recommended)", "Reemplazar el escritorio antiguo de Windows (Recomendado)"),
-            t(es, "Maximum RAM savings after restart; off runs over classic Windows", "Ahorra mucha memoria al reiniciar; apagado corre encima de Windows"),
-            st.opts.true_shell,
-            Action::ToggleTrueShell,
-        ),
-        (
             t(es, "Add shortcut to Start Menu", "Crear acceso directo en el Menú Inicio"),
             t(es, "Makes it easy to open or find Balam Shell anytime", "Te permite encontrar y abrir Balam Shell fácilmente cuando quieras"),
             st.opts.start_menu_shortcut,
@@ -204,7 +197,7 @@ fn paint_options(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: &mut 
 
     a.cut_top(10.0);
     let rescue_r = a.cut_top(92.0);
-    paint_rescue_banner(p, c, es, rescue_r, st.opts.true_shell);
+    paint_rescue_banner(p, c, es, rescue_r, false);
 
     let footer = rect(a.x, a.bottom() - 40.0, a.w, 40.0);
     let back_r = rect(footer.x, footer.y, 120.0, 40.0);
@@ -313,7 +306,7 @@ fn paint_startup_diet(p: &mut Painter, st: &ViewState<'_>, a: &mut Rect, spots: 
 
     a.cut_top(6.0);
     let rescue_r = a.cut_top(74.0);
-    paint_rescue_banner(p, c, es, rescue_r, st.opts.true_shell);
+    paint_rescue_banner(p, c, es, rescue_r, false);
 
     let footer = rect(a.x, a.bottom() - 40.0, a.w, 40.0);
     let back_r = rect(footer.x, footer.y, 120.0, 40.0);

@@ -586,7 +586,21 @@ pub fn is_zip_file(path: &str) -> bool {
 
 pub fn open_properties(path: String) {
     os::util::thread("file-props", move || {
-        os::desktop_fs::show_properties(&path);
+        use windows::core::{w, HSTRING};
+        use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let file = HSTRING::from(&path);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_INVOKEIDLIST,
+            lpVerb: w!("properties"),
+            lpFile: PCWSTR(file.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = ShellExecuteExW(&mut info);
+        }
     });
 }
 
@@ -772,7 +786,9 @@ pub fn open_shell_in_dir(dir: &str, shell_cmd: &str) {
 
 pub fn empty_recycle_bin(on_done: impl Fn() + Send + 'static) {
     os::util::thread("empty-bin", move || {
-        os::desktop_fs::empty_recycle_bin();
+        unsafe {
+            let _ = windows::Win32::UI::Shell::SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+        }
         on_done();
     });
 }

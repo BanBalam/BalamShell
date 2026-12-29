@@ -2,14 +2,10 @@
 //! - Immutable transactional backup snapshot (`balam-backup.json`)
 //! - Standalone Windows rescue script generator (`BalamRescue.cmd`)
 //! - Startup Manager rules (`startup.toml`)
-//! - Watchdog state machine (8 s ready timeout + 2 crashes in < 60 s rollback)
 //! - Crash/update log path & identity sanitizer (`<USER>` / `<HOST>`)
 use serde::{Deserialize, Serialize};
 
 pub const BACKUP_SCHEMA_VERSION: u32 = 1;
-pub const READY_TIMEOUT_SECS: u64 = 8;
-pub const CRASH_WINDOW_SECS: u64 = 60;
-pub const MAX_CRASHES_IN_WINDOW: usize = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestorePointRecord {
@@ -42,14 +38,12 @@ pub struct SystemDietBackup {
     pub services: Vec<ServiceBackupEntry>,
 }
 
-/// Immutable snapshot of original Windows shell state captured before enabling True Shell.
+/// Immutable snapshot of original Windows state captured before System Diet changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupSnapshot {
     pub schema_version: u32,
     pub created_at_utc: i64,
     pub windows_build: String,
-    /// Original `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` value, if any.
-    pub winlogon_shell_original: Option<String>,
     /// Original `ANIMATIONINFO.iMinAnimate` value (`1` by default on Windows).
     pub min_animate_original: Option<i32>,
     #[serde(default)]
@@ -59,8 +53,8 @@ pub struct BackupSnapshot {
 }
 
 impl BackupSnapshot {
-    pub fn new(created_at_utc: i64, windows_build: String, winlogon_shell_original: Option<String>, min_animate_original: Option<i32>) -> Self {
-        Self { schema_version: BACKUP_SCHEMA_VERSION, created_at_utc, windows_build, winlogon_shell_original, min_animate_original, restore_point: None, system_diet: SystemDietBackup::default() }
+    pub fn new(created_at_utc: i64, windows_build: String, min_animate_original: Option<i32>) -> Self {
+        Self { schema_version: BACKUP_SCHEMA_VERSION, created_at_utc, windows_build, min_animate_original, restore_point: None, system_diet: SystemDietBackup::default() }
     }
 
     pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
@@ -77,14 +71,7 @@ fn batch_safe(s: &str) -> bool {
 }
 
 /// Generates the standalone pure-Windows rescue script (`BalamRescue.cmd`, zero Rust dependencies).
-/// Always operates exclusively on `HKCU\...\Winlogon\Shell` (never `HKLM`).
 pub fn render_rescue_cmd(backup: &BackupSnapshot) -> String {
-    let shell_cmd = match backup.winlogon_shell_original.as_deref() {
-        Some(orig) if batch_safe(orig) && !orig.to_ascii_lowercase().contains("balam-boot") => {
-            format!("reg add \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v Shell /t REG_SZ /d \"{orig}\" /f >nul 2>&1")
-        }
-        _ => "reg delete \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v Shell /f >nul 2>&1".to_string(),
-    };
     let min_anim = if backup.min_animate_original.unwrap_or(1) != 0 { 1 } else { 0 };
     let mut diet_lines = String::new();
     for entry in &backup.system_diet.registry_values {
@@ -121,19 +108,15 @@ pub fn render_rescue_cmd(backup: &BackupSnapshot) -> String {
          setlocal\r\n\
          rem Balam Shell Rescue Script (standalone, zero dependencies)\r\n\
          rem Captured on Windows build: {}\r\n\
-         echo Restoring Windows default shell (HKCU only)...\r\n\
-         {}\r\n\
+         echo Restoring Windows defaults (HKCU only)...\r\n\
          reg add \"HKCU\\Control Panel\\Desktop\\WindowMetrics\" /v MinAnimate /t REG_SZ /d \"{}\" /f >nul 2>&1\r\n\
          reg delete \"HKCU\\Software\\Classes\\Directory\\shell\\open\\command\" /f >nul 2>&1\r\n\
          reg delete \"HKCU\\Software\\Classes\\Drive\\shell\\open\\command\" /f >nul 2>&1\r\n\
          {}if exist \"%LOCALAPPDATA%\\BalamShell\\taskbar.txt\" del /q \"%LOCALAPPDATA%\\BalamShell\\taskbar.txt\" >nul 2>&1\r\n\
          if exist \"%LOCALAPPDATA%\\BalamShell\\anim.txt\" del /q \"%LOCALAPPDATA%\\BalamShell\\anim.txt\" >nul 2>&1\r\n\
-         echo Launching Windows Explorer...\r\n\
-         start \"\" \"%SystemRoot%\\explorer.exe\"\r\n\
          echo Done.\r\n\
          endlocal\r\n",
         backup.windows_build.replace(['\r', '\n'], ""),
-        shell_cmd,
         min_anim,
         diet_lines
     )
@@ -342,11 +325,11 @@ pub fn is_edge_autolaunch(name: &str, command: &str) -> bool {
     name.to_ascii_lowercase().starts_with("microsoftedgeautolaunch") || command.to_ascii_lowercase().contains("msedge.exe\" --no-startup-window")
 }
 
-/// Prevents `balam-boot.exe` from recursively launching Balam Shell via `Run` entries.
+/// Skips Balam Shell's own Run entry in the startup app list.
 pub fn is_self_startup(name: &str, command: &str) -> bool {
     let n = name.trim().to_ascii_lowercase();
     let c = command.to_ascii_lowercase();
-    n == "balam shell" || n == "balamshell" || n == "balam-boot" || c.contains("balam-shell.exe") || c.contains("balam-boot.exe")
+    n == "balam shell" || n == "balamshell" || c.contains("balam-shell.exe")
 }
 
 fn unquote_toml_str(v: &str) -> String {
@@ -364,7 +347,7 @@ fn escape_toml_str(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\r', '\n'], "")
 }
 
-/// Parses `startup.toml` using a strict, deterministic subset compatible with zero-dep `balam-boot`.
+/// Parses `startup.toml` using a strict, deterministic subset.
 pub fn parse_startup_toml(raw: &str) -> StartupConfig {
     let mut cfg = StartupConfig::default();
     let mut in_rule = false;
@@ -443,53 +426,6 @@ pub fn render_startup_toml(cfg: &StartupConfig) -> String {
     out
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RollbackReason {
-    ReadyTimeout,
-    CrashLoop { count: usize, exit_code: u32 },
-    SpawnFailed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WatchdogDecision {
-    ExitClean,
-    Restart,
-    Rollback(RollbackReason),
-}
-
-/// Deterministic watchdog state machine for `balam-boot.exe`.
-#[derive(Clone, Debug, Default)]
-pub struct WatchdogTracker {
-    crash_times: Vec<u64>,
-}
-
-impl WatchdogTracker {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn on_ready_timeout(&mut self) -> WatchdogDecision {
-        WatchdogDecision::Rollback(RollbackReason::ReadyTimeout)
-    }
-
-    pub fn on_spawn_failed(&mut self) -> WatchdogDecision {
-        WatchdogDecision::Rollback(RollbackReason::SpawnFailed)
-    }
-
-    pub fn on_exit(&mut self, now_secs: u64, exit_code: u32) -> WatchdogDecision {
-        if exit_code == 0 {
-            return WatchdogDecision::ExitClean;
-        }
-        self.crash_times.retain(|&t| now_secs.saturating_sub(t) < CRASH_WINDOW_SECS);
-        self.crash_times.push(now_secs);
-        if self.crash_times.len() >= MAX_CRASHES_IN_WINDOW {
-            WatchdogDecision::Rollback(RollbackReason::CrashLoop { count: self.crash_times.len(), exit_code })
-        } else {
-            WatchdogDecision::Restart
-        }
-    }
-}
-
 fn replace_ignore_case(text: &str, needle: &str, replacement: &str) -> String {
     if needle.is_empty() {
         return text.to_string();
@@ -542,8 +478,8 @@ mod tests {
 
     #[test]
     fn backup_snapshot_round_trips_and_preserves_diet_slots() {
-        let mut snap = BackupSnapshot::new(1_760_000_000, "10.0.26100.3476".into(), None, Some(1));
-        snap.restore_point = Some(RestorePointRecord { created_at_utc: 1_760_000_005, status: "created".into(), description: "Balam Shell True Shell".into() });
+        let mut snap = BackupSnapshot::new(1_760_000_000, "10.0.26100.3476".into(), Some(1));
+        snap.restore_point = Some(RestorePointRecord { created_at_utc: 1_760_000_005, status: "created".into(), description: "Balam Shell Backup".into() });
         snap.system_diet.services.push(ServiceBackupEntry { name: "DiagTrack".into(), original_start_type: 2 });
         let json = snap.to_json_pretty().expect("serialize");
         let back = BackupSnapshot::from_json(&json).expect("deserialize");
@@ -552,20 +488,12 @@ mod tests {
     }
 
     #[test]
-    fn rescue_cmd_restores_hkcu_only_and_starts_explorer() {
-        let snap = BackupSnapshot::new(100, "10.0.26100.3476".into(), None, Some(1));
+    fn rescue_cmd_restores_hkcu_only_without_winlogon() {
+        let snap = BackupSnapshot::new(100, "10.0.26100.3476".into(), Some(1));
         let cmd = render_rescue_cmd(&snap);
-        assert!(cmd.contains("reg delete \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v Shell /f"));
+        assert!(!cmd.contains("Winlogon"));
         assert!(!cmd.to_ascii_uppercase().contains("HKLM\\"));
         assert!(cmd.contains("MinAnimate"));
-        assert!(cmd.contains("start \"\" \"%SystemRoot%\\explorer.exe\""));
-
-        // Preserves a non-Balam custom HKCU shell if safe, and rejects batch-injection characters.
-        let custom = BackupSnapshot::new(100, "10.0.26100.3476".into(), Some(r"C:\Tools\shell.exe".into()), Some(0));
-        assert!(render_rescue_cmd(&custom).contains(r#"reg add "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /t REG_SZ /d "C:\Tools\shell.exe" /f"#));
-
-        let injected = BackupSnapshot::new(100, "10.0.26100.3476".into(), Some("explorer.exe & calc.exe".into()), Some(1));
-        assert!(render_rescue_cmd(&injected).contains("reg delete \"HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\" /v Shell /f"));
     }
 
     #[test]
@@ -585,21 +513,6 @@ mod tests {
         assert_eq!(parsed.effective_rule("Steam", ""), StartupRule::Block);
         assert_eq!(parsed.effective_rule("MicrosoftEdgeAutoLaunch_ABC123", ""), StartupRule::Allow);
         assert!(is_self_startup("Balam Shell", r"C:\Users\Ada\balam-shell.exe"));
-        assert!(is_self_startup("Custom", r"C:\Programs\BalamShell\balam-boot.exe"));
-    }
-
-    #[test]
-    fn watchdog_rolls_back_on_8s_timeout_or_two_crashes_within_60s() {
-        let mut wd = WatchdogTracker::new();
-        assert_eq!(wd.on_exit(100, 0), WatchdogDecision::ExitClean);
-        assert_eq!(wd.on_exit(100, 101), WatchdogDecision::Restart);
-        // Second crash 70 seconds later is outside the 60 s window -> restart again.
-        assert_eq!(wd.on_exit(170, 101), WatchdogDecision::Restart);
-        // Another crash 25 seconds later -> 2 crashes within < 60 s -> rollback!
-        assert_eq!(wd.on_exit(195, 0xC000_0005), WatchdogDecision::Rollback(RollbackReason::CrashLoop { count: 2, exit_code: 0xC000_0005 }));
-
-        let mut wd2 = WatchdogTracker::new();
-        assert_eq!(wd2.on_ready_timeout(), WatchdogDecision::Rollback(RollbackReason::ReadyTimeout));
     }
 
     #[test]

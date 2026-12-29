@@ -92,7 +92,7 @@ fn on_taskbar(h: HWND) -> bool {
         if !GetPropW(h, w!("ITaskList_Deleted")).is_invalid() || cloaked(h) {
             return false;
         }
-        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "BalamDesktop")
+        !matches!(class(h).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
     }
 }
 

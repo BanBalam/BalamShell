@@ -12,7 +12,6 @@ use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape, ThumbItem,
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, tokens, Rect};
 use smooth_motion::Motion;
-use smooth_platform::taskbar::Strip;
 use smooth_platform::util::Monitor;
 use smooth_platform::wins::Landing;
 use std::rc::Rc;
@@ -173,8 +172,6 @@ pub struct Overlay {
     thumbs_for: Vec<ThumbItem>,
     thumbs_animate: Option<Duration>,
     flight: Option<ThumbItem>,
-    strip: Option<Strip>,
-    strip_at: Option<Instant>,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
@@ -246,8 +243,6 @@ impl Overlay {
             thumbs_for: vec![],
             thumbs_animate: None,
             flight: None,
-            strip: None,
-            strip_at: None,
             bar: vec![],
             carriers: vec![],
             pop: None,
@@ -292,22 +287,17 @@ impl Overlay {
 
     /// Recreate the visual HWND and `DesktopWindowTarget` while keeping `self.input` and the visual tree intact.
     /// Forces Windows 11 DWM to build a fresh `HostBackdropBrush` node after cold boot, Explorer restart, wake, or unlock.
-    pub fn rebind_visual(&mut self, st: &State) -> Result<()> {
+    pub fn rebind_visual(&mut self, _st: &State) -> Result<()> {
         let new_show = win::show_window(self.m.x, self.m.y, self.m.w, self.m.h)?;
         let new_target =
             unsafe { self.gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(new_show), false) }.inspect_err(|_| win::destroy(new_show))?;
         let old_show = self.show;
-        let had_strip = self.strip.take().is_some();
-        self.strip_at = None;
         self.thumbs.clear();
         self.thumbs_for.clear();
         let _ = self._target.SetRoot(None);
         if let Err(e) = new_target.SetRoot(&self.root) {
             let _ = self._target.SetRoot(&self.root);
             win::destroy(new_show);
-            if had_strip {
-                self.reserve(st, true);
-            }
             return Err(e);
         }
         let shown = self.side != Side::Gone;
@@ -319,9 +309,6 @@ impl Overlay {
         self.show = new_show;
         self._target = new_target;
         self.thumbs = Thumbs::new(new_show);
-        if had_strip {
-            self.reserve(st, true);
-        }
         win::destroy(old_show);
         Ok(())
     }
@@ -350,49 +337,13 @@ impl Overlay {
         Ok(())
     }
 
-    /// Updates the live wallpaper/window backdrop texture in place (< 0.5 ms, zero restyle/redo).
-    pub fn set_backdrop(&self, bmp: &Bitmap) -> Result<()> {
-        if let Some(l) = &self.wall {
-            l.paint(bmp.w as f32, bmp.h as f32, 1.0, |p| p.image(bmp, p.area(), 0.0, 1.0))?;
-            l.stretch()?;
-        }
-        Ok(())
-    }
-
-    /// Keep maximised windows off the bar.
-    pub fn reserve(&mut self, st: &State, on: bool) {
-        if !on {
-            self.strip = None;
-            self.strip_at = None;
-            return;
-        }
-        let height = (layout::STRIP * self.scale).round() as i32;
-        let top = layout::island_edge(st, Island::Apps) == Edge::Top;
-        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, top, height);
-        self.strip_at = Some(Instant::now());
-    }
-    /// Re-apply the reserved strip if Explorer dropped it from this screen's work area.
-    pub fn check_strip(&mut self, st: &State) {
-        if self.strip.is_none() || self.strip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
-            return;
-        }
-        let height = (layout::STRIP * self.scale).round() as i32;
-        let top = layout::island_edge(st, Island::Apps) == Edge::Top;
-        if smooth_platform::taskbar::work_area(self.m.id).is_some_and(|w| smooth_platform::taskbar::strip_uncovered(w, &self.m, top, height)) {
-            self.reserve(st, true);
-        }
-    }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
-        let (m, h) = (&self.m, ((layout::STRIP + 4.0 - layout::MARGIN) * self.scale).round() as i32);
+        let (m, h) = (&self.m, ((crate::views::bar::PILL_H + layout::MARGIN) * self.scale).round() as i32);
         match layout::island_edge(st, Island::Apps) {
             Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
         }
-    }
-    pub fn forget_strip(&mut self) {
-        self.strip = None;
-        self.strip_at = None;
     }
 
     /// Bring everything on this screen in line with the state.
@@ -1112,7 +1063,6 @@ impl Overlay {
 impl Drop for Overlay {
     fn drop(&mut self) {
         self.thumbs.clear();
-        self.strip = None;
         crate::uia::forget(self.input);
         crate::drop::refuse(self.input);
         win::destroy(self.input);

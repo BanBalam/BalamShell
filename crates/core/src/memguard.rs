@@ -32,7 +32,7 @@ const PROTECTED: &[&str] = &[
     "trustedinstaller.exe",
     "tiworker.exe",
     "balam-shell.exe",
-    "balam-boot.exe",
+    "balam-launcher.exe",
 ];
 
 /// Default heavy background browser / Electron targets throttled during Auto Game Mode.
@@ -121,7 +121,6 @@ mod tests {
             r"C:\ProgramData\Microsoft\Windows Defender\Platform\MsMpEng.exe",
             r"C:\Windows\System32\svchost.exe",
             r"C:\Users\Ada\Programs\BalamShell\balam-shell.exe",
-            r"C:\Users\Ada\Programs\BalamShell\balam-boot.exe",
         ] {
             assert!(is_protected_process(p), "{p} must be protected");
             assert!(!can_manage(p));

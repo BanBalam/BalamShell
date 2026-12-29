@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
 
@@ -30,10 +30,6 @@ impl App {
         self.close(false);
         if !taskbar::toggle_desktop() {
             self.say(tr("Show desktop"), tr("That did not work"));
-        } else if self.desktop_active() {
-            if let Some(s) = self.desktop.surfaces.first() {
-                crate::win::focus(s.hwnd);
-            }
         }
     }
     pub fn act(&mut self, a: Act, at: At) {
@@ -400,56 +396,6 @@ impl App {
                 }
                 self.dirty |= topic::PILL | topic::VIEW;
             }
-            Act::VDeskSwitch(idx) => {
-                if idx < self.st.vdesks.len() && idx != self.st.vdesk_active {
-                    let cur = self.st.vdesk_active;
-                    // Save visible windows on the departing desktop and minimize them offscreen (ARW_HIDE).
-                    let active_wins: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
-                    for &h in &active_wins {
-                        wins::minimize(h);
-                    }
-                    if let Some(slot) = self.st.vdesks.get_mut(cur) {
-                        *slot = active_wins;
-                    }
-                    self.st.vdesk_active = idx;
-                    let live: std::collections::HashSet<isize> = self.st.wins.iter().map(|w| w.hwnd).collect();
-                    let to_show: Vec<isize> = self.st.vdesks.get(idx).cloned().unwrap_or_default().into_iter().filter(|h| live.contains(h)).collect();
-                    if let Some(slot) = self.st.vdesks.get_mut(idx) {
-                        *slot = to_show.clone();
-                    }
-                    for h in to_show {
-                        wins::activate(h);
-                    }
-                }
-                self.close(false);
-            }
-            Act::VDeskNew => {
-                if self.st.vdesks.len() < 8 {
-                    let cur = self.st.vdesk_active;
-                    let active_wins: Vec<isize> = self.st.wins.iter().filter(|w| !w.minimized).map(|w| w.hwnd).collect();
-                    for &h in &active_wins {
-                        wins::minimize(h);
-                    }
-                    if let Some(slot) = self.st.vdesks.get_mut(cur) {
-                        *slot = active_wins;
-                    }
-                    self.st.vdesks.push(vec![]);
-                    self.st.vdesk_active = self.st.vdesks.len() - 1;
-                }
-                self.close(false);
-            }
-            Act::VDeskClose(idx) => {
-                if self.st.vdesks.len() > 1 && idx < self.st.vdesks.len() {
-                    let orphans = self.st.vdesks.remove(idx);
-                    if let Some(first) = self.st.vdesks.first_mut() {
-                        first.extend(orphans);
-                    }
-                    if self.st.vdesk_active >= self.st.vdesks.len() {
-                        self.st.vdesk_active = self.st.vdesks.len() - 1;
-                    }
-                    self.dirty |= topic::VIEW;
-                }
-            }
             Act::Mixer => {
                 self.st.mixer ^= true;
                 let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
@@ -518,9 +464,6 @@ impl App {
             }
             Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
 
-            Act::Wallpaper(p) => util::thread("set wallpaper", move || {
-                wallpaper::set(&p);
-            }),
             Act::ScreenDay(d) => {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
@@ -538,12 +481,11 @@ impl App {
                     }
                 }
                 let shot = u.starts_with("ms-screenclip:");
-                let is_settings = u.starts_with("ms-settings:");
                 util::thread("open", move || {
                     if shot {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
-                        if util::ensure_shell_app_runtime() && util::open(&u) {
+                        if util::open(&u) {
                             return;
                         }
                         let alias = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(r"Microsoft\WindowsApps\SnippingTool.exe"));
@@ -552,9 +494,6 @@ impl App {
                         }
                         let _ = util::open("ms-screensketch:");
                         return;
-                    }
-                    if is_settings {
-                        let _ = util::ensure_shell_app_runtime();
                     }
                     util::open(&u);
                 });
@@ -615,127 +554,10 @@ impl App {
             Act::FileDelete(p) => {
                 self.close(false);
                 if !self.run.hands_off {
-                    let link = self.link.clone();
                     util::thread("recycle", move || {
                         util::recycle(&p);
-                        link.send(jobs::Msg::DesktopChanged);
                     });
                 }
-            }
-            Act::OpenSubmenu(m) => {
-                self.open_menu(What::Menu(m), at.monitor, at.x, at.y);
-            }
-            Act::DesktopToggleIcons => {
-                self.desktop.toggle_show_icons();
-                self.st.desktop_show_icons = self.desktop.layout.show_icons;
-            }
-            Act::DesktopIconSize(size) => {
-                self.desktop.set_icon_size(size);
-                self.st.desktop_icon_size = size;
-            }
-            Act::DesktopSort(by) => {
-                self.desktop.sort(by);
-            }
-            Act::DesktopRefresh => {
-                jobs::desktop_scan(&self.link);
-            }
-            Act::DesktopNewFolder => {
-                if let Some(created) = smooth_platform::desktop_fs::create_new_folder(tr("New folder")) {
-                    self.desktop.set_entries(smooth_platform::desktop_fs::scan_desktop());
-                    self.desktop.begin_rename_path(&created.to_string_lossy());
-                }
-            }
-            Act::DesktopNewText => {
-                if let Some(created) = smooth_platform::desktop_fs::create_new_text_file(tr("New Text Document")) {
-                    self.desktop.set_entries(smooth_platform::desktop_fs::scan_desktop());
-                    self.desktop.begin_rename_path(&created.to_string_lossy());
-                }
-            }
-            Act::DesktopNewShell(idx) => {
-                if let (Some(item), Some(dir)) = (self.st.shell_new_items.get(idx).cloned(), smooth_platform::desktop_fs::user_desktop_dir()) {
-                    if let Ok(Some(created)) = smooth_platform::shell_new::create_shell_new(&dir, &item) {
-                        self.desktop.set_entries(smooth_platform::desktop_fs::scan_desktop());
-                        self.desktop.begin_rename_path(&created.to_string_lossy());
-                    }
-                }
-            }
-            Act::DesktopPaste => {
-                if !self.run.hands_off {
-                    let owner = self.link_host();
-                    let link = self.link.clone();
-                    util::thread("desktop-paste", move || {
-                        if smooth_platform::desktop_fs::paste_files_to_desktop(owner) > 0 {
-                            link.send(crate::jobs::Msg::DesktopChanged);
-                        }
-                    });
-                }
-            }
-            Act::DesktopAutoArrange => {
-                self.desktop.sort(smooth_core::desktop::SortBy::Name);
-            }
-            Act::DesktopTerminal => {
-                if let Some(dir) = smooth_platform::desktop_fs::user_desktop_dir() {
-                    let d = dir.to_string_lossy().into_owned();
-                    util::thread("terminal", move || smooth_platform::shell_new::open_terminal_at(&d));
-                }
-            }
-            Act::DesktopTerminalAt(path) => {
-                util::thread("terminal", move || smooth_platform::shell_new::open_terminal_at(&path));
-            }
-            Act::DesktopOpenEditor(exe, path) => {
-                util::thread("editor", move || {
-                    let _ = util::run(&exe, &format!("\"{path}\""), false);
-                });
-            }
-            Act::DesktopMoreWindows(target) => {
-                let path = target.or_else(|| smooth_platform::desktop_fs::user_desktop_dir().map(|p| p.to_string_lossy().into_owned()));
-                if let Some(p) = path {
-                    let (sx, sy) = self.pointer();
-                    let hwnd = self.desktop.surfaces.first().map_or(self.link_host(), |s| s.hwnd);
-                    self.close_menu();
-                    smooth_platform::shell_new::show_windows_context_menu(hwnd, &p, sx, sy);
-                }
-            }
-            Act::DesktopOpenWith(path) => {
-                util::thread("open-with", move || smooth_platform::shell_new::open_with_dialog(&path));
-            }
-            Act::DesktopRunAdmin(path) => {
-                util::thread("run-admin", move || {
-                    let _ = util::run(&path, "", true);
-                });
-            }
-            Act::DesktopRename(path) => {
-                self.desktop.begin_rename_path(&path);
-            }
-            Act::DesktopCompress(path) => {
-                let link = self.link.clone();
-                util::thread("zip", move || {
-                    let _ = smooth_platform::desktop_fs::compress_to_zip(&path);
-                    link.send(jobs::Msg::DesktopChanged);
-                });
-            }
-            Act::DesktopExtract(path) => {
-                let link = self.link.clone();
-                util::thread("unzip", move || {
-                    let _ = smooth_platform::desktop_fs::extract_zip_here(&path);
-                    link.send(jobs::Msg::DesktopChanged);
-                });
-            }
-            Act::DesktopProperties(path) => {
-                util::thread("props", move || {
-                    smooth_platform::desktop_fs::show_properties(&path);
-                });
-            }
-            Act::RecycleOpen => {
-                let use_files = self.st.cfg.general.balam_files_key;
-                util::thread("recycle-open", move || smooth_platform::desktop_fs::open_recycle_bin(use_files));
-            }
-            Act::RecycleEmpty => {
-                let link = self.link.clone();
-                util::thread("recycle-empty", move || {
-                    smooth_platform::desktop_fs::empty_recycle_bin();
-                    link.send(jobs::Msg::DesktopChanged);
-                });
             }
             Act::Town(t) => {
                 self.st.drafts.insert(Field::Town, TextBox::default());
@@ -750,33 +572,9 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
-            Act::TrueShell(on) => {
-                if on {
-                    match smooth_platform::backup::boot_exe_path() {
-                        Some(boot) => match smooth_platform::backup::enable_true_shell(&boot) {
-                            Ok(report) => {
-                                let detail = match report.restore_point {
-                                    smooth_platform::backup::RestorePointResult::Created => tr("Backup and Restore Point saved"),
-                                    smooth_platform::backup::RestorePointResult::NeedsElevation => tr("Backup saved (run as admin for Restore Point)"),
-                                    smooth_platform::backup::RestorePointResult::Disabled => tr("Backup saved (System Restore is disabled)"),
-                                    _ => tr("Backup and rescue script saved"),
-                                };
-                                self.say(tr("True Shell enabled"), detail);
-                            }
-                            Err(_) => self.say(tr("True Shell"), tr("That did not work")),
-                        },
-                        None => self.say(tr("True Shell"), tr("balam-boot.exe was not found next to Balam Shell")),
-                    }
-                } else {
-                    let _ = smooth_platform::backup::disable_true_shell();
-                    self.say(tr("Safe Mode active"), tr("Windows Explorer will start on next sign-in"));
-                }
-                self.st.system_status = smooth_platform::backup::system_status();
-                self.dirty |= topic::VIEW;
-            }
             Act::RestoreAll => {
                 if smooth_platform::backup::restore_all().is_ok() {
-                    self.say(tr("Restored to Windows defaults"), tr("HKCU shell cleared and Explorer started"));
+                    self.say(tr("Restored to Windows defaults"), "");
                 } else {
                     self.say(tr("Restore all"), tr("That did not work"));
                 }

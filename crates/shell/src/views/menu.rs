@@ -10,7 +10,6 @@ use smooth_core::{rect, tokens};
 
 struct Item {
     glyph: char,
-    icon_key: Option<String>,
     label: String,
     act: Act,
     bad: bool,
@@ -49,21 +48,14 @@ fn quick_actions(m: &Menu) -> Vec<QuickAction> {
             QuickAction { glyph: g::EDIT, label: tr("Rename").into(), act: Act::Reveal(path.clone()), bad: false },
             QuickAction { glyph: g::DELETE, label: tr("Delete").into(), act: Act::FileDelete(path.clone()), bad: true },
         ],
-        Menu::DesktopFile(path) => vec![
-            QuickAction { glyph: g::CUT, label: tr("Cut").into(), act: Act::FileCut(path.clone()), bad: false },
-            QuickAction { glyph: g::COPY, label: tr("Copy").into(), act: Act::FileCopy(path.clone()), bad: false },
-            QuickAction { glyph: g::EDIT, label: tr("Rename").into(), act: Act::DesktopRename(path.clone()), bad: false },
-            QuickAction { glyph: g::DELETE, label: tr("Delete").into(), act: Act::FileDelete(path.clone()), bad: true },
-        ],
         _ => vec![],
     }
 }
 
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, icon_key: None, label: label.into(), act, bad: false, submenu: false });
-    let ipic = |glyph, icon_key: String, label: &str, act| Some(Item { glyph, icon_key: Some(icon_key), label: label.into(), act, bad: false, submenu: false });
-    let sub = |glyph, label: &str, act| Some(Item { glyph, icon_key: None, label: label.into(), act, bad: false, submenu: true });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, icon_key: None, label: label.into(), act, bad: true, submenu: false });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, submenu: false });
+    let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, submenu: true });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, submenu: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -112,97 +104,12 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, icon_key: None, label: question(st, id), act: Act::None, bad: false, submenu: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, submenu: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
-        Menu::Desktop => vec![
-            sub(g::APPS, tr("View"), Act::OpenSubmenu(Menu::DesktopView)),
-            sub(g::DOWN, tr("Sort by"), Act::OpenSubmenu(Menu::DesktopSort)),
-            i(g::REFRESH, tr("Refresh"), Act::DesktopRefresh),
-            None,
-            i(g::PASTE, tr("Paste"), Act::DesktopPaste),
-            sub(g::ADD, tr("New"), Act::OpenSubmenu(Menu::DesktopNew)),
-            i(g::CODE, tr("Open in Terminal"), Act::DesktopTerminal),
-            None,
-            i(g::SCREEN, tr("Display settings"), Act::Url("ms-settings:display".into())),
-            i(g::PICTURE, tr("Personalize Windows"), Act::Url("ms-settings:personalization".into())),
-            i(g::BRUSH, tr("Personalize Balam"), Act::Open(What::Settings(Page::Look))),
-            None,
-            i(g::MORE, tr("More options (Windows)"), Act::DesktopMoreWindows(None)),
-        ],
-        Menu::DesktopView => {
-            use smooth_core::desktop::IconSize;
-            vec![
-                i(if st.desktop_show_icons { g::CHECK } else { NONE }, tr("Show desktop icons"), Act::DesktopToggleIcons),
-                i(g::APPS, tr("Auto arrange icons"), Act::DesktopAutoArrange),
-                None,
-                i(if st.desktop_icon_size == IconSize::Small { g::CHECK } else { NONE }, tr("Small icons"), Act::DesktopIconSize(IconSize::Small)),
-                i(if st.desktop_icon_size == IconSize::Medium { g::CHECK } else { NONE }, tr("Medium icons"), Act::DesktopIconSize(IconSize::Medium)),
-                i(if st.desktop_icon_size == IconSize::Large { g::CHECK } else { NONE }, tr("Large icons"), Act::DesktopIconSize(IconSize::Large)),
-            ]
-        }
-        Menu::DesktopSort => {
-            use smooth_core::desktop::SortBy;
-            vec![
-                i(g::TEXT, tr("Name"), Act::DesktopSort(SortBy::Name)),
-                i(g::CLOCK, tr("Date"), Act::DesktopSort(SortBy::Date)),
-                i(g::DISK, tr("Size"), Act::DesktopSort(SortBy::Size)),
-                i(g::FILE, tr("Type"), Act::DesktopSort(SortBy::Kind)),
-            ]
-        }
-        Menu::DesktopNew => {
-            let mut v = vec![ipic(g::FOLDER, format!("{}dir", crate::icons::EXT), tr("Folder"), Act::DesktopNewFolder), None];
-            if st.shell_new_items.is_empty() {
-                v.push(ipic(g::FILE, format!("{}.txt", crate::icons::EXT), tr("Text Document"), Act::DesktopNewText));
-            } else {
-                for (idx, item) in st.shell_new_items.iter().enumerate() {
-                    let gl = match item.ext.as_str() {
-                        ".lnk" => g::LINK,
-                        ".zip" | ".rar" => g::DOWNLOAD,
-                        ".bmp" => g::PICTURE,
-                        _ => g::FILE,
-                    };
-                    v.push(ipic(gl, format!("{}{}", crate::icons::EXT, item.ext), &item.label, Act::DesktopNewShell(idx)));
-                }
-            }
-            v
-        }
-        Menu::DesktopFile(path) => {
-            let is_dir = std::path::Path::new(path).is_dir();
-            let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            let can_admin = !is_dir && matches!(ext.as_str(), "exe" | "lnk" | "bat" | "cmd" | "msi");
-            let mut v = vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone()))];
-            if can_admin {
-                v.push(i(g::SHIELD, tr("Run as administrator"), Act::DesktopRunAdmin(path.clone())));
-            }
-            if is_dir {
-                v.push(i(g::CODE, tr("Open in Terminal"), Act::DesktopTerminalAt(path.clone())));
-            } else {
-                v.push(i(g::APPS, tr("Open with…"), Act::DesktopOpenWith(path.clone())));
-            }
-            for (ed_label, ed_exe) in smooth_platform::shell_new::dev_editors() {
-                v.push(i(g::CODE, tr(ed_label), Act::DesktopOpenEditor(ed_exe, path.clone())));
-            }
-            v.push(i(g::FOLDER, tr("Open file location"), Act::Reveal(path.clone())));
-            v.push(i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())));
-            if matches!(ext.as_str(), "exe" | "lnk") {
-                v.push(i(g::PIN, tr("Pin to the bar"), Act::Pin(path.clone())));
-            }
-            if ext == "zip" {
-                v.push(i(g::DOWNLOAD, tr("Extract here"), Act::DesktopExtract(path.clone())));
-            } else {
-                v.push(i(g::DOWNLOAD, tr("Compress to ZIP"), Act::DesktopCompress(path.clone())));
-            }
-            // Keep the primary menu clean like Windows 11; legacy third-party verbs live under "More options (Windows)".
-            v.push(None);
-            v.push(i(g::INFO, tr("Properties"), Act::DesktopProperties(path.clone())));
-            v.push(i(g::MORE, tr("More options (Windows)"), Act::DesktopMoreWindows(Some(path.clone()))));
-            v
-        }
-        Menu::RecycleBin => vec![i(g::WINDOW, tr("Open"), Act::RecycleOpen), None, bad(g::DELETE, tr("Empty Recycle Bin"), Act::RecycleEmpty)],
         Menu::Bar(island) => {
             let mut v = vec![];
             if st.update.newer().is_some() {
@@ -353,9 +260,7 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
-        if let Some(bmp) = i.icon_key.as_deref().and_then(|k| ui.st.icon(k)) {
-            ui.p.image(&bmp, place.center(16.0, 16.0), 2.0, 1.0);
-        } else if i.glyph != NONE {
+        if i.glyph != NONE {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);

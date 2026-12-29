@@ -131,8 +131,6 @@ pub enum MenuAct {
 
 #[derive(Clone)]
 pub struct ContextMenuState {
-    pub x: f32,
-    pub y: f32,
     pub current_dir: String,
     pub target_path: Option<String>,
     pub target_is_dir: bool,

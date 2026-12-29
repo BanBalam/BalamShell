@@ -12,7 +12,6 @@ use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,14 +56,10 @@ pub enum Ev {
     Visible(bool),
     Power,
     Explorer,
-    /// Explorer reported that appbar positions changed (`ABN_POSCHANGED`).
-    Strip,
     /// The session ends; keep what must be kept.
     Ending,
     /// Another instance was started with this request.
     Call(Call),
-    /// External files dropped onto a window (`WM_DROPFILES`, e.g. BalamDesktop).
-    DropFiles(isize, Vec<String>),
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
     Drop(isize, Vec<String>, Option<String>),
@@ -88,8 +83,6 @@ thread_local! {
 }
 
 pub const WAKE: u32 = WM_APP + 1;
-/// Callback of the reserved strips.
-pub const STRIP: u32 = WM_APP + 2;
 
 pub fn push(e: Ev) {
     QUEUE.with_borrow_mut(|q| {
@@ -278,10 +271,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 return DefWindowProcW(h, m, w, l);
             }
-            // ABN_POSCHANGED (1): Explorer recalculated the work area; check our strip.
-            // ABN_FULLSCREENAPP (2) and friends: look at the windows again.
-            STRIP if w.0 == 1 => push(Ev::Strip),
-            STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
             _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
@@ -292,36 +281,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 }
 
 pub const CLASS: PCWSTR = w!("BalamShell");
-pub const DESKTOP_CLASS: PCWSTR = w!("BalamDesktop");
 const HOST: PCWSTR = w!("BalamShellHost");
-
-unsafe extern "system" fn desktop_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    unsafe {
-        if m == WM_WINDOWPOSCHANGING && l.0 != 0 {
-            let pos = &mut *(l.0 as *mut WINDOWPOS);
-            pos.hwndInsertAfter = HWND_BOTTOM;
-            pos.flags &= !SWP_NOZORDER;
-        }
-        if m == WM_DROPFILES {
-            let hdrop = HDROP(w.0 as *mut _);
-            let count = DragQueryFileW(hdrop, u32::MAX, None);
-            let mut paths = Vec::with_capacity(count.min(256) as usize);
-            let mut buf = [0u16; 520];
-            for idx in 0..count.min(256) {
-                let len = DragQueryFileW(hdrop, idx, Some(&mut buf));
-                if len > 0 {
-                    paths.push(String::from_utf16_lossy(&buf[..len as usize]));
-                }
-            }
-            DragFinish(hdrop);
-            if !paths.is_empty() {
-                push(Ev::DropFiles(id(h), paths));
-            }
-            return LRESULT(0);
-        }
-        proc(h, m, w, l)
-    }
-}
 
 pub fn register() -> Result<()> {
     unsafe {
@@ -332,11 +292,6 @@ pub fn register() -> Result<()> {
             if RegisterClassW(&wc) == 0 {
                 return Err(Error::from_thread());
             }
-        }
-        let wc_desk =
-            WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(desktop_proc), hInstance: hi.into(), lpszClassName: DESKTOP_CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() };
-        if RegisterClassW(&wc_desk) == 0 {
-            return Err(Error::from_thread());
         }
         Ok(())
     }
@@ -387,22 +342,6 @@ pub fn show_window(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
     }
 }
 
-/// Bottom-anchored desktop canvas window for one monitor (immune to Alt+Tab and Win+D).
-/// Deliberately omits `DWMWA_USE_HOSTBACKDROPBRUSH` so DWM includes the desktop wallpaper
-/// inside `CreateHostBackdropBrush` for the live glass taskbar, notch, and panels above it.
-pub fn desktop_window(x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
-    unsafe {
-        let hi = GetModuleHandleW(None)?;
-        let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let win = CreateWindowExW(ex, DESKTOP_CLASS, w!(""), WS_POPUP | WS_CLIPSIBLINGS, x, y, w, h, None, None, Some(hi.into()), None)?;
-        DragAcceptFiles(win, true);
-        let _ = SetPropW(win, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
-        let on = BOOL(1);
-        let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(win, windows::Win32::Graphics::Dwm::DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
-        let _ = SetWindowPos(win, Some(HWND_BOTTOM), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        Ok(id(win))
-    }
-}
 /// A pair of windows for one screen: one covering it that shows things and lets every click through,
 /// and one invisible window sized tightly to its active region so fullscreen detectors (such as live
 /// wallpaper engines and Windows itself) do not mistake a focused panel for a fullscreen app.

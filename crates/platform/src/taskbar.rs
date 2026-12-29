@@ -205,6 +205,27 @@ static RETURNED: AtomicBool = AtomicBool::new(false);
 pub fn hidden() -> bool {
     note().exists()
 }
+/// Synchronous, zero-flicker hide of `Shell_TrayWnd` and `Shell_SecondaryTrayWnd` on the very
+/// first line of startup (before Direct2D/DComp initialization). Records the original AppBar state
+/// in `taskbar.txt` if not already saved. Never touches `Progman`, `WorkerW`, or `SPI_SETWORKAREA`.
+pub fn hide_immediate() {
+    let bars = explorer_bars();
+    if bars.is_empty() {
+        return;
+    }
+    RETURNED.store(false, SeqCst);
+    for h in &bars {
+        unsafe {
+            if IsWindowVisible(*h).as_bool() {
+                let _ = ShowWindowAsync(*h, SW_HIDE);
+            }
+        }
+    }
+    if !hidden() {
+        let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32;
+        let _ = smooth_core::store::write_atomic(&note(), state.to_string().as_bytes());
+    }
+}
 pub fn hide() {
     ask(|| {
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
@@ -296,87 +317,6 @@ pub fn settle() {
     }
 }
 
-/// The screen-edge rectangle a strip reserves on `m`.
-pub fn strip_rect(m: &crate::util::Monitor, top: bool, height: i32) -> RECT {
-    let h = height.max(0);
-    let (from, to) = if top { (m.y, m.y + h) } else { (m.y + m.h - h, m.y + m.h) };
-    RECT { left: m.x, top: from, right: m.x + m.w, bottom: to }
-}
-
-/// Whether `work` (`left, top, right, bottom`) still overlaps the reserved edge strip.
-pub fn strip_uncovered(work: (i32, i32, i32, i32), m: &crate::util::Monitor, top: bool, height: i32) -> bool {
-    if height <= 0 {
-        return false;
-    }
-    if top {
-        work.1 < m.y + height
-    } else {
-        work.3 > m.y + m.h - height
-    }
-}
-
-/// Initializes valid monitor work areas (`SPI_SETWORKAREA`) when running without `explorer.exe`
-/// so apps launched at logon know the real screen bounds and DPI before creating windows.
-pub fn init_work_areas(monitors: &[crate::util::Monitor]) {
-    if !explorer_bars().is_empty() {
-        return;
-    }
-    if let Some(primary) = monitors.iter().find(|m| m.primary).or_else(|| monitors.first()) {
-        let mut r = RECT { left: primary.x, top: primary.y, right: primary.x + primary.w, bottom: primary.y + primary.h };
-        let cur = work_area(primary.id);
-        let invalid = cur.is_none_or(|(l, t, right, b)| right <= l || b <= t || (right - l) > primary.w + 16 || (b - t) > primary.h + 16);
-        if invalid || cur == Some((0, 0, 0, 0)) {
-            unsafe {
-                let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some((&mut r as *mut RECT).cast()), SPIF_SENDCHANGE);
-            }
-        }
-    }
-}
-
-/// Current work area of `monitor` as `(left, top, right, bottom)`.
-pub fn work_area(monitor: isize) -> Option<(i32, i32, i32, i32)> {
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut info).as_bool() }.then(|| {
-        let r = info.rcWork;
-        (r.left, r.top, r.right, r.bottom)
-    })
-}
-
-/// Reserves a strip along the screen edge, so maximised windows do not go under the bar.
-pub struct Strip {
-    hwnd: isize,
-}
-impl Strip {
-    pub fn new(hwnd: isize, message: u32) -> Strip {
-        ask(move || {
-            let mut d = data(crate::util::hwnd(hwnd));
-            d.uCallbackMessage = message;
-            unsafe { SHAppBarMessage(ABM_NEW, &mut d) };
-        });
-        Strip { hwnd }
-    }
-    pub fn set(&self, m: &crate::util::Monitor, top: bool, height: i32) {
-        let rc = strip_rect(m, top, height);
-        let edge = if top { ABE_TOP } else { ABE_BOTTOM };
-        let hwnd = self.hwnd;
-        ask(move || {
-            let mut d = data(crate::util::hwnd(hwnd));
-            d.uEdge = edge;
-            d.rc = rc;
-            // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
-            unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
-        });
-    }
-}
-impl Drop for Strip {
-    fn drop(&mut self) {
-        let h = self.hwnd;
-        ask(move || {
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut data(crate::util::hwnd(h))) };
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,24 +346,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn strip_rect_and_work_area_check_top_and_bottom() {
-        let m = crate::util::Monitor { id: 1, name: String::new(), x: -1920, y: 120, w: 1920, h: 1200, scale: 1.0, primary: false };
-        let bottom = strip_rect(&m, false, 60);
-        assert_eq!((bottom.left, bottom.top, bottom.right, bottom.bottom), (-1920, 1260, 0, 1320));
-        let top = strip_rect(&m, true, 60);
-        assert_eq!((top.left, top.top, top.right, top.bottom), (-1920, 120, 0, 180));
-
-        // Full monitor work area leaves the strip uncovered.
-        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, false, 60));
-        assert!(strip_uncovered((-1920, 120, 0, 1320), &m, true, 60));
-        // Exact reservation or extra space reserved by another bar is covered.
-        assert!(!strip_uncovered((-1920, 120, 0, 1260), &m, false, 60));
-        assert!(!strip_uncovered((-1920, 120, 0, 1200), &m, false, 60));
-        assert!(!strip_uncovered((-1920, 180, 0, 1320), &m, true, 60));
-        assert!(!strip_uncovered((-1920, 220, 0, 1320), &m, true, 60));
-        assert!(!strip_uncovered((-1920, 120, 0, 1320), &m, false, 0));
-    }
     #[test]
     #[ignore = "opens a window of Windows for a moment"]
     fn the_run_window_comes_to_the_front() {

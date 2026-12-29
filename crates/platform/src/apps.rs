@@ -526,7 +526,6 @@ pub fn launch_app(id: &str, fallback_exe: &str, fallback_lnk: &str, admin: bool)
                 return true;
             }
         }
-        let _ = crate::util::ensure_shell_app_runtime();
         let apps_target = format!("shell:AppsFolder\\{id}");
         for attempt in 0..5 {
             if crate::util::run(&apps_target, "", admin) {
@@ -557,9 +556,6 @@ pub fn launch_app(id: &str, fallback_exe: &str, fallback_lnk: &str, admin: bool)
     }
     if !fallback_exe.is_empty() && Path::new(fallback_exe).is_file() && crate::util::run(fallback_exe, "", admin) {
         return true;
-    }
-    if crate::util::ensure_shell_app_runtime() {
-        return crate::util::run(&apps_target, "", admin);
     }
     false
 }

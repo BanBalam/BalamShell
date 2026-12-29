@@ -31,7 +31,6 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallOptions {
     pub start_with_windows: bool,
-    pub true_shell: bool,
     pub start_menu_shortcut: bool,
     pub balam_files_win_e: bool,
     pub keep_config_on_uninstall: bool,
@@ -47,7 +46,6 @@ impl Default for InstallOptions {
     fn default() -> Self {
         Self {
             start_with_windows: true,
-            true_shell: true,
             start_menu_shortcut: true,
             balam_files_win_e: true,
             keep_config_on_uninstall: true,
@@ -144,9 +142,9 @@ where
     write_atomic(&shell_dst, &bundle.shell_exe).map_err(|e| format!("write balam-shell.exe: {e}"))?;
     total_bytes += bundle.shell_exe.len() as u64;
 
-    if let Some(boot) = &bundle.boot_exe {
-        write_atomic(&targets.install_dir.join("balam-boot.exe"), boot).map_err(|e| format!("write balam-boot.exe: {e}"))?;
-        total_bytes += boot.len() as u64;
+    if let Some(launcher) = &bundle.launcher_exe {
+        write_atomic(&targets.install_dir.join("balam-launcher.exe"), launcher).map_err(|e| format!("write balam-launcher.exe: {e}"))?;
+        total_bytes += launcher.len() as u64;
     }
     if let Some(files) = &bundle.files_exe {
         write_atomic(&targets.install_dir.join("balam-files.exe"), files).map_err(|e| format!("write balam-files.exe: {e}"))?;
@@ -158,7 +156,7 @@ where
     if let Some(rescue) = &bundle.rescue_cmd {
         write_atomic(&rescue_dst, rescue).map_err(|e| format!("write BalamRescue.cmd: {e}"))?;
     } else {
-        let snap = BackupSnapshot::new(os::util::now(), os::backup::windows_build(), None, Some(1));
+        let snap = BackupSnapshot::new(os::util::now(), os::backup::windows_build(), Some(1));
         write_atomic(&rescue_dst, render_rescue_cmd(&snap).as_bytes()).map_err(|e| format!("write BalamRescue.cmd: {e}"))?;
     }
 
@@ -199,18 +197,19 @@ where
     }
 
     if targets.touch_system {
-        if opts.start_with_windows && !opts.true_shell {
-            let cmd = format!("\"{}\"", shell_dst.display());
-            let _ = os::util::reg_set_text(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, &cmd);
-        } else {
-            os::util::reg_delete(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
-        }
-
-        if opts.true_shell {
-            let boot = targets.install_dir.join("balam-boot.exe");
-            if boot.is_file() {
-                let _ = os::backup::enable_true_shell(&boot);
+        os::backup::ensure_winlogon_native();
+        os::util::reg_delete(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
+        os::util::reg_delete(HKEY_CURRENT_USER, RUN_KEY, "Balam Shell");
+        if opts.start_with_windows {
+            let launcher = targets.install_dir.join("balam-launcher.exe");
+            if launcher.is_file() {
+                let _ = os::backup::register_scheduled_autostart(&launcher);
+            } else {
+                let cmd = format!("\"{}\"", shell_dst.display());
+                let _ = os::util::reg_set_text(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE, &cmd);
             }
+        } else {
+            os::backup::unregister_scheduled_autostart();
         }
 
         if opts.diet_widgets {
@@ -257,22 +256,19 @@ where
     Ok(())
 }
 
-/// Cleanly uninstalls Balam Shell, invoking `balam-boot --restore-all` to guarantee Windows Explorer
-/// and any System Diet settings are restored to their pre-Balam state.
+/// Cleanly uninstalls Balam Shell, guaranteeing Windows taskbar and any System Diet
+/// settings are restored to their pre-Balam state.
 pub fn run_uninstall<F>(targets: &InstallTargets, keep_config: bool, mut on_progress: F) -> Result<(), String>
 where
     F: FnMut(f32, &str),
 {
-    on_progress(0.15, "Restoring Windows shell and defaults…");
+    on_progress(0.15, "Restoring Windows defaults…");
     if targets.touch_system {
+        os::backup::signal_launcher_stop();
+        os::backup::unregister_scheduled_autostart();
         os::notify::restore_banners();
         os::backup::disable_default_file_manager();
-        let boot = targets.install_dir.join("balam-boot.exe");
-        if boot.is_file() {
-            let _ = Command::new(&boot).arg("--restore-all").creation_flags(CREATE_NO_WINDOW.0).status();
-        } else {
-            let _ = os::backup::restore_all();
-        }
+        let _ = os::backup::restore_all();
         stop_running_shell(&targets.install_dir);
     }
 
@@ -280,11 +276,12 @@ where
     let _ = fs::remove_file(&targets.start_menu_shortcut);
     if targets.touch_system {
         os::util::reg_delete(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE);
+        os::util::reg_delete(HKEY_CURRENT_USER, RUN_KEY, "Balam Shell");
         delete_uninstall_key();
     }
 
     on_progress(0.75, "Removing installed binaries…");
-    for file in ["balam-shell.exe", "balam-shell.old.exe", "balam-shell.new.exe", "balam-boot.exe", "balam-files.exe", "BalamRescue.cmd"] {
+    for file in ["balam-shell.exe", "balam-shell.old.exe", "balam-shell.new.exe", "balam-launcher.exe", "balam-files.exe", "BalamRescue.cmd"] {
         let _ = fs::remove_file(targets.install_dir.join(file));
     }
 
@@ -307,6 +304,11 @@ where
 }
 
 pub fn launch_installed_shell(targets: &InstallTargets) {
+    let launcher = targets.install_dir.join("balam-launcher.exe");
+    if launcher.is_file() {
+        let _ = Command::new(launcher).arg("--daemon").creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+        return;
+    }
     let exe = targets.install_dir.join("balam-shell.exe");
     if exe.is_file() {
         let _ = Command::new(exe).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
@@ -375,7 +377,7 @@ mod tests {
     fn make_test_bundle(dir: &Path, shell_body: &[u8]) -> Vec<u8> {
         let stage = dir.join("stage");
         fs::create_dir_all(&stage).unwrap();
-        let files = [("balam-shell.exe", shell_body), ("balam-boot.exe", b"MZ-boot-v1"), ("balam-files.exe", b"MZ-files-v1"), ("BalamRescue.cmd", b"@echo off\r\nstart explorer.exe\r\n")];
+        let files = [("balam-shell.exe", shell_body), ("balam-launcher.exe", b"MZ-launcher-v1"), ("balam-files.exe", b"MZ-files-v1"), ("BalamRescue.cmd", b"@echo off\r\n")];
         let mut manifest = String::new();
         let mut paths = Vec::new();
         for (name, content) in files {
@@ -412,7 +414,7 @@ mod tests {
         run_install(&targets, &opts, &bundle_v1, None, |_, _| {}).unwrap();
         assert!(targets.is_installed());
         assert_eq!(fs::read(targets.install_dir.join("balam-shell.exe")).unwrap(), b"MZ-shell-v1");
-        assert!(targets.install_dir.join("balam-boot.exe").is_file());
+        assert!(targets.install_dir.join("balam-launcher.exe").is_file());
         assert!(targets.install_dir.join("balam-files.exe").is_file());
         assert!(targets.install_dir.join("BalamRescue.cmd").is_file());
 

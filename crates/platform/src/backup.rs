@@ -1,10 +1,8 @@
 //! Transactional backup snapshot (`balam-backup.json`), native Windows Restore Point
-//! (`SRSetRestorePointW`), standalone rescue script (`BalamRescue.cmd`), HKCU-only
-//! `Winlogon\Shell` management, and Startup Manager enumeration (`startup.toml`).
-//!
-//! Security invariant: NEVER touches `HKLM\...\Winlogon\Shell` or any `System32` file.
+//! (`SRSetRestorePointW`), standalone rescue script (`BalamRescue.cmd`), and Startup Manager
+//! enumeration (`startup.toml`).
 use crate::util;
-use smooth_core::boot::{is_self_startup, parse_startup_toml, render_rescue_cmd, render_startup_toml, BackupSnapshot, RestorePointRecord, StartupConfig, StartupEntry, StartupSource};
+use smooth_core::boot::{is_self_startup, parse_startup_toml, render_rescue_cmd, render_startup_toml, BackupSnapshot, StartupConfig, StartupEntry, StartupSource};
 use std::path::{Path, PathBuf};
 use windows::core::{s, w, Error, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FreeLibrary, ERROR_ACCESS_DENIED, ERROR_BAD_ENVIRONMENT, ERROR_NO_MORE_ITEMS, ERROR_SERVICE_DISABLED, ERROR_SUCCESS, E_FAIL, HANDLE, WAIT_OBJECT_0};
@@ -14,13 +12,10 @@ use windows::Win32::System::Registry::{
     REG_NOTIFY_CHANGE_NAME, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-use windows::Win32::System::Threading::{CreateEventW, GetExitCodeProcess, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE};
+use windows::Win32::System::Threading::{CreateEventW, GetExitCodeProcess, OpenEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, CREATE_NO_WINDOW, EVENT_MODIFY_STATE, INFINITE};
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, ANIMATIONINFO, SPI_GETANIMATION, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
 
-pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
-pub const SHELL_VALUE: &str = "Shell";
-pub const READY_EVENT_NAME: &str = r"Local\BalamShellReady";
 const DIR_SHELL_KEY: &str = r"Software\Classes\Directory\shell";
 const DIR_OPEN_CMD_KEY: &str = r"Software\Classes\Directory\shell\open\command";
 const DRIVE_SHELL_KEY: &str = r"Software\Classes\Drive\shell";
@@ -53,17 +48,8 @@ impl RestorePointResult {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EnableReport {
-    pub backup_path: PathBuf,
-    pub rescue_path: PathBuf,
-    pub restore_point: RestorePointResult,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemStatus {
-    pub true_shell: bool,
-    pub boot_exe_present: bool,
     pub windows_build: String,
     pub backup_exists: bool,
     pub rescue_exists: bool,
@@ -167,16 +153,77 @@ pub fn startup_config_path() -> PathBuf {
     util::data_dir().join("startup.toml")
 }
 
-/// Locates `balam-boot.exe` beside the running executable or in `%LOCALAPPDATA%\Programs\BalamShell`.
-pub fn boot_exe_path() -> Option<PathBuf> {
+const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+const LAUNCHER_STOP_EVENT: &str = r"Local\BalamLauncherStop";
+const UI_READY_EVENT: &str = r"Local\BalamShellUiReady";
+pub const AUTOSTART_TASK_NAME: &str = "BalamShellAutostart";
+
+/// Locates `balam-launcher.exe` beside the running executable or in `%LOCALAPPDATA%\Programs\BalamShell`.
+pub fn launcher_exe_path() -> Option<PathBuf> {
     if let Ok(cur) = std::env::current_exe() {
-        let sibling = cur.with_file_name("balam-boot.exe");
+        let sibling = cur.with_file_name("balam-launcher.exe");
         if sibling.exists() {
             return Some(sibling);
         }
     }
-    let installed = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\BalamShell\balam-boot.exe");
+    let installed = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\BalamShell\balam-launcher.exe");
     installed.exists().then_some(installed)
+}
+
+/// Ensures `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` is not overridden
+/// (never touches `HKLM`), guaranteeing Windows boots native `explorer.exe` cleanly.
+pub fn ensure_winlogon_native() {
+    if let Some(val) = util::reg_text(HKEY_CURRENT_USER, WINLOGON_KEY, "Shell") {
+        let v = val.trim().trim_matches('"').to_ascii_lowercase();
+        if !v.is_empty() && v != "explorer.exe" && !v.ends_with(r"\explorer.exe") {
+            util::reg_delete(HKEY_CURRENT_USER, WINLOGON_KEY, "Shell");
+        }
+    }
+}
+
+fn signal_event(name: &str) -> bool {
+    unsafe {
+        let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(name)) else {
+            return false;
+        };
+        let ok = SetEvent(ev).is_ok();
+        let _ = CloseHandle(ev);
+        ok
+    }
+}
+
+/// Signals `balam-launcher.exe` that Balam Shell finished its initial UI paint.
+pub fn signal_ui_ready() -> bool {
+    signal_event(UI_READY_EVENT)
+}
+
+/// Signals any running `balam-launcher.exe` watchdog to stop cleanly without relaunching Balam Shell.
+pub fn signal_launcher_stop() -> bool {
+    signal_event(LAUNCHER_STOP_EVENT)
+}
+
+/// Returns `true` when the zero-delay `BalamShellAutostart` Scheduled Task is registered.
+pub fn is_scheduled_autostart_enabled() -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("schtasks.exe").args(["/Query", "/TN", AUTOSTART_TASK_NAME]).creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success())
+}
+
+/// Registers the zero-delay `AtLogOn` Scheduled Task (`Priority = 4`) via `balam-launcher.exe --register-task`.
+pub fn register_scheduled_autostart(launcher_exe: &Path) -> windows::core::Result<()> {
+    use std::os::windows::process::CommandExt;
+    ensure_winlogon_native();
+    let ok = std::process::Command::new(launcher_exe).arg("--register-task").creation_flags(CREATE_NO_WINDOW.0).status().is_ok_and(|s| s.success());
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::new(E_FAIL, "failed to register BalamShellAutostart scheduled task"))
+    }
+}
+
+/// Unregisters the `BalamShellAutostart` Scheduled Task cleanly.
+pub fn unregister_scheduled_autostart() {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("schtasks.exe").args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"]).creation_flags(CREATE_NO_WINDOW.0).status();
 }
 
 /// Locates `balam-files.exe` beside the running executable or in `%LOCALAPPDATA%\Programs\BalamShell`.
@@ -229,15 +276,6 @@ pub fn disable_default_file_manager() {
     }
 }
 
-/// Reads the current user's `HKCU\...\Winlogon\Shell` value (never touches `HKLM`).
-pub fn winlogon_shell() -> Option<String> {
-    util::reg_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE).filter(|s| !s.trim().is_empty())
-}
-
-pub fn is_true_shell_enabled() -> bool {
-    winlogon_shell().is_some_and(|s| s.to_ascii_lowercase().contains("balam-boot.exe"))
-}
-
 fn current_min_animate() -> Option<i32> {
     let mut anim = ANIMATIONINFO { cbSize: size_of::<ANIMATIONINFO>() as u32, iMinAnimate: 0 };
     unsafe { SystemParametersInfoW(SPI_GETANIMATION, anim.cbSize, Some((&mut anim as *mut ANIMATIONINFO).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.ok().map(|()| anim.iMinAnimate)
@@ -250,7 +288,7 @@ pub fn ensure_snapshot_at(path: &Path) -> windows::core::Result<BackupSnapshot> 
             return Ok(existing);
         }
     }
-    let snap = BackupSnapshot::new(util::now(), windows_build(), winlogon_shell(), current_min_animate());
+    let snap = BackupSnapshot::new(util::now(), windows_build(), current_min_animate());
     let json = snap.to_json_pretty().map_err(|e| Error::new(E_FAIL, e.to_string()))?;
     smooth_core::store::write_atomic(path, json.as_bytes()).map_err(Error::from)?;
     Ok(snap)
@@ -260,13 +298,6 @@ pub fn ensure_snapshot() -> windows::core::Result<(PathBuf, BackupSnapshot)> {
     let path = backup_path();
     let snap = ensure_snapshot_at(&path)?;
     Ok((path, snap))
-}
-
-fn record_restore_point(path: &Path, snap: &mut BackupSnapshot, record: RestorePointRecord) {
-    snap.restore_point = Some(record);
-    if let Ok(json) = snap.to_json_pretty() {
-        let _ = smooth_core::store::write_atomic(path, json.as_bytes());
-    }
 }
 
 pub fn write_rescue_script_at(path: &Path, snap: &BackupSnapshot) -> windows::core::Result<()> {
@@ -280,51 +311,10 @@ pub fn write_rescue_script(snap: &BackupSnapshot) -> windows::core::Result<PathB
     Ok(path)
 }
 
-/// Enables True Shell mode safely:
-/// 1. Captures immutable `balam-backup.json` (if not already present).
-/// 2. Writes standalone `BalamRescue.cmd`.
-/// 3. Attempts native `SRSetRestorePointW` on first enable.
-/// 4. Sets `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` (NEVER `HKLM`).
-pub fn enable_true_shell(boot_exe: &Path) -> windows::core::Result<EnableReport> {
-    if !boot_exe.exists() {
-        return Err(Error::new(E_FAIL, "balam-boot.exe not found"));
-    }
-    let (backup_file, mut snap) = ensure_snapshot()?;
-    let rescue_file = write_rescue_script(&snap)?;
-    let rp = if snap.restore_point.as_ref().is_some_and(|r| r.status == "created") {
-        RestorePointResult::Created
-    } else {
-        let res = create_restore_point("Balam Shell True Shell");
-        record_restore_point(&backup_file, &mut snap, RestorePointRecord { created_at_utc: util::now(), status: res.code().to_string(), description: "Balam Shell True Shell".into() });
-        res
-    };
-    let value = format!("\"{}\"", boot_exe.display());
-    util::reg_set_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE, &value)?;
-    // Avoid a redundant HKCU\Run entry once balam-boot.exe owns session startup.
-    util::reg_delete(HKEY_CURRENT_USER, RUN_KEY, "BalamShell");
-    Ok(EnableReport { backup_path: backup_file, rescue_path: rescue_file, restore_point: rp })
-}
-
-/// Reverts `HKCU\...\Winlogon\Shell` back to its pre-Balam state (or deletes the HKCU override).
-pub fn disable_true_shell() -> windows::core::Result<()> {
-    let original = std::fs::read_to_string(backup_path())
-        .ok()
-        .and_then(|raw| BackupSnapshot::from_json(&raw).ok())
-        .and_then(|s| s.winlogon_shell_original)
-        .filter(|v| !v.trim().is_empty() && !v.to_ascii_lowercase().contains("balam-boot"));
-    match original {
-        Some(orig) => util::reg_set_text(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE, &orig),
-        None => {
-            util::reg_delete(HKEY_CURRENT_USER, WINLOGON_KEY, SHELL_VALUE);
-            Ok(())
-        }
-    }
-}
-
-/// Full safety restore: disables True Shell (HKCU only), restores `system_diet` changes,
-/// restores `iMinAnimate`, restores Explorer taskbar, and starts `explorer.exe` if needed.
+/// Full safety restore: ensures native Winlogon, restores `system_diet` changes, default file manager,
+/// `iMinAnimate`, and Explorer taskbar.
 pub fn restore_all() -> windows::core::Result<()> {
-    disable_true_shell()?;
+    ensure_winlogon_native();
     disable_default_file_manager();
     if let Ok(raw) = std::fs::read_to_string(backup_path()) {
         if let Ok(snap) = BackupSnapshot::from_json(&raw) {
@@ -333,30 +323,12 @@ pub fn restore_all() -> windows::core::Result<()> {
     }
     crate::wins::restore_min_animate();
     crate::taskbar::restore();
-    if crate::taskbar::explorer_bars().is_empty() {
-        let explorer = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("explorer.exe");
-        let _ = std::process::Command::new(explorer).spawn();
-    }
     Ok(())
-}
-
-/// Signals `Local\BalamShellReady` so `balam-boot.exe` knows initial painting succeeded within 8 s.
-pub fn signal_shell_ready() -> bool {
-    unsafe {
-        let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(READY_EVENT_NAME)) else {
-            return false;
-        };
-        let ok = SetEvent(ev).is_ok();
-        let _ = CloseHandle(ev);
-        ok
-    }
 }
 
 pub fn system_status() -> SystemStatus {
     let snap = std::fs::read_to_string(backup_path()).ok().and_then(|r| BackupSnapshot::from_json(&r).ok());
     SystemStatus {
-        true_shell: is_true_shell_enabled(),
-        boot_exe_present: boot_exe_path().is_some(),
         windows_build: windows_build(),
         backup_exists: snap.is_some(),
         rescue_exists: rescue_script_path().exists(),
@@ -749,9 +721,9 @@ mod tests {
 
         write_rescue_script_at(&rescue_path, &first).expect("write rescue cmd");
         let cmd = std::fs::read_to_string(&rescue_path).expect("read rescue cmd");
-        assert!(cmd.contains("HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"));
+        assert!(!cmd.contains("Winlogon"));
         assert!(!cmd.to_ascii_uppercase().contains("HKLM\\"));
-        assert!(cmd.contains("explorer.exe"));
+        assert!(cmd.contains("MinAnimate"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

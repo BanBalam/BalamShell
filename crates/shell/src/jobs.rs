@@ -70,15 +70,8 @@ pub enum Msg {
     Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
-    /// A small picture of the desktop, its zone colour/luminance sample, unblurred 1/8-scale bases, and blurred ones for glass, by screen.
-    Wallpaper(Pixels, smooth_core::color::WallpaperSample, Vec<(isize, Arc<Pixels>)>, Vec<(isize, Pixels)>),
-    /// Live window-composited blurred glass backdrop updates for True Shell Mode (generation, per-monitor pixels).
-    LiveBackdrop(u64, Vec<(isize, Pixels)>),
-    Wallpapers(Vec<String>),
-    DesktopChanged,
-    DesktopEntries(Vec<smooth_core::desktop::DesktopEntry>),
-    DesktopWallpapers(Vec<(isize, Arc<Pixels>)>),
-    ShellNew(Vec<os::shell_new::ShellNewItem>),
+    /// Wallpaper accent/luminance sample and optional blurred bitmaps for Wallpaper glass mode.
+    Wallpaper(smooth_core::color::WallpaperSample, Vec<(isize, Pixels)>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
@@ -336,30 +329,10 @@ pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
 }
-pub fn wallpapers(link: &Link) {
-    let link = link.clone();
-    thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
-}
 
-pub fn desktop_scan(link: &Link) {
-    let link = link.clone();
-    thread("desktop-scan", move || {
-        link.send(Msg::DesktopEntries(os::desktop_fs::scan_desktop()));
-    });
-}
-
-pub fn shell_new(link: &Link) {
-    let link = link.clone();
-    thread("shell-new", move || {
-        link.send(Msg::ShellNew(os::shell_new::discover_shell_new()));
-    });
-}
-
-/// Decodes each unique wallpaper file ONCE on a single background thread and derives:
-/// 1. Full desktop wallpapers (sent first so `BalamDesktop` paints immediately on cold boot),
-/// 2. Small `320×180` sample + accent palette,
-/// 3. Blurred wallpaper glass bitmaps for each bar monitor.
-pub fn wallpaper(link: &Link, main: (i32, i32), glass_screens: Vec<(isize, i32, i32, i32, i32)>, desktop_screens: Vec<(isize, i32, i32, i32, i32)>) {
+/// Samples the current Windows wallpaper (read-only) for adaptive accent color and optional
+/// blurred glass backdrops when `Glass::Wallpaper` is active.
+pub fn wallpaper(link: &Link, main: (i32, i32), glass_screens: Vec<(isize, i32, i32, i32, i32)>) {
     let link = link.clone();
     thread("wallpaper", move || {
         let mut cache: std::collections::HashMap<(String, u32, u32), Arc<Pixels>> = std::collections::HashMap::new();
@@ -370,95 +343,22 @@ pub fn wallpaper(link: &Link, main: (i32, i32), glass_screens: Vec<(isize, i32, 
             }
         };
 
-        let mut by_id: std::collections::HashMap<isize, Arc<Pixels>> = std::collections::HashMap::new();
-        if !desktop_screens.is_empty() {
-            let mut desktop_walls = Vec::with_capacity(desktop_screens.len());
-            for &(id, x, y, w, h) in &desktop_screens {
-                let tw = (w.max(1) as u32).min(1920);
-                let th = (h.max(1) as u32).min(1080);
-                let pic = os::wallpaper::current(x + w / 2, y + h / 2);
-                let px = load(&pic, tw, th);
-                by_id.insert(id, px.clone());
-                desktop_walls.push((id, px));
-            }
-            link.send(Msg::DesktopWallpapers(desktop_walls));
-        }
-
-        let small = if let Some((_, first)) = desktop_screens.first().and_then(|s| by_id.get(&s.0).map(|p| (s.0, p))) {
-            if first.w == 1 && first.h == 1 {
-                Pixels { w: 320, h: 180, bgra: first.bgra.repeat(320 * 180) }
-            } else {
-                first.shrink(320, 180)
-            }
-        } else {
-            let pic = os::wallpaper::current(main.0, main.1);
-            let px = load(&pic, 320, 180);
-            if px.w == 1 && px.h == 1 {
-                Pixels { w: 320, h: 180, bgra: px.bgra.repeat(320 * 180) }
-            } else {
-                (*px).clone()
-            }
-        };
+        let pic = os::wallpaper::current(main.0, main.1);
+        let px = load(&pic, 320, 180);
+        let small = if px.w == 1 && px.h == 1 { Pixels { w: 320, h: 180, bgra: px.bgra.repeat(320 * 180) } } else { (*px).clone() };
         let sample = smooth_core::color::sample_wallpaper(&small.rgba(), small.w, small.h);
 
-        let mut raw_glass = Vec::with_capacity(glass_screens.len());
         let mut blurred = Vec::with_capacity(glass_screens.len());
         for (id, x, y, w, h) in glass_screens {
             let bw = (w / 8).max(1) as u32;
             let bh = (h / 8).max(1) as u32;
-            let raw = if let Some(src) = by_id.get(&id) {
-                if src.w == 1 && src.h == 1 {
-                    Pixels { w: bw, h: bh, bgra: src.bgra.repeat((bw * bh) as usize) }
-                } else {
-                    src.shrink(bw, bh)
-                }
-            } else {
-                let pic = os::wallpaper::current(x + w / 2, y + h / 2);
-                let src = load(&pic, bw.max(320), bh.max(180));
-                if src.w == 1 && src.h == 1 {
-                    Pixels { w: bw, h: bh, bgra: src.bgra.repeat((bw * bh) as usize) }
-                } else {
-                    src.shrink(bw, bh)
-                }
-            };
-            let mut b = raw.clone();
+            let pic = os::wallpaper::current(x + w / 2, y + h / 2);
+            let src = load(&pic, bw.max(320), bh.max(180));
+            let mut b = if src.w == 1 && src.h == 1 { Pixels { w: bw, h: bh, bgra: src.bgra.repeat((bw * bh) as usize) } } else { src.shrink(bw, bh) };
             b.blur(9);
-            raw_glass.push((id, Arc::new(raw)));
             blurred.push((id, b));
         }
-        link.send(Msg::Wallpaper(small, sample, raw_glass, blurred));
-    });
-}
-
-pub struct BackdropJob {
-    pub monitor: isize,
-    pub base: Arc<Pixels>,
-    pub rect: (i32, i32, i32, i32),
-    pub windows: Vec<(isize, i32, i32, i32, i32)>,
-}
-
-static BACKDROP_GEN: AtomicU64 = AtomicU64::new(0);
-
-/// Composites real visible windows over each monitor's 1/8-scale wallpaper on a background thread
-/// so True Shell Mode glass reflects live windows behind the bar (`0 ms` UI thread, `0%` idle CPU).
-pub fn live_backdrop(link: &Link, gen: u64, items: Vec<BackdropJob>) {
-    BACKDROP_GEN.store(gen, SeqCst);
-    let link = link.clone();
-    thread("backdrop", move || {
-        if BACKDROP_GEN.load(SeqCst) != gen {
-            return;
-        }
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            if BACKDROP_GEN.load(SeqCst) != gen {
-                return;
-            }
-            let px = os::wallpaper::capture_live_backdrop(&item.base, item.rect, &item.windows);
-            out.push((item.monitor, px));
-        }
-        if BACKDROP_GEN.load(SeqCst) == gen {
-            link.send(Msg::LiveBackdrop(gen, out));
-        }
+        link.send(Msg::Wallpaper(sample, blurred));
     });
 }
 

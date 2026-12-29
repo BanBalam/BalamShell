@@ -67,7 +67,6 @@ pub enum Tick {
     Apps,
     Pins,
     Startup,
-    Backdrop,
     Files,
     Towns,
     Rescan,
@@ -156,10 +155,6 @@ impl Services {
 pub struct Run {
     /// Beside the Windows taskbar: no keys taken, nothing hidden.
     pub trial: bool,
-    /// Launched by `balam-boot.exe --shell-mode` as the active user shell.
-    pub shell_mode: bool,
-    /// Render the Balam Desktop canvas in safe/trial mode for previewing without logging off.
-    pub desktop_preview: bool,
     /// Never take the keyboard; for automatic checks.
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
@@ -176,15 +171,12 @@ pub struct App {
     host: isize,
     pub to: Services,
     pub screens: Vec<Overlay>,
-    pub desktop: crate::desktop::DesktopManager,
     pub shown: Shown,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
-    raw_walls: HashMap<isize, std::sync::Arc<os::image::Pixels>>,
-    backdrop_gen: u64,
     hi_res_timer: bool,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
@@ -267,15 +259,13 @@ pub fn file(name: &str) -> PathBuf {
     util::data_dir().join(name)
 }
 
-/// Choose the actual glass backdrop. When Windows disables transparency, turns on Energy Saver,
-/// or runs in True Shell Mode without `explorer.exe` (where Windows 11 26H2 DWM renders
-/// `CreateHostBackdropBrush` solid black), `Live` falls back to blurred real-wallpaper Liquid Glass
-/// so the notch and taskbar never lock solid black on cold boot.
-fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool, shell_mode: bool) -> BackdropMode {
+/// Choose the actual glass backdrop. When Windows disables transparency or turns on Energy Saver,
+/// `Live` falls back to blurred wallpaper Liquid Glass so the notch and taskbar never lock solid black.
+fn resolve_backdrop(glass: Glass, finish: smooth_core::color::GlassFinish, win11: bool, transparency: bool, battery_saver: bool) -> BackdropMode {
     if glass == Glass::Solid || finish == smooth_core::color::GlassFinish::Obsidian {
         return BackdropMode::Solid;
     }
-    if glass == Glass::Wallpaper || !win11 || !transparency || battery_saver || shell_mode {
+    if glass == Glass::Wallpaper || !win11 || !transparency || battery_saver {
         BackdropMode::Wallpaper
     } else {
         BackdropMode::Live
@@ -344,15 +334,12 @@ impl App {
             host,
             to,
             screens: vec![],
-            desktop: Default::default(),
             shown: Shown::default(),
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
-            raw_walls: HashMap::new(),
-            backdrop_gen: 0,
             hi_res_timer: false,
             used_up: HashMap::new(),
             agents_at: None,
@@ -365,7 +352,7 @@ impl App {
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus_power: false,
-            boot_rebinds: if run.shell_mode { 2 } else { 1 },
+            boot_rebinds: 1,
             focus: None,
             focus_name: String::new(),
             soft: false,
@@ -408,15 +395,7 @@ impl App {
         }
         a.look();
         a.windows();
-        if a.desktop_active() {
-            a.desktop.load_initial();
-            a.st.desktop_show_icons = a.desktop.layout.show_icons;
-            a.st.desktop_icon_size = a.desktop.layout.icon_size;
-            os::desktop_fs::watch(a.link.post(|()| Msg::DesktopChanged));
-        }
         a.build()?;
-        // take_over reserves space after asking Explorer to hide its bar. Reserving it
-        // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
@@ -429,31 +408,14 @@ impl App {
         a.after(Tick::Startup, 2000);
         a.wallpaper();
         a.request_icon(crate::icons::USER_AVATAR.into());
-        a.request_icon(crate::icons::RECYCLE_EMPTY.into());
-        a.request_icon(crate::icons::RECYCLE_FULL.into());
-        jobs::shell_new(&a.link);
         a.power();
         let now = Instant::now();
-        if run.shell_mode {
-            // Let the wallpaper + Liquid Glass bar render & flush to DWM before scanning Start apps or feeds.
-            a.after(Tick::Apps, 800);
-            for t in [Tick::Minute, Tick::Look] {
-                a.at(t, now);
-            }
-            for t in [Tick::Weather, Tick::Calendars, Tick::Github, Tick::Agents] {
-                a.after(t, 2500);
-            }
-            if a.st.cfg.bar.order.contains(&Island::Ai) {
-                a.after(Tick::Limits, 2500);
-            }
-        } else {
-            a.refresh_apps();
-            for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Agents, Tick::Look] {
-                a.at(t, now);
-            }
-            if a.st.cfg.bar.order.contains(&Island::Ai) {
-                a.at(Tick::Limits, now);
-            }
+        a.refresh_apps();
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Agents, Tick::Look] {
+            a.at(t, now);
+        }
+        if a.st.cfg.bar.order.contains(&Island::Ai) {
+            a.at(Tick::Limits, now);
         }
         // Only rebind HostBackdropBrush after cold boot when live DWM backdrop is actually active.
         if a.resolved_backdrop() == BackdropMode::Live {
@@ -493,30 +455,15 @@ impl App {
     }
 
     pub fn main_loop(&mut self) {
-        let mut ready_signaled = !self.run.shell_mode;
-        let ready_deadline = Instant::now() + Duration::from_millis(2500);
+        let mut ui_ready_signaled = false;
         while !self.quit {
-            let mut next = self.settle();
-            if !ready_signaled {
-                let wall_ready = (!self.wallpaper_glass() || !self.walls.is_empty()) && (!self.desktop_active() || self.desktop.surfaces.iter().all(|s| s.real_wall_painted));
-                if wall_ready || Instant::now() >= ready_deadline {
-                    ready_signaled = true;
-                    if self.dirty != 0 || (self.desktop_active() && self.desktop.dirty) {
-                        let _ = self.settle();
-                    }
-                    // Wait for two DWM VSync commits so the real wallpaper and Liquid Glass bar are
-                    // already scanned out to the display before Winlogon switches off the Hello screen.
-                    unsafe {
-                        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-                        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
-                    }
-                    let mons: Vec<_> = self.screens.iter().map(|s| s.m.clone()).collect();
-                    taskbar::init_work_areas(&mons);
-                    wins::hide_minimized_windows();
-                    os::backup::signal_shell_ready();
-                } else {
-                    next = Some(next.map_or(ready_deadline, |n| n.min(ready_deadline)));
+            let next = self.settle();
+            if !ui_ready_signaled {
+                ui_ready_signaled = true;
+                unsafe {
+                    let _ = windows::Win32::Graphics::Dwm::DwmFlush();
                 }
+                os::backup::signal_ui_ready();
             }
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
             // other way, however similar, leaves its changes lying around until something else happens.
@@ -564,13 +511,6 @@ impl App {
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
-        }
-        if self.desktop_active() && self.desktop.dirty {
-            self.desktop.paint_all(&self.st);
-            let wanted: Vec<String> = self.st.wanted.borrow_mut().drain().collect();
-            for key in wanted {
-                self.request_icon(key);
-            }
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -737,7 +677,6 @@ impl App {
             Tick::Windows => {
                 self.windows();
                 self.look_around();
-                self.schedule_backdrop(120);
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
@@ -783,7 +722,6 @@ impl App {
                     jobs::recent(&self.link);
                 }
             }
-            Tick::Backdrop => self.capture_backdrop(),
             Tick::Files => {
                 let q = self.st.draft(Field::Search).trim().to_string();
                 if self.st.cfg.search.files && q.chars().count() >= 2 {
@@ -864,13 +802,9 @@ impl App {
             }
             Tick::Display => {
                 self.rebuild();
-                if self.run.shell_mode {
-                    let mons: Vec<_> = self.screens.iter().map(|s| s.m.clone()).collect();
-                    taskbar::init_work_areas(&mons);
-                }
             }
             Tick::Trim => {
-                if self.shown.panel.is_none() {
+                if self.shown.panel.is_none() && !self.game && self.covered.is_empty() {
                     self.thin_out();
                     self.gfx.trim();
                     util::give_back();
@@ -961,18 +895,6 @@ impl App {
                 }
                 self.after(Tick::Rebind, 800);
             }
-            Ev::DropFiles(h, paths) => {
-                if self.desktop.owns(h) && !self.run.hands_off {
-                    if let Some(dir) = os::desktop_fs::user_desktop_dir() {
-                        let link = self.link.clone();
-                        util::thread("desktop-drop", move || {
-                            if os::desktop_fs::paste_paths_into_desktop(&paths, false, &dir) > 0 {
-                                link.send(Msg::DesktopChanged);
-                            }
-                        });
-                    }
-                }
-            }
             Ev::Visible(on) => {
                 self.screen_time();
                 let was = self.visible;
@@ -1004,14 +926,10 @@ impl App {
                 }
             }
             Ev::Explorer => {
-                // A new taskbar knows nothing about the old one, nor about our strips.
+                // A new taskbar knows nothing about the old one.
                 if !self.run.trial {
                     taskbar::cover_again();
                 }
-                for s in &mut self.screens {
-                    s.forget_strip();
-                }
-                self.reserve();
                 self.after(Tick::Cover, 1500);
                 let look = util::system_look();
                 if look != self.st.look {
@@ -1022,11 +940,6 @@ impl App {
                 self.sync_banners();
                 self.after(Tick::Rebind, 300);
                 self.wallpaper();
-            }
-            Ev::Strip => {
-                for s in &mut self.screens {
-                    s.check_strip(&self.st);
-                }
             }
             Ev::Ending => {
                 self.screen_time();
@@ -1253,7 +1166,6 @@ impl App {
             }
             Msg::Windows(wins::Change::Moved) => {
                 self.after(Tick::Look, 60);
-                self.schedule_backdrop(160);
             }
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
@@ -1309,9 +1221,6 @@ impl App {
                     st.icons.borrow_mut().retain(|id, _| id.starts_with("tray:") || keep.contains(id) || loading.contains(id));
                 }
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
-                if self.desktop_active() {
-                    self.desktop.dirty = true;
-                }
                 self.dirty |= topic::ICONS;
             }
             Msg::Apps(v) => {
@@ -1471,11 +1380,8 @@ impl App {
                     self.agents(now);
                 }
             }
-            Msg::Wallpaper(small, sample, raw, blurred) => {
-                let want_thumb = st.cfg.bar.order.contains(&Island::Wallpaper) || self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(Island::Wallpaper));
-                st.wallpaper = want_thumb.then(|| Bitmap::new(small.w, small.h, small.bgra));
+            Msg::Wallpaper(sample, blurred) => {
                 st.wall_sampled = true;
-                self.raw_walls = raw.into_iter().collect();
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let prev_sample = st.wall_sample;
                 st.wall_sample = sample;
@@ -1487,56 +1393,7 @@ impl App {
                     self.look();
                     self.restyle();
                 }
-                if self.wants_live_backdrop() && self.st.wins.iter().any(|w| !w.minimized) {
-                    self.schedule_backdrop(80);
-                }
                 self.dirty |= topic::WALL;
-            }
-            Msg::LiveBackdrop(gen, updates) => {
-                if gen != self.backdrop_gen || !self.wants_live_backdrop() {
-                    return;
-                }
-                for (mon_id, px) in updates {
-                    let bmp = Bitmap::new(px.w, px.h, px.bgra);
-                    if let Some(screen) = self.screens.iter().find(|s| s.m.id == mon_id) {
-                        let _ = screen.set_backdrop(&bmp);
-                    }
-                    self.walls.insert(mon_id, bmp);
-                }
-            }
-            Msg::Wallpapers(v) => {
-                st.wallpapers = v;
-                self.dirty |= topic::WALL;
-            }
-            Msg::DesktopChanged => {
-                if self.desktop_active() {
-                    jobs::desktop_scan(&self.link);
-                }
-            }
-            Msg::DesktopEntries(entries) => {
-                self.desktop.set_entries(entries);
-            }
-            Msg::DesktopWallpapers(walls) => {
-                let mut cache: HashMap<*const os::image::Pixels, Rc<Bitmap>> = HashMap::new();
-                let bmps: Vec<(isize, Rc<Bitmap>)> = walls
-                    .into_iter()
-                    .map(|(id, arc)| {
-                        let ptr = std::sync::Arc::as_ptr(&arc);
-                        let bmp = cache.entry(ptr).or_insert_with(|| Bitmap::new(arc.w, arc.h, arc.bgra.clone())).clone();
-                        (id, bmp)
-                    })
-                    .collect();
-                drop(cache);
-                self.desktop.upload_wallpapers(&self.st, bmps);
-                if self.resolved_backdrop() == BackdropMode::Live {
-                    self.after(Tick::Rebind, 120);
-                }
-                // Immediately release D2D WARP staging buffers and trim working set after wallpaper upload.
-                self.gfx.trim();
-                self.later(Tick::Trim, 400);
-            }
-            Msg::ShellNew(items) => {
-                st.shell_new_items = items;
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
                 c.bar.icons.insert(id.clone(), path.clone());
@@ -1584,7 +1441,7 @@ impl App {
         self.st.pal = Palette::with_finish(dark, accent, cfg.look.tint, finish);
     }
     fn resolved_backdrop(&self) -> BackdropMode {
-        resolve_backdrop(self.st.cfg.look.glass, self.st.cfg.look.finish, util::win11(), self.st.look.transparency, self.st.saver || self.st.battery.is_some_and(|b| b.saver), self.run.shell_mode)
+        resolve_backdrop(self.st.cfg.look.glass, self.st.cfg.look.finish, util::win11(), self.st.look.transparency, self.st.saver || self.st.battery.is_some_and(|b| b.saver))
     }
     fn solid(&self) -> bool {
         self.resolved_backdrop() == BackdropMode::Solid
@@ -1598,8 +1455,6 @@ impl App {
         if !use_wall {
             self.walls.clear();
             self.walls.shrink_to_fit();
-            self.raw_walls.clear();
-            self.raw_walls.shrink_to_fit();
         } else if self.walls.is_empty() && !self.screens.is_empty() {
             self.wallpaper();
         }
@@ -1625,15 +1480,11 @@ impl App {
         }
         self.restyle();
     }
-    pub fn desktop_active(&self) -> bool {
-        self.run.shell_mode || self.run.desktop_preview
-    }
 
     pub fn wallpaper(&self) {
         let glass = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
-        let desktop = if self.desktop_active() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, glass, desktop);
+        jobs::wallpaper(&self.link, main, glass);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -1647,9 +1498,6 @@ impl App {
     fn build(&mut self) -> Result<()> {
         self.screens.clear();
         let mons = self.monitors();
-        if self.desktop_active() {
-            self.desktop.rebuild(&self.gfx, &mons);
-        }
         for m in mons {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
         }
@@ -1686,9 +1534,6 @@ impl App {
                     s.check_thumbs();
                 }
             }
-            for s in &mut self.screens {
-                s.check_strip(&self.st);
-            }
             return;
         }
         self.start_over();
@@ -1700,8 +1545,6 @@ impl App {
         if self.build().is_ok() {
             if self.failed >= GIVE_BACK {
                 self.take_over();
-            } else {
-                self.reserve();
             }
             self.failed = 0;
         } else {
@@ -1743,9 +1586,7 @@ impl App {
         keys::EMOJI.store(on && g.emoji_key, Relaxed);
         keys::FILES.store(on && files, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        let shell_mode = self.run.shell_mode || taskbar::explorer_bars().is_empty();
-        keys::SHELL_MODE.store(on && shell_mode, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.emoji_key || files || shell_mode) {
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips || g.emoji_key || files) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1756,10 +1597,7 @@ impl App {
         self.take_keys();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
-        if on && self.run.shell_mode {
-            // Running as the user shell via balam-boot.exe: no Explorer taskbar to hide.
-            tray::start(self.link.post(Msg::Tray));
-        } else if on && g.replace_taskbar {
+        if on && g.replace_taskbar {
             taskbar::hide();
             self.after(Tick::Cover, 500);
             // Better before there is a tray host of ours in between, but not at any price.
@@ -1777,7 +1615,7 @@ impl App {
             wins::restore_min_animate();
             wins::restore_minimized_windows();
         }
-        self.reserve();
+        wins::FOLLOW.store(self.st.cfg.bar.hide == Hide::Covered, Relaxed);
         self.sync_banners();
         self.sync_file_manager();
     }
@@ -1808,43 +1646,6 @@ impl App {
         }
     }
 
-    fn wants_live_backdrop(&self) -> bool {
-        !self.run.hands_off && self.st.cfg.look.glass == Glass::Live && self.resolved_backdrop() == BackdropMode::Wallpaper && !self.raw_walls.is_empty()
-    }
-    fn schedule_backdrop(&mut self, ms: u64) {
-        if self.wants_live_backdrop() {
-            self.later(Tick::Backdrop, ms);
-        }
-    }
-    fn capture_backdrop(&mut self) {
-        if !self.wants_live_backdrop() {
-            return;
-        }
-        let own_pid = std::process::id();
-        let mut jobs_list = Vec::with_capacity(self.screens.len());
-        for s in &self.screens {
-            let Some(base) = self.raw_walls.get(&s.m.id).cloned() else { continue };
-            // Top 4 visible non-minimized windows on this monitor in back-to-front painter's order.
-            let mut wins_here: Vec<(isize, i32, i32, i32, i32)> = self
-                .st
-                .wins
-                .iter()
-                .filter(|w| !w.minimized && w.monitor == s.m.id && w.pid != own_pid)
-                .take(4)
-                .filter_map(|w| {
-                    let r = wins::window_rect(w.hwnd)?;
-                    Some((w.hwnd, r.x.round() as i32, r.y.round() as i32, r.w.round() as i32, r.h.round() as i32))
-                })
-                .collect();
-            wins_here.reverse();
-            jobs_list.push(jobs::BackdropJob { monitor: s.m.id, base, rect: (s.m.x, s.m.y, s.m.w, s.m.h), windows: wins_here });
-        }
-        if jobs_list.is_empty() {
-            return;
-        }
-        self.backdrop_gen = self.backdrop_gen.wrapping_add(1).max(1);
-        jobs::live_backdrop(&self.link, self.backdrop_gen, jobs_list);
-    }
     fn set_hi_res_timer(&mut self, on: bool) {
         if self.hi_res_timer == on {
             return;
@@ -1927,16 +1728,6 @@ impl App {
             }
         }
     }
-    /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
-    fn reserve(&mut self) {
-        let c = &self.st.cfg;
-        wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
-        for s in &mut self.screens {
-            s.reserve(&self.st, on);
-        }
-    }
-
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
@@ -1953,9 +1744,6 @@ impl App {
     /// Reconciles `startup.toml` and UI state with Windows Task Manager (`StartupApproved` / MSIX).
     fn sync_startup(&mut self) {
         if !self.startup_loaded {
-            if self.run.shell_mode {
-                let _ = os::util::mark_windows_startup_run();
-            }
             os::backup::repair_startup_approved_timestamps();
         }
         let mut cfg = os::backup::load_startup_config();
@@ -2277,8 +2065,10 @@ impl App {
     /// and restores normal priority when a previously trimmed window is restored.
     fn memory_guard_sweep(&mut self) {
         let cfg = &self.st.cfg.memguard;
-        if !cfg.enabled || self.run.hands_off {
-            self.minimized_since.clear();
+        if !cfg.enabled || self.run.hands_off || self.game || !self.covered.is_empty() {
+            if !cfg.enabled || self.run.hands_off {
+                self.minimized_since.clear();
+            }
             return;
         }
         let now = Instant::now();
@@ -2380,13 +2170,11 @@ impl App {
         }
         if fresh || was {
             self.prepare(&what);
-            self.schedule_backdrop(20);
         }
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
-        let on_desktop = self.desktop.owns(wins::foreground());
-        if !self.run.hands_off && (!switcher || on_desktop || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
+        if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
@@ -2468,12 +2256,6 @@ impl App {
                 }
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
-            What::Widget(Island::Wallpaper) => {
-                if self.st.wallpaper.is_none() {
-                    self.wallpaper();
-                }
-                jobs::wallpapers(&self.link);
-            }
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -2905,19 +2687,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (
-                g.replace_taskbar,
-                g.win_key,
-                g.alt_tab,
-                g.media_keys,
-                g.clips_key && c.feeds.clipboard,
-                g.emoji_key,
-                g.balam_files_key,
-                c.home.notifications,
-                c.bar.reserve_space,
-                c.bar.hide,
-                c.look.dock_window_anim,
-            )
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.emoji_key, g.balam_files_key, c.home.notifications, c.bar.hide, c.look.dock_window_anim)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2970,9 +2740,6 @@ impl App {
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
             self.later(Tick::Stats, 0);
-        }
-        if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Wallpaper) && self.st.wallpaper.is_none() {
-            self.wallpaper();
         }
         if was.bar.order != now.bar.order && now.bar.order.contains(&Island::Ai) {
             self.after(Tick::Limits, 0);
@@ -3138,17 +2905,15 @@ mod tests {
     fn resolve_backdrop_falls_back_to_wallpaper_and_respects_obsidian() {
         use smooth_core::color::GlassFinish;
         // Normal Windows 11 with Explorer & transparency on -> live DWM blur.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, false, false), BackdropMode::Live);
-        // True Shell Mode (no explorer.exe, Windows 11 26H2 DWM returns black HostBackdropBrush) -> blurred wallpaper glass.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, true, false, true), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, false), BackdropMode::Live);
         // Battery Saver on a laptop -> blurred wallpaper glass instead of opaque black HostBackdropBrush.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, true, false), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Prism, true, true, true), BackdropMode::Wallpaper);
         // Windows transparency disabled -> blurred wallpaper glass instead of locked solid black.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, false, false, false), BackdropMode::Wallpaper);
-        assert_eq!(resolve_backdrop(Glass::Wallpaper, GlassFinish::Liquid, true, false, false, false), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Liquid, true, false, false), BackdropMode::Wallpaper);
+        assert_eq!(resolve_backdrop(Glass::Wallpaper, GlassFinish::Liquid, true, false, false), BackdropMode::Wallpaper);
         // Explicit Obsidian finish or Solid background -> intentional matte solid.
-        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Obsidian, true, true, false, false), BackdropMode::Solid);
-        assert_eq!(resolve_backdrop(Glass::Solid, GlassFinish::Prism, true, true, false, true), BackdropMode::Solid);
+        assert_eq!(resolve_backdrop(Glass::Live, GlassFinish::Obsidian, true, true, false), BackdropMode::Solid);
+        assert_eq!(resolve_backdrop(Glass::Solid, GlassFinish::Prism, true, true, false), BackdropMode::Solid);
     }
 
     #[test]

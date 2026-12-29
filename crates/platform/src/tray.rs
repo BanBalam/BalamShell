@@ -254,146 +254,10 @@ impl Restart {
     }
 }
 
-/// Tracks registered AppBars when Balam runs autonomously without `explorer.exe`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AppBarEntry {
-    pub hwnd: u32,
-    pub callback: u32,
-    pub edge: u32,
-    pub rect: RECT,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct AppBarTable {
-    entries: Vec<AppBarEntry>,
-}
-
-impl AppBarTable {
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Computes remaining monitor work area after subtracting all registered AppBars on `monitor`.
-    pub fn work_area(&self, monitor: RECT) -> RECT {
-        let mut work = monitor;
-        for e in &self.entries {
-            let intersects = e.rect.right > monitor.left && e.rect.left < monitor.right && e.rect.bottom > monitor.top && e.rect.top < monitor.bottom;
-            if !intersects {
-                continue;
-            }
-            match e.edge {
-                ABE_LEFT => work.left = work.left.max(e.rect.right),
-                ABE_RIGHT => work.right = work.right.min(e.rect.left),
-                ABE_TOP => work.top = work.top.max(e.rect.bottom),
-                ABE_BOTTOM => work.bottom = work.bottom.min(e.rect.top),
-                _ => {}
-            }
-        }
-        if work.right < work.left {
-            work.right = work.left;
-        }
-        if work.bottom < work.top {
-            work.bottom = work.top;
-        }
-        work
-    }
-
-    /// Handles an `SHAppBarMessage` request in autonomous mode, updating `data` in place.
-    /// Returns `(lresult, work_area_changed)`.
-    pub fn handle(&mut self, message: u32, data: &mut AppBarDataV2, primary_monitor: RECT) -> (isize, bool) {
-        match message {
-            ABM_NEW => {
-                if self.entries.iter().any(|e| e.hwnd == data.hwnd) {
-                    return (0, false);
-                }
-                self.entries.push(AppBarEntry { hwnd: data.hwnd, callback: data.callback, edge: ABE_BOTTOM, rect: RECT::default() });
-                (1, false)
-            }
-            ABM_REMOVE => {
-                let before = self.entries.len();
-                self.entries.retain(|e| e.hwnd != data.hwnd);
-                (1, self.entries.len() != before)
-            }
-            ABM_QUERYPOS => {
-                let other_work = self.work_area_excluding(primary_monitor, data.hwnd);
-                let req = data.rect;
-                match data.edge {
-                    ABE_TOP => {
-                        let h = (req.bottom - req.top).max(0);
-                        data.rect = RECT { left: other_work.left, top: other_work.top, right: other_work.right, bottom: other_work.top + h };
-                    }
-                    ABE_BOTTOM => {
-                        let h = (req.bottom - req.top).max(0);
-                        data.rect = RECT { left: other_work.left, top: other_work.bottom - h, right: other_work.right, bottom: other_work.bottom };
-                    }
-                    ABE_LEFT => {
-                        let w = (req.right - req.left).max(0);
-                        data.rect = RECT { left: other_work.left, top: other_work.top, right: other_work.left + w, bottom: other_work.bottom };
-                    }
-                    ABE_RIGHT => {
-                        let w = (req.right - req.left).max(0);
-                        data.rect = RECT { left: other_work.right - w, top: other_work.top, right: other_work.right, bottom: other_work.bottom };
-                    }
-                    _ => {}
-                }
-                (1, false)
-            }
-            ABM_SETPOS => {
-                let changed = if let Some(entry) = self.entries.iter_mut().find(|e| e.hwnd == data.hwnd) {
-                    let c = entry.edge != data.edge || entry.rect != data.rect;
-                    entry.edge = data.edge;
-                    entry.rect = data.rect;
-                    c
-                } else {
-                    self.entries.push(AppBarEntry { hwnd: data.hwnd, callback: data.callback, edge: data.edge, rect: data.rect });
-                    true
-                };
-                (1, changed)
-            }
-            ABM_GETSTATE => (ABS_ALWAYSONTOP as isize, false),
-            ABM_GETTASKBARPOS => {
-                if let Some(bar) = self.entries.first() {
-                    data.edge = bar.edge;
-                    data.rect = bar.rect;
-                } else {
-                    data.edge = ABE_BOTTOM;
-                    data.rect = RECT { left: primary_monitor.left, top: primary_monitor.bottom - 56, right: primary_monitor.right, bottom: primary_monitor.bottom };
-                }
-                (1, false)
-            }
-            ABM_ACTIVATE | ABM_WINDOWPOSCHANGED => (1, false),
-            _ => (0, false),
-        }
-    }
-
-    fn work_area_excluding(&self, monitor: RECT, skip_hwnd: u32) -> RECT {
-        let mut work = monitor;
-        for e in self.entries.iter().filter(|e| e.hwnd != skip_hwnd) {
-            let intersects = e.rect.right > monitor.left && e.rect.left < monitor.right && e.rect.bottom > monitor.top && e.rect.top < monitor.bottom;
-            if !intersects {
-                continue;
-            }
-            match e.edge {
-                ABE_LEFT => work.left = work.left.max(e.rect.right),
-                ABE_RIGHT => work.right = work.right.min(e.rect.left),
-                ABE_TOP => work.top = work.top.max(e.rect.bottom),
-                ABE_BOTTOM => work.bottom = work.bottom.min(e.rect.top),
-                _ => {}
-            }
-        }
-        work
-    }
-}
-
 struct Host {
     icons: Vec<Icon>,
     post: Post<Event>,
     restart: Restart,
-    appbars: AppBarTable,
-    secondary_bars: Vec<HWND>,
 }
 thread_local!(static HOST: RefCell<Option<Host>> = const { RefCell::new(None) });
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -539,71 +403,21 @@ unsafe fn lend_tasks(h: HWND) -> isize {
 
 const RAISE: usize = 1;
 
-fn primary_monitor_rect() -> RECT {
-    let m = crate::util::monitors().into_iter().find(|m| m.primary).or_else(|| crate::util::monitors().into_iter().next());
-    match m {
-        Some(m) => RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h },
-        None => RECT { left: 0, top: 0, right: 1920, bottom: 1080 },
-    }
-}
-
-unsafe fn handle_appbar_autonomous(table: &mut AppBarTable, c: &COPYDATASTRUCT) -> LRESULT {
-    if c.lpData.is_null() || c.cbData as usize != size_of::<AppBarMsg>() {
-        return LRESULT(0);
-    }
-    let msg = unsafe { std::ptr::read_unaligned(c.lpData as *const AppBarMsg) };
-    let mut data = msg.data;
-    let mon = primary_monitor_rect();
-    let (res, changed) = table.handle(msg.message, &mut data, mon);
-    if msg.shared != 0 && msg.source_pid != 0 {
-        if let Some(sh) = sh_shared() {
-            let ptr = unsafe { (sh.lock)(msg.shared as *mut c_void, msg.source_pid) };
-            if !ptr.is_null() {
-                unsafe {
-                    std::ptr::write_unaligned(ptr as *mut AppBarDataV2, data);
-                    let _ = (sh.unlock)(ptr);
-                }
-            }
-        }
-    }
-    if changed {
-        let mut work = table.work_area(mon);
-        unsafe {
-            let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some((&mut work as *mut RECT).cast()), SPIF_SENDCHANGE);
-        }
-    }
-    LRESULT(res)
-}
-
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
             WM_COPYDATA => {
                 let c = &*(l.0 as *const COPYDATASTRUCT);
-                let autonomous = explorer().is_none();
                 if c.dwData == 3 && !c.lpData.is_null() {
                     let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
                     if let Some(at) = CLICKED.lock().unwrap().as_ref().and_then(|i| whereabouts(bytes, i)) {
                         return LRESULT(at);
                     }
-                    if autonomous {
-                        let mon = primary_monitor_rect();
-                        let u = |at: usize| bytes.get(at..at + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
-                        let fallback = match u(4) {
-                            Some(1) => (((mon.bottom - 48) as i16 as i32) << 16 | ((mon.right - 96) as u16 as i32)) as isize,
-                            Some(2) => ((32i16 as i32) << 16 | 32i32) as isize,
-                            _ => 0,
-                        };
-                        return LRESULT(fallback);
-                    }
                 }
                 if c.dwData == 0 {
-                    if autonomous {
-                        return HOST.with_borrow_mut(|host| host.as_mut().map_or(LRESULT(0), |h| handle_appbar_autonomous(&mut h.appbars, c)));
-                    }
                     return forward_appbar(w, c);
                 }
-                let through = if autonomous { LRESULT(0) } else { forward(m, w, l) };
+                let through = forward(m, w, l);
                 if c.dwData != 1 || c.lpData.is_null() {
                     return through;
                 }
@@ -660,25 +474,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 LRESULT(0)
             }
             WM_DESTROY => {
-                HOST.with_borrow_mut(|host| {
-                    if let Some(host) = host {
-                        for sh in host.secondary_bars.drain(..) {
-                            let _ = DestroyWindow(sh);
-                        }
-                    }
-                });
                 let _ = RemovePropW(h, w!("TaskbandHWND"));
                 PostQuitMessage(0);
                 LRESULT(0)
             }
-            // Everything else that programs ask of the taskbar goes to the real one when present.
-            _ if m >= WM_USER => {
-                if explorer().is_some() {
-                    forward(m, w, l)
-                } else {
-                    LRESULT(0)
-                }
-            }
+            // Everything else that programs ask of the taskbar goes to the real one.
+            _ if m >= WM_USER => forward(m, w, l),
             _ => DefWindowProcW(h, m, w, l),
         }
     }
@@ -699,18 +500,7 @@ pub fn start(post: Post<Event>) {
         RegisterClassW(&wc);
         let wc_notify = WNDCLASSW { lpfnWndProc: Some(dummy_proc), hInstance: hi.into(), lpszClassName: w!("TrayNotifyWnd"), ..Default::default() };
         RegisterClassW(&wc_notify);
-        let wc_sec = WNDCLASSW { lpfnWndProc: Some(dummy_proc), hInstance: hi.into(), lpszClassName: w!("Shell_SecondaryTrayWnd"), ..Default::default() };
-        RegisterClassW(&wc_sec);
-        let mut secondary_bars = vec![];
-        if explorer().is_none() {
-            let extra = crate::util::monitors().len().saturating_sub(1);
-            for _ in 0..extra {
-                if let Ok(sh) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_SecondaryTrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) {
-                    secondary_bars.push(sh);
-                }
-            }
-        }
-        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default(), appbars: AppBarTable::default(), secondary_bars }));
+        HOST.set(Some(Host { icons: vec![], post, restart: Restart::default() }));
         let Ok(h) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Shell_TrayWnd"), None, WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None) else { return };
         // Programs look for TrayNotifyWnd inside Shell_TrayWnd.
         let _ = CreateWindowExW(Default::default(), w!("TrayNotifyWnd"), None, WS_CHILD, 0, 0, 0, 0, Some(h), None, Some(hi.into()), None);
@@ -733,7 +523,6 @@ pub fn start(post: Post<Event>) {
         WINDOW.store(0, Relaxed);
         let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
         let _ = UnregisterClassW(w!("TrayNotifyWnd"), Some(hi.into()));
-        let _ = UnregisterClassW(w!("Shell_SecondaryTrayWnd"), Some(hi.into()));
     });
 }
 pub fn stop() {
@@ -958,32 +747,5 @@ mod tests {
         msg.shared = 0x1234;
         msg.data.size = 48;
         assert!(!appbar_needs_remarshal(64, &msg));
-    }
-
-    #[test]
-    fn autonomous_appbar_table_handles_lifecycle_and_work_area() {
-        let mut t = AppBarTable::default();
-        let mon = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-        let mut d = AppBarDataV2 { size: 40, hwnd: 100, callback: 999, edge: ABE_BOTTOM, rect: RECT { left: 0, top: 1020, right: 1920, bottom: 1080 }, param: 0 };
-        assert_eq!(t.handle(ABM_NEW, &mut d, mon), (1, false));
-        assert_eq!(t.handle(ABM_NEW, &mut d, mon), (0, false), "duplicate registration rejected");
-        assert_eq!(t.handle(ABM_QUERYPOS, &mut d, mon), (1, false));
-        assert_eq!(d.rect, RECT { left: 0, top: 1020, right: 1920, bottom: 1080 });
-        assert_eq!(t.handle(ABM_SETPOS, &mut d, mon), (1, true));
-        assert_eq!(t.work_area(mon), RECT { left: 0, top: 0, right: 1920, bottom: 1020 });
-
-        // Second top bar reserves below top edge without clobbering bottom bar.
-        let mut top = AppBarDataV2 { size: 40, hwnd: 200, callback: 1000, edge: ABE_TOP, rect: RECT { left: 0, top: 0, right: 1920, bottom: 44 }, param: 0 };
-        assert_eq!(t.handle(ABM_NEW, &mut top, mon), (1, false));
-        assert_eq!(t.handle(ABM_SETPOS, &mut top, mon), (1, true));
-        assert_eq!(t.work_area(mon), RECT { left: 0, top: 44, right: 1920, bottom: 1020 });
-
-        let mut query = AppBarDataV2 { size: 40, hwnd: 0, callback: 0, edge: 0, rect: RECT::default(), param: 0 };
-        assert_eq!(t.handle(ABM_GETSTATE, &mut query, mon), (ABS_ALWAYSONTOP as isize, false));
-        assert_eq!(t.handle(ABM_GETTASKBARPOS, &mut query, mon), (1, false));
-        assert_eq!(query.rect, RECT { left: 0, top: 1020, right: 1920, bottom: 1080 });
-
-        assert_eq!(t.handle(ABM_REMOVE, &mut d, mon), (1, true));
-        assert_eq!(t.work_area(mon), RECT { left: 0, top: 44, right: 1920, bottom: 1080 });
     }
 }

@@ -3,7 +3,7 @@
 .SYNOPSIS
     Cleanly installs or updates Balam Shell (multi-binary bundle) from the latest GitHub Release.
 .DESCRIPTION
-    Prefers balam-shell-bundle-x64.zip (containing balam-shell.exe, balam-boot.exe, balam-files.exe,
+    Prefers balam-shell-bundle-x64.zip (containing balam-shell.exe, balam-launcher.exe, balam-files.exe,
     BalamRescue.cmd, and SHA256SUMS.txt) from BanBalam/BalamShell, falling back to balam-shell.exe
     for legacy releases. Verifies SHA-256 digests, stops any running instance cleanly, replaces
     installed binaries in %LOCALAPPDATA%\Programs\BalamShell\ while preserving config.toml, cleans
@@ -75,6 +75,19 @@ try {
             }
         }
 
+        # Guarantee HKCU Winlogon\Shell remains on native explorer.exe (zero grey screen).
+        $winlogonKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        if (Test-Path $winlogonKey) {
+            $shellVal = (Get-ItemProperty -Path $winlogonKey -Name 'Shell' -ErrorAction SilentlyContinue).Shell
+            if ($shellVal -and ($shellVal.Trim('"').ToLowerInvariant() -notin @('explorer.exe', 'c:\windows\explorer.exe'))) {
+                Remove-ItemProperty -Path $winlogonKey -Name 'Shell' -ErrorAction SilentlyContinue
+            }
+        }
+
+        $installedLauncher = Join-Path $installDir 'balam-launcher.exe'
+        if (Test-Path $installedLauncher) {
+            Start-Process -FilePath $installedLauncher -ArgumentList '--restore' -Wait -NoNewWindow -ErrorAction SilentlyContinue
+        }
         $installedShell = Join-Path $installDir 'balam-shell.exe'
         if (Test-Path $installedShell) {
             Start-Process -FilePath $installedShell -ArgumentList '--quit' -Wait -NoNewWindow -ErrorAction SilentlyContinue
@@ -82,14 +95,20 @@ try {
         }
 
         New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-        foreach ($bin in @('balam-shell.exe', 'balam-boot.exe', 'balam-files.exe', 'BalamRescue.cmd')) {
+        foreach ($bin in @('balam-shell.exe', 'balam-launcher.exe', 'balam-files.exe', 'BalamRescue.cmd')) {
             $src = Join-Path $extractDir $bin
             if (Test-Path $src) {
                 Copy-Item -Path $src -Destination (Join-Path $installDir $bin) -Force
             }
         }
-        Write-Host "Installed multi-binary bundle cleanly (settings preserved)." -ForegroundColor Cyan
-        Start-Process -FilePath (Join-Path $installDir 'balam-shell.exe')
+        if (Test-Path $installedLauncher) {
+            Start-Process -FilePath $installedLauncher -ArgumentList '--register-task' -Wait -NoNewWindow -ErrorAction SilentlyContinue
+            Write-Host "Installed multi-binary bundle cleanly (zero-delay Scheduled Task registered, settings preserved)." -ForegroundColor Cyan
+            Start-Process -FilePath $installedLauncher -ArgumentList '--daemon'
+        } else {
+            Write-Host "Installed multi-binary bundle cleanly (settings preserved)." -ForegroundColor Cyan
+            Start-Process -FilePath (Join-Path $installDir 'balam-shell.exe')
+        }
     } else {
         Write-Host "Installing cleanly (replacing previous executable, keeping settings)..." -ForegroundColor Cyan
         $proc = Start-Process -FilePath $dlPath -ArgumentList '--install' -PassThru

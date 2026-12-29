@@ -22,17 +22,8 @@ pub const FACE: &str = "face:";
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
-/// Cloud-only OneDrive files: resolved via `SHGFI_USEFILEATTRIBUTES` without hydrating.
-pub const CLOUD: &str = "cloud:";
-
 /// Current Windows user account profile picture (Start menu footer avatar).
 pub const USER_AVATAR: &str = "user:avatar";
-
-/// Official Windows Recycle Bin stock icons (empty / full).
-pub const RECYCLE_EMPTY: &str = "stock:recycle-empty";
-pub const RECYCLE_FULL: &str = "stock:recycle-full";
-/// Windows file-type small icons for `New >` (`ShellNew`) menus, e.g. `ext:.docx`, `ext:dir`.
-pub const EXT: &str = "ext:";
 
 const MAGIC: &[u8; 4] = b"BLIC";
 const VERSION: u32 = 2;
@@ -60,17 +51,7 @@ struct IconCache {
 }
 
 fn cache_key(key: &str, size: i32) -> Option<u64> {
-    if key.is_empty()
-        || key.starts_with("preview:")
-        || key.starts_with(BIG)
-        || key.starts_with(CLOUD)
-        || key.starts_with("wall:")
-        || key.starts_with(FACE)
-        || key.starts_with("tray:")
-        || key == USER_AVATAR
-        || key.starts_with("stock:")
-        || key.starts_with(EXT)
-    {
+    if key.is_empty() || key.starts_with("preview:") || key.starts_with(BIG) || key.starts_with(FACE) || key.starts_with("tray:") || key == USER_AVATAR {
         return None;
     }
     let ext = Path::new(key).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -273,26 +254,11 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix(BIG) {
         return image::load(p, crate::jobs::BIG).ok().or_else(|| apps::preview(p, 256));
     }
-    if let Some(p) = key.strip_prefix("wall:") {
-        return image::load(p, 280).ok();
-    }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
     }
-    if let Some(p) = key.strip_prefix(CLOUD) {
-        return smooth_platform::desktop_fs::safe_cloud_icon(p, Path::new(p).is_dir());
-    }
     if key == USER_AVATAR {
         return util::user_picture_path().and_then(|p| image::load(&p.to_string_lossy(), 96).ok());
-    }
-    if key == RECYCLE_EMPTY {
-        return smooth_platform::desktop_fs::recycle_bin_icon(false);
-    }
-    if key == RECYCLE_FULL {
-        return smooth_platform::desktop_fs::recycle_bin_icon(true);
-    }
-    if let Some(ext) = key.strip_prefix(EXT) {
-        return smooth_platform::shell_new::icon_for_ext(ext);
     }
     if key.starts_with("tray:") || key.is_empty() {
         return None;

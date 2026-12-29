@@ -10,8 +10,6 @@ use std::cmp::Ordering;
 
 pub const GAP: f32 = tokens::ISLAND_GAP;
 pub const MARGIN: f32 = tokens::EDGE_MARGIN;
-/// The strip kept free for the bar.
-pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 
 /// Which screen edge an island belongs to: in `Hybrid` mode each island respects any custom
 /// drag placement in `bar.places`, defaulting to top for the Dynamic Island (unless combined with
@@ -298,13 +296,14 @@ pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect 
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
-    let near_bottom = y > ctx.h - STRIP && (st.cfg.bar.layout == BarLayout::Hybrid || st.cfg.bar.edge == Edge::Bottom);
-    let near_top = y < STRIP && (st.cfg.bar.layout == BarLayout::Hybrid || st.cfg.bar.edge == Edge::Top);
+    let band = bar::PILL_H + MARGIN * 2.0 - 4.0;
+    let near_bottom = y > ctx.h - band && (st.cfg.bar.layout == BarLayout::Hybrid || st.cfg.bar.edge == Edge::Bottom);
+    let near_top = y < band && (st.cfg.bar.layout == BarLayout::Hybrid || st.cfg.bar.edge == Edge::Top);
     if near_bottom {
-        return above(st, ctx, rect(x, ctx.h - STRIP, 0.0, 0.0), s, 4.0);
+        return above(st, ctx, rect(x, ctx.h - band, 0.0, 0.0), s, 4.0);
     }
     if near_top {
-        return above(st, ctx, rect(x, STRIP, 0.0, 0.0), s, 4.0);
+        return above(st, ctx, rect(x, band, 0.0, 0.0), s, 4.0);
     }
     let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
     rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
